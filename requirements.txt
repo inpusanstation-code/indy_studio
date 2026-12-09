@@ -1,0 +1,5 @@
+# Python 3.9 ~ 3.12 : pip install -r requirements.txt
+# Python 3.13 이상  : python install_deps.py   (neuromeka 의존성 고정 버전에 3.13 휠이 없음)
+neuromeka>=3.4
+pywebview>=4.0
+pymcprotocol>=0.3

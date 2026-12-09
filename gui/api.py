@@ -1,0 +1,1024 @@
+"""
+pywebview JS ↔ Python 브리지
+모든 메서드는 JSON 직렬화 가능한 dict 반환: {"ok": bool, "msg": str, ...}
+(언더스코어로 시작하는 속성은 JS에 노출되지 않음)
+"""
+from __future__ import annotations
+
+import os
+import traceback
+from dataclasses import asdict
+
+from core.log import LOG
+from core import config as core_config
+from core.executor import validate_program
+from core import io_control
+from program import palletizing, pyfile
+from program.commands import describe, normalize, normalize_all
+from program.legacy_json import load_legacy_json
+from plc.mc_link import HAVE_MC
+
+
+def _safe(fn):
+    def wrap(*a, **k):
+        try:
+            r = fn(*a, **k)
+            return r if isinstance(r, dict) else {"ok": True, "data": r}
+        except (ValueError, ConnectionError) as e:
+            # 입력값 오류 / 미연결: 사용자에게 메시지만 (스택트레이스 불필요)
+            LOG.warn("API", f"{fn.__name__}: {e}")
+            return {"ok": False, "msg": str(e)}
+        except Exception as e:
+            LOG.error("API", f"{fn.__name__}: {e}")
+            traceback.print_exc()
+            return {"ok": False, "msg": str(e)}
+    wrap.__name__ = fn.__name__
+    return wrap
+
+
+def _res(t):
+    ok, msg = t
+    return {"ok": bool(ok), "msg": msg}
+
+
+
+def _plog_brief(P):
+    try:
+        state, top, act = P.overall()
+        return {"state": state, "count": len(act), "seq": P.seq,
+                "top": {k: top[k] for k in ("code", "name", "level", "msg")} if top else None,
+                "hmi": {"enabled": P.cfg.hmi_enabled, "connected": P.hmi_state.get("connected"), "error": P.hmi_state.get("error")}}
+    except Exception as e:
+        return {"state": 0, "count": 0, "seq": 0, "top": None, "error": str(e)}
+
+
+class Api:
+    def __init__(self, manager):
+        self._m = manager
+        self._window = None
+
+    def _set_window(self, w):
+        self._window = w
+
+    # ================================================================ 설정
+    @_safe
+    def get_settings(self):
+        from core.robot import HAVE_NEUROMEKA
+        return {"ok": True, "settings": self._m.settings.as_dict(),
+                "have_neuromeka": HAVE_NEUROMEKA, "have_mc": HAVE_MC, "program_dir": core_config.program_dir(),
+                "project": {"id": self._m.projects.active, "name": self._m.projects.active_name()}}
+
+    @_safe
+    def save_robot(self, rid, cfg):
+        ok, msg = self._m.apply_robot_config(rid, cfg)
+        return {"ok": ok, "msg": msg, "settings": self._m.settings.as_dict()}
+
+    @_safe
+    def reload_limits(self, rid):
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "미연결"}
+        r._read_limits()
+        self._m.settings.save()
+        return {"ok": True, "msg": "컨트롤러 관절한계 적용", "settings": self._m.settings.as_dict()}
+
+    @_safe
+    def save_plc(self, cfg, router_enabled):
+        self._m.settings.update_plc(cfg, router_enabled)
+        if router_enabled:
+            self._m.router.start()
+        else:
+            self._m.router.stop()
+        return {"ok": True, "msg": "PLC 설정 저장"}
+
+    # ================================================================ 연결/상태
+    @_safe
+    def connect(self, rid):
+        return _res(self._m.connect(rid))
+
+    @_safe
+    def disconnect(self, rid):
+        self._m.plog.manual_disconnect(rid)
+        return _res(self._m.disconnect(rid))
+
+    @_safe
+    def status(self, log_since=0):
+        m = self._m
+        robots = {}
+        for rid, r in m.robots.items():
+            st = r.status()
+            st["io"] = r.io_state() if r.connected else {"di": {}, "do": {}}
+            st["run"] = dict(m.runners[rid].state)
+            st["jog_block"] = m.jogs[rid].block_msg
+            robots[rid] = st
+        return {"ok": True, "robots": robots,
+                "plc": {**m.plc.state(), "enabled": m.settings.data.plc.enabled,
+                        "cfg_ip": m.settings.data.plc.ip, "cfg_port": m.settings.data.plc.port},
+                "plcs": m.plc.states(),
+                "router": {"enabled": m.router.enabled, "values": m.router.values()},
+                "k2": m.k2.status(),
+                "vplc": bool(getattr(m.plc, "is_virtual", False)),
+                "project": {"id": m.projects.active, "name": m.projects.active_name()},
+                "plog": _plog_brief(m.plog),
+                "logs": LOG.since(int(log_since or 0))}
+
+    # ================================================================ 안전 동작
+    @_safe
+    def estop_all(self):
+        self._m.plog.operator("SOFT_STOP", "Studio [전체 정지] 버튼", "WARNING")
+        return _res(self._m.estop_all())
+
+    @_safe
+    def home(self, rid):
+        return _res(self._m.home(rid))
+
+    @_safe
+    def home_all(self):
+        self._m.plog.operator("HOME_ALL", "Studio [전체 HOME] 버튼")
+        return _res(self._m.home_all())
+
+    @_safe
+    def disable_controller_sim(self, rid):
+        return _res(self._m.disable_controller_sim(rid))
+
+    @_safe
+    def recover(self, rid):
+        return _res(self._m.recover(rid))
+
+    # ================================================================ 조그
+    @_safe
+    def jog_start(self, rid, mode, axis, direction, fine, frame="base"):
+        msg = self._m.jogs[rid].start(mode, int(axis), int(direction), bool(fine), frame)
+        return {"ok": not msg, "msg": msg}
+
+    @_safe
+    def jog_release(self, rid, axis):
+        self._m.jogs[rid].release(int(axis))
+        return {"ok": True}
+
+    @_safe
+    def jog_keepalive(self, rid, axes=None):
+        self._m.jogs[rid].keepalive(axes)
+        return {"ok": True}
+
+    @_safe
+    def jog_stop(self, rid):
+        self._m.jogs[rid].stop()
+        return {"ok": True}
+
+    @_safe
+    def capture(self, rid):
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "미연결"}
+        q, p = r.current_q(), r.current_p()
+        return {"ok": True, "q": [round(x, 3) for x in q], "p": [round(x, 3) for x in p]}
+
+    # ================================================================ IO
+    @_safe
+    def set_do(self, rid, addr, state):
+        ok = self._m.robots[rid].set_do(int(addr), bool(state))
+        return {"ok": ok, "msg": f"DO{addr}={'ON' if state else 'OFF'}"}
+
+    @_safe
+    def all_do_off(self, rid):
+        offs = self._m.robots[rid].all_do_off()
+        return {"ok": True, "msg": f"DO OFF {offs}"}
+
+    @_safe
+    def tool(self, rid, kind, action):
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "미연결"}
+        (io_control.gripper if kind == "gripper" else io_control.vacuum)(r, action)
+        return {"ok": True, "msg": f"{kind} {action}"}
+
+    @_safe
+    def sim_set_di(self, rid, addr, state):
+        r = self._m.robots[rid]
+        if not (r.connected and r.cfg.simulation):
+            return {"ok": False, "msg": "시뮬레이션 모드에서만 가능"}
+        r.indy.set_di([(int(addr), bool(state))])
+        return {"ok": True}
+
+    # ================================================================ 프로그램
+    @_safe
+    def describe(self, commands):
+        cmds = normalize_all(commands)
+        return {"ok": True, "commands": cmds, "text": [describe(c) for c in cmds]}
+
+    @_safe
+    def validate(self, rid, commands):
+        from core.executor import resolve_ik
+        cmds = resolve_ik(self._m.robots[rid], normalize_all(commands))
+        rep = validate_program(self._m.robots[rid], cmds, self._m.plc.any_connected())
+        return {"ok": True, "report": rep}
+
+    @_safe
+    def dry_run(self, rid, commands):
+        """가상 실행: 로봇을 움직이지 않고 궤적/시간/IO 이벤트만 계산"""
+        from core.dryrun import dry_run
+        return dry_run(self._m.robots[rid], commands)
+
+    @_safe
+    def move_single(self, rid, cmd):
+        """편집기에서 선택한 명령 1개만 실행 (위치 확인용) - 검증 후 이동"""
+        c = normalize(cmd)
+        if c["type"] not in ("movej", "movel", "home"):
+            return {"ok": False, "msg": "이동 명령만 단독 실행 가능"}
+        return _res(self._m.run_program(rid, "single", [c], False))
+
+    @_safe
+    def run(self, rid, name, commands, loop):
+        return _res(self._m.run_program(rid, name or "untitled", commands, bool(loop)))
+
+    @_safe
+    def stop(self, rid):
+        return _res(self._m.stop_program(rid))
+
+    # ================================================================ 파일
+    @_safe
+    def export_program(self, rid, name, commands, description=""):
+        model = self._m.robots[rid].cfg.model
+        path = pyfile.export_program(name, commands, model, description)
+        LOG.info("FILE", f"Export: {path}")
+        return {"ok": True, "msg": f"저장: {os.path.basename(path)}", "path": path}
+
+    @_safe
+    def export_positions(self, rid, name, positions):
+        model = self._m.robots[rid].cfg.model
+        path = pyfile.export_positions(name, positions, model)
+        LOG.info("FILE", f"Export: {path}")
+        return {"ok": True, "msg": f"저장: {os.path.basename(path)}", "path": path}
+
+    @_safe
+    def list_programs(self):
+        return {"ok": True, "files": pyfile.list_program_files()}
+
+    @_safe
+    def import_program(self, file, rid=None):
+        path = pyfile.resolve_program(file) or file
+        return self._load_any(path, rid)
+
+    @_safe
+    def browse_import(self):
+        if self._window is None:
+            return {"ok": False, "msg": "창 없음"}
+        import webview
+        dlg = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+        res = self._window.create_file_dialog(
+            dlg, directory=core_config.program_dir(), allow_multiple=False,
+            file_types=("Indy 프로그램 (*.py;*.json)", "All files (*.*)"))
+        if not res:
+            return {"ok": False, "msg": "취소"}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        return self._load_any(path)
+
+    def _load_any(self, path, rid=None):
+        if path.lower().endswith(".json"):
+            prog = load_legacy_json(path)
+            prog["kind"] = "legacy_json"
+        else:
+            prog = pyfile.load_py(path, self._m.projects.context(rid))
+        cmds = prog["commands"]
+        LOG.info("FILE", f"Import: {os.path.basename(path)} ({len(cmds)}개 명령)")
+        return {"ok": True, "msg": f"불러옴: {os.path.basename(path)} ({len(cmds)}개)",
+                "name": prog["name"], "commands": cmds, "text": [describe(c) for c in cmds],
+                "file": os.path.basename(path)}
+
+    # ================================================================ 팔레타이징
+    @_safe
+    def pallet_build(self, prm):
+        p1, p2, p3 = prm["p1"], prm["p2"], prm["p3"]
+        if prm.get("unify"):
+            p2, p3 = palletizing.unify_axes(p1, p2, p3, prm["unify"])
+        grid = palletizing.generate_grid(p1, p2, p3, prm["rows"], prm["cols"], prm["layers"], prm["dz"])
+        cmds = palletizing.build_sequence(
+            prm["pick"], grid, float(prm["approach"]), int(prm["vel"]), int(prm["acc"]),
+            prm["tool"], bool(prm["depal"]), prm["approach_mode"])
+        cmds = normalize_all(cmds)
+        return {"ok": True, "commands": cmds, "text": [describe(c) for c in cmds],
+                "msg": f"{len(grid)}개 위치, {len(cmds)}개 명령 생성"}
+
+    # ================================================================ PLC
+    @_safe
+    def plc_scan(self, ip, spec):
+        """PLC IP의 열린 포트 탐색 + MC 프로토콜 판별. 현재 연결 중인 포트는 건너뜀"""
+        from plc.port_scan import scan, DEFAULT_SPEC
+        cfg = self._m.settings.data.plc
+        skip = int(cfg.port) if (self._m.plc.connected and ip.strip() == cfg.ip) else None
+        r = scan(ip, spec or DEFAULT_SPEC, cfg.plctype, skip)
+        LOG.info("PLC", f"포트 탐색 {r['ip']}: {r['scanned']}개 중 열림 {[o['port'] for o in r['open']]}")
+        return {"ok": True, **r}
+
+    @_safe
+    def plc_discover_info(self):
+        """이 PC 의 IP 와 기본 찾기 범위 (같은 /24 대역)"""
+        from plc.discover import local_ipv4, default_ranges
+        return {"ok": True, "local": local_ipv4(), "ranges": ", ".join(default_ranges())}
+
+    @_safe
+    def plc_discover(self, ranges=""):
+        """네트워크에서 PLC 찾기. 로봇 IP·이 PC 에는 MC 시험을 보내지 않고, 연결 중인 PLC 포트는 건너뜀"""
+        from plc.discover import discover
+        cfg = self._m.settings.data.plc
+        known = {r.ip: f"로봇 {r.rid}" + ("" if r.enabled else " (다른 팀)") for r in self._m.settings.data.robots}
+        skip = (cfg.ip, int(cfg.port)) if self._m.plc.connected and not getattr(self._m.plc, "is_virtual", False) else None
+        r = discover(ranges, int(cfg.port), cfg.plctype, skip, known)
+        LOG.info("PLC", f"PLC 찾기 {r['ranges']}: {r['hosts']}개 IP, 응답 장비 {len(r['found'])}, PLC {r['plcs']}")
+        return {"ok": True, **r, "current": {"ip": cfg.ip, "port": cfg.port, "connected": self._m.plc.connected}}
+
+    @_safe
+    def plc_use(self, ip, port, plctype, commtype, connect=True):
+        """찾은 PLC 를 설정에 넣고 (저장) 바로 연결"""
+        d = dict(self._m.settings.as_dict()["plc"])
+        d.update({"ip": str(ip).strip(), "port": int(port), "plctype": plctype, "commtype": commtype})
+        self._m.settings.update_plc(d)
+        cfg = self._m.settings.data.plc
+        if not connect:
+            return {"ok": True, "msg": f"PLC 설정 저장 {cfg.ip}:{cfg.port}", "settings": self._m.settings.as_dict()}
+        if getattr(self._m.plc, "is_virtual", False):
+            return {"ok": False, "msg": "가상 PLC(--vplc)로 실행 중이라 실제 PLC 에 연결하지 않습니다. 설정은 저장됨",
+                    "settings": self._m.settings.as_dict()}
+        self._m.plc.close()
+        ok, msg = self._m.plc.connect(cfg)
+        return {"ok": ok, "msg": f"{cfg.ip}:{cfg.port} {msg}", "settings": self._m.settings.as_dict()}
+
+    @_safe
+    def plc_add(self, name, ip, port, plctype, commtype):
+        """찾기 결과를 추가 PLC 목록에 넣음 (읽기 전용, 자동 연결 켬)"""
+        from core.config import norm_plc_name
+        lst = [vars(c) for c in self._m.settings.data.plcs]
+        n = norm_plc_name(name) or f"PLC_{str(ip).split('.')[-1]}"
+        names = {x["name"] for x in lst} | {self._m.plc.primary_name()}
+        base, i = n, 2
+        while n in names:
+            n, i = f"{base}_{i}", i + 1
+        lst.append({"name": n, "enabled": True, "ip": str(ip).strip(), "port": int(port), "plctype": plctype,
+                    "commtype": commtype, "allow_write": False, "note": ""})
+        r = self.plcs_save(lst)
+        if r.get("ok"):
+            r["msg"] = f"{n} ({ip}:{port}) 목록에 추가 · 읽기 전용"
+        return r
+
+    @_safe
+    def plc_scan_default(self):
+        from plc.port_scan import DEFAULT_SPEC
+        return {"ok": True, "spec": DEFAULT_SPEC}
+
+    @_safe
+    def plc_connect(self, name=""):
+        m = self._m
+        n = str(name or "").upper()
+        if n and n != m.plc.primary_name():
+            l, c = m.plc.link(n), m.plc.extra_cfg.get(n)
+            m.plog.operator("PLC_CONNECT", f"{n} PLC [연결] 버튼")
+            return _res(l.connect(c))
+        m.plog.operator("PLC_CONNECT", f"{m.plc.primary_name()} PLC [연결] 버튼")
+        return _res(m.plc.connect(m.settings.data.plc))
+
+    @_safe
+    def plcs_save(self, lst):
+        """추가 PLC 목록 저장 → 바뀐 것만 다시 연결. 같은 IP:포트 중복은 거부"""
+        from core.config import plcs_from_list, norm_plc_name
+        m = self._m
+        prim = m.settings.data.plc
+        new = plcs_from_list(lst, prim.name)
+        seen = {(prim.ip, int(prim.port)): prim.name}
+        for x in lst or []:
+            n = norm_plc_name(x.get("name"))
+            if not n:
+                return {"ok": False, "msg": "PLC 이름을 입력하세요 (영문 대문자·숫자·_ , 예 MAIN)"}
+            if n == norm_plc_name(prim.name):
+                return {"ok": False, "msg": f"'{n}' 은 기본 PLC 이름과 같습니다"}
+        if len(new) != len(lst or []):
+            return {"ok": False, "msg": "PLC 이름이 겹칩니다"}
+        for c in new:
+            k = (c.ip, int(c.port))
+            if k in seen:
+                return {"ok": False, "msg": f"{c.name} 와 {seen[k]} 가 같은 {c.ip}:{c.port} 입니다. MC 포트는 보통 동시 접속 1개라 "
+                                           f"다른 프로그램과 같이 쓰려면 담당자에게 포트를 하나 더 열어 달라고 하세요"}
+            seen[k] = c.name
+        old = {c.name: c for c in m.settings.data.plcs}
+        m.settings.update_plcs([vars(c) for c in new])
+        m.plc.sync(m.settings.data.plcs)
+        for c in new:
+            if c.allow_write and not getattr(old.get(c.name), "allow_write", False):
+                m.plog.operator("PLC_WRITE_ALLOWED", f"{c.name} ({c.ip}:{c.port}) 쓰기 허용 켬", "WARNING")
+        LOG.info("PLC", f"PLC 목록 저장: {', '.join(c.name for c in new) or '(추가 PLC 없음)'}")
+        return {"ok": True, "msg": f"PLC 목록 저장 ({len(new)}대 추가)", "settings": m.settings.as_dict()}
+
+    @_safe
+    def plc_reconnect(self, name):
+        m = self._m
+        n = str(name or "").upper()
+        if not n or n == m.plc.primary_name():
+            return self.plc_connect()
+        l, c = m.plc.link(n), m.plc.extra_cfg.get(n)
+        l.close()
+        return _res(l.connect(c))
+
+    @_safe
+    def plc_disconnect(self, name=""):
+        """[해제] = 수동 해제. 자동 재연결 멈춤 → [연결] 누를 때만 다시 붙음"""
+        m = self._m
+        n = str(name or "").upper() or m.plc.primary_name()
+        m.plc.link(n).close(manual=True)
+        m.plog.operator("PLC_DISCONNECT", f"{n} PLC [해제] 버튼 - 자동 재연결 멈춤")
+        return {"ok": True, "msg": f"{n} 해제됨 ([연결]을 누르면 다시 연결)"}
+
+    @_safe
+    def plc_read(self, dev):
+        return {"ok": True, "value": self._m.plc.read(dev)}
+
+    @_safe
+    def plc_write(self, dev, val):
+        ok = self._m.plc.write(dev, int(val))
+        return {"ok": ok, "msg": f"{dev} ← {val}" if ok else "쓰기 실패 (미연결 또는 읽기 전용 PLC - 로그 확인)"}
+
+    # ================================================================ K2 JOB 핸드셰이크
+    @_safe
+    def k2_check(self, rid, k2cfg):
+        """저장 전 주소 검사"""
+        from core.config import K2JobConfig, _filter
+        from plc.k2_gateway import check_config
+        errs = check_config(K2JobConfig(**_filter(K2JobConfig, k2cfg)), rid)
+        return {"ok": not errs, "msg": "주소 검사 통과" if not errs else "; ".join(errs), "errors": errs}
+
+    @_safe
+    def k2_check_result(self, rid, result):
+        """CHECK(Camera 1) 판정 결과를 화면에서 게시 (1 PASS, 2 NG, 3 ERROR)"""
+        ok, msg = self._m.k2.check_result(rid, result)
+        return {"ok": ok, "msg": msg}
+
+    @_safe
+    def export_standalone(self, rid):
+        """지금 프로젝트(저장된 설정·교시점·JOB 프로그램)를 Studio 없이 도는 단독 실행 폴더로 내보냄"""
+        from core import standalone_export
+        try:
+            out = standalone_export.export(self._m, rid)
+        except ValueError as e:
+            return {"ok": False, "msg": f"Export 안 됨: {e}"}
+        LOG.info(rid, f"단독 실행 스크립트 Export: {out}")
+        if os.name == "nt":
+            try:
+                os.startfile(out)
+            except Exception:
+                pass
+        return {"ok": True, "msg": f"내보냄: {out}", "path": out}
+
+    @_safe
+    def k2_vplc_dump(self):
+        dump = getattr(self._m.plc, "dump", None)
+        return {"ok": dump is not None, "mem": dump() if dump else {}}
+
+    @_safe
+    def trigger_overlaps(self, draft=None):
+        """'신호가 오면 동작' 기능(신호 매핑·신호 이름 동작·K2)끼리 겹침 경고. draft = 아직 저장 안 한 화면 값"""
+        from core.trigger_check import find_overlaps
+        return {"ok": True, "warnings": find_overlaps(self._m, draft)}
+
+    @_safe
+    def router_enable(self, on):
+        if on:
+            self._m.router.start()
+        else:
+            self._m.router.stop()
+        self._m.settings.data.signal_router_enabled = bool(on)
+        self._m.settings.save()
+        return {"ok": True, "msg": "신호 감시 " + ("ON" if on else "OFF")}
+
+    # ================================================================ 프로젝트 프로필
+    def _proj(self, extra=None):
+        P = self._m.projects
+        d = {"ok": True, "list": P.list(), "active": P.active, "active_name": P.active_name(),
+             "program_dir": core_config.program_dir(), "settings": self._m.settings.as_dict()}
+        if P.active:
+            pd = P.load()
+            d.update({"meta": {"name": pd.get("name", ""), "description": pd.get("description", ""),
+                               "created": pd.get("created", ""), "modified": pd.get("modified", "")},
+                      "points": pd["points"], "io_names": pd["io_names"], "sequences": pd["sequences"],
+                      "snapshots": P.snapshots(), "approach_mm": P.approach(pd)})
+        if extra:
+            d.update(extra)
+        return d
+
+    @_safe
+    def project_get(self):
+        return self._proj()
+
+    @_safe
+    def project_create(self, name, description="", mode="current", activate=True):
+        """mode: current(지금 설정만) | blank(연결·안전만, PLC 연계 비움) | clone(활성 프로필 통째로)"""
+        P = self._m.projects
+        if mode == "clone" and not P.active:
+            mode = "current"
+        pid = P.create(name, description, self._m.settings.as_dict(),
+                       copy_from=(P.active if mode == "clone" else None), blank_links=(mode == "blank"))
+        msg = f"프로젝트 '{name}' 만듦"
+        if activate:
+            ok, m2 = self._m.activate_project(pid)
+            msg += " · " + m2
+            if not ok:
+                return self._proj({"ok": False, "msg": msg})
+        return self._proj({"msg": msg})
+
+    @_safe
+    def project_activate(self, pid):
+        ok, msg = self._m.activate_project(pid)
+        return self._proj({"ok": ok, "msg": msg})
+
+    @_safe
+    def project_archive(self, pid):
+        dst = self._m.projects.archive(pid)
+        try:
+            shown = os.path.relpath(dst, core_config.BASE_DIR)
+        except ValueError:            # Windows: 다른 드라이브(C: ↔ D:)면 상대경로 불가 → 전체 경로
+            shown = dst
+        return self._proj({"msg": f"보관함으로 옮김: {shown}"})
+
+    @_safe
+    def project_delete(self, pid):
+        name = self._m.projects.delete(pid)
+        LOG.info("PROJECT", f"프로필 삭제: {name}")
+        return self._proj({"msg": f"프로필 삭제: {name}"})
+
+    @_safe
+    def project_meta(self, name, description):
+        self._m.projects.update_meta(name, description)
+        return self._proj({"msg": "저장"})
+
+    @_safe
+    def point_save(self, rid, point):
+        self._m.projects.point_upsert(rid, point)
+        if "approach_dir" in point or "via" in point:   # 진입 방향·경유가 바뀌면 순서 파일(.py) 다시 생성
+            self._m.projects.regenerate()
+        return self._proj({"msg": f"교시점 {point.get('name')} 저장"})
+
+    @_safe
+    def point_teach(self, rid, name):
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "미연결 - 연결한 뒤 교시하세요"}
+        q = [round(x, 3) for x in r.current_q()]
+        p = [round(x, 3) for x in r.current_p()]
+        self._m.projects.point_teach(rid, name, q, p)
+        LOG.info(rid, f"교시점 {name} 저장: {p}")
+        return self._proj({"msg": f"{name} ← 현재 위치 (실수면 Ctrl+Z 또는 ⋯ → 되돌리기)", "taught": name})
+
+    @_safe
+    def point_undo(self, rid, name, redo=False):
+        it = self._m.projects.point_undo(rid, name, bool(redo))
+        LOG.info(rid, f"교시점 {name} {'다시 실행' if redo else '되돌리기'} → {it.get('task')}")
+        return self._proj({"msg": f"{name} {'다시 실행' if redo else '되돌림'}: {[round(v, 1) for v in (it.get('task') or [])][:3]}"})
+
+    @_safe
+    def point_reorder(self, rid, names):
+        self._m.projects.point_reorder(rid, list(names or []))
+        return self._proj({"msg": "교시점 순서 저장"})
+
+    @_safe
+    def point_delete(self, rid, name):
+        self._m.projects.point_delete(rid, name)
+        return self._proj({"msg": f"{name} 삭제"})
+
+    def _via_wrap(self, rid, name, cmds, at=0):
+        """교시점 버튼 이동에 경유점 끼우기: 목표가 '경유' 점이면 들어갈 때, 지금 '경유' 점 근처(150 mm)에 있고
+        목표가 아니면 나올 때 경유점을 거침"""
+        P = self._m.projects
+        pts = P.context(rid)["PT"]
+        pt = pts.get(name) if hasattr(pts, "get") else pts[name]
+        r = self._m.robots[rid]
+        cmds = list(cmds)
+        want = (pt or {}).get("via") or ""
+        add = []
+        cp = r.current_p() if r.connected else None
+        if cp:                                         # 지금 다른 경유 구역 점 근처면 먼저 그 구역에서 나옴
+            import math as _m
+            for x in pts.values():
+                xs = x.get("via") or ""
+                if xs and xs != want and x.get("task") and _m.dist(cp[:3], x["task"][:3]) < r.VIA_NEAR_MM:
+                    add.append({"type": "via", "dir": "out", "set": xs, "label": f"경유점 거쳐 나옴 ({x.get('name')} 근처)"})
+                    break
+        if want:
+            add.append({"type": "via", "dir": "in", "set": want, "near": list(pt["task"][:3]) if pt.get("task") else None,
+                        "label": f"경유점({'HOME 경유점' if want == '@home' else want}) 거쳐 {name} 쪽으로"})
+        return cmds[:at] + add + cmds[at:]
+
+    @_safe
+    def point_move(self, rid, name, how="movej", dz=0):
+        """교시점 확인 이동 (검증 후). movej=관절값, movel=직선, dz=위로 띄운 위치"""
+        pt = self._m.projects.context(rid)["PT"][name]
+        if how == "movej" and not dz:
+            if not pt.get("joint"):
+                return {"ok": False, "msg": f"{name}: 관절값 없음 (교시 안 됨)"}
+            c = {"type": "movej", "jpos": pt["joint"], "label": name}
+        else:
+            if not pt.get("task"):
+                return {"ok": False, "msg": f"{name}: 좌표 없음 (교시 안 됨)"}
+            t = list(pt["task"])
+            t[2] += float(dz or 0)
+            c = {"type": "movel", "tpos": t, "label": f"{name} +Z{dz}" if dz else name}
+        return _res(self._m.run_program(rid, f"point:{name}", [normalize(x) for x in self._via_wrap(rid, name, [c])], False))
+
+    @_safe
+    def io_names_save(self, io_names):
+        self._m.projects.io_save(io_names)
+        return self._proj({"msg": "신호 이름 저장"})
+
+    @_safe
+    def seq_save(self, name, seq, orig=""):
+        fn = self._m.projects.seq_save(name, seq, orig)
+        return self._proj({"msg": f"저장 → {fn}", "file": fn})
+
+    @_safe
+    def seq_delete(self, name):
+        self._m.projects.seq_delete(name)
+        return self._proj({"msg": f"순서 {name} 삭제"})
+
+    @_safe
+    def seq_run(self, rid, name):
+        return _res(self._m.run_sequence(rid, name))
+
+    # ------------------------------------------------ 백업 저장/불러오기 · 내보내기/가져오기
+    @_safe
+    def project_snapshot_save(self, memo=""):
+        fn = self._m.projects.snapshot_save(memo or "")
+        LOG.info("PROJECT", f"백업 저장: {fn}")
+        return self._proj({"msg": f"백업 저장: {fn}"})
+
+    @_safe
+    def project_snapshot_delete(self, fn):
+        name = self._m.projects.snapshot_delete(fn)
+        LOG.info("PROJECT", f"백업 삭제: {name}")
+        return self._proj({"msg": f"백업 삭제: {name}"})
+
+    @_safe
+    def project_snapshot_restore(self, fn):
+        why = self._m.busy_reason()
+        if why:
+            return {"ok": False, "msg": f"{why} - 멈춘 뒤 불러오세요"}
+        auto = self._m.projects.snapshot_restore(fn)
+        ok, msg = self._m.activate_project(self._m.projects.active)   # 설정 다시 적용
+        LOG.info("PROJECT", f"백업 불러옴: {fn} (이전 상태는 {auto})")
+        return self._proj({"ok": ok, "msg": f"불러옴: {fn} · 이전 상태 자동 백업 {auto}" + ("" if ok else f" · {msg}")})
+
+    def _dialog(self, save, default_name=""):
+        if self._window is None:
+            return None
+        import webview
+        FD = getattr(webview, "FileDialog", None)
+        dlg = (getattr(FD, "SAVE", None) if save else getattr(FD, "OPEN", None)) or \
+              (webview.SAVE_DIALOG if save else webview.OPEN_DIALOG)
+        kw = {"directory": os.path.join(core_config.BASE_DIR, "projects"),
+              "file_types": ("Indy Studio 프로젝트 (*.json)", "All files (*.*)")}
+        if save:
+            kw["save_filename"] = default_name
+        else:
+            kw["allow_multiple"] = False
+        res = self._window.create_file_dialog(dlg, **kw)
+        if not res:
+            return ""
+        return res[0] if isinstance(res, (list, tuple)) else res
+
+    @_safe
+    def project_export(self, path=""):
+        P = self._m.projects
+        if not P.active:
+            return {"ok": False, "msg": "활성 프로젝트가 없습니다"}
+        from datetime import datetime
+        default = f"{P.active}_{datetime.now().strftime('%Y%m%d_%H%M')}.json"
+        if not path:
+            path = self._dialog(True, default)
+            if path == "":
+                return {"ok": False, "msg": "취소"}
+            if path is None:                     # 브라우저 모드: projects/_export/ 에 저장
+                d = os.path.join(core_config.BASE_DIR, "projects", "_export")
+                os.makedirs(d, exist_ok=True)
+                path = os.path.join(d, default)
+        P.export_to(path)
+        return self._proj({"msg": f"내보냄: {path}"})
+
+    @_safe
+    def project_import(self, path=""):
+        if not path:
+            path = self._dialog(False)
+            if not path:
+                return {"ok": False, "msg": "취소" if path == "" else "파일 경로를 입력하세요"}
+        pid = self._m.projects.import_from(path)
+        return self._proj({"msg": f"가져옴 → 새 프로필 '{pid}' (사용하려면 [사용])"})
+
+    @_safe
+    def project_approach(self, mm, apply_all=True):
+        n = self._m.projects.set_approach(mm, bool(apply_all))
+        return self._proj({"msg": f"진입 높이 {float(mm):g} mm" + (f" · 순서 {n}개 단계를 일괄 적용으로 바꿈" if n else "")})
+
+    @_safe
+    def point_move_up(self, rid, name):
+        """교시점 위 '진입 높이' 지점으로 직선 이동 (점별 진입 높이 우선)"""
+        from core.project import point_approach, point_dir
+        from program.palletizing import approach_of
+        P = self._m.projects
+        pt = P.context(rid)["PT"][name]
+        if not pt.get("task"):
+            return {"ok": False, "msg": f"{name}: 좌표 없음 (교시 안 됨)"}
+        up = point_approach(pt, P.approach(P.load()))
+        mode = point_dir(pt)
+        c = {"type": "movel", "tpos": approach_of(list(pt["task"]), up, mode),
+             "label": f"{name} {'툴 방향 ' if mode == 'tool_z' else ''}진입 {up:g}"}
+        return _res(self._m.run_program(rid, f"point:{name}", [normalize(x) for x in self._via_wrap(rid, name, [c])], False))
+
+    @_safe
+    def point_move_up_joint(self, rid, name):
+        """교시점 위 진입 높이 지점으로 '관절 이동' (IK, 시작값 = 교시 관절값).
+        위쪽이 도달 불가면 교시점 위 20 mm 까지 10 mm 씩 낮춰서 감 (실제 높이 표시)"""
+        from core.project import point_approach, point_dir
+        from program.pyfile import MIN_APPROACH_MM
+        from program.palletizing import approach_dir, approach_of
+        P = self._m.projects
+        pt = P.context(rid)["PT"][name]
+        if not pt.get("task") or not pt.get("joint"):
+            return {"ok": False, "msg": f"{name}: 교시 안 됨 (좌표·관절값 필요)"}
+        up = point_approach(pt, P.approach(P.load()))
+        tgt = list(pt["task"])
+        if point_dir(pt) == "tool_z":
+            c = {"type": "movej", "jpos": list(pt["joint"]), "ik_tpos": approach_of(tgt, up, "tool_z"),
+                 "ik_dir": approach_dir(tgt, "tool_z"), "ik_h": up, "ik_min_h": min(up, MIN_APPROACH_MM),
+                 "label": f"{name} 툴 방향 진입 {up:g} (관절)"}
+            ok, msg = self._m.run_program(rid, f"pointup:{name}", [normalize(x) for x in self._via_wrap(rid, name, [c])], False)
+            return {"ok": ok, "msg": msg}
+        above = list(tgt)
+        above[2] += up
+        c = {"type": "movej", "jpos": list(pt["joint"]), "ik_tpos": above, "ik_ref_z": tgt[2],
+             "ik_min_z": tgt[2] + min(up, MIN_APPROACH_MM), "label": f"{name} 위 {up:g} (관절)"}
+        ok, msg = self._m.run_program(rid, f"pointup:{name}", [normalize(x) for x in self._via_wrap(rid, name, [c])], False)
+        run = self._m.runners[rid].state
+        return {"ok": ok, "msg": msg}
+
+    @_safe
+    def point_move_safe(self, rid, name):
+        """안전 이동: 수직 상승 → 목표 위까지 관절 이동 → 수직 하강 (높이 = 진입 높이).
+        지금 '툴 Z' 교시점(예: 슬라이드 끝 집기)에 있으면 수직 상승 대신 먼저 그 점의 툴 방향으로 빠진다"""
+        from core.project import safe_move_cmds
+        P = self._m.projects
+        pt = P.context(rid)["PT"][name]
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "로봇 미연결"}
+        from core.project import find_safe_z, point_approach
+        from program.pyfile import MIN_APPROACH_MM
+        if not pt.get("task") or not pt.get("joint"):
+            return {"ok": False, "msg": f"{name}: 교시 안 됨 (좌표·관절값 필요)"}
+        up = point_approach(pt, P.approach(P.load()))
+        cur_p, cur_q = r.current_p(), r.current_q()
+        from core.project import point_dir
+        pre, pre_note = self._tool_exit_pre(rid, name, cur_p, cur_q)
+        if pre is False:
+            return {"ok": False, "msg": pre_note}
+        if pre:
+            cur_p, cur_q = pre["tpos"], pre.pop("_q", None)
+        if point_dir(pt) == "tool_z":
+            return self._safe_tool(rid, name, pt, up, cur_p, cur_q, pre, pre_note)
+        tgt_z = float(pt["task"][2])
+        want = cur_p[2] if cur_p[2] >= tgt_z + up else max(cur_p[2], tgt_z) + up
+        note = ""
+        kin = getattr(r.validator, "kin", None)
+        safe_z = None
+        if kin is not None:
+            safe_z, _ = find_safe_z(kin, cur_p, cur_q, pt, want, tgt_z + min(up, MIN_APPROACH_MM))
+            if safe_z is None:
+                return {"ok": False, "msg": f"{name}: 진입 높이를 교시점 위 {min(up, MIN_APPROACH_MM):g} mm 까지 낮춰도 "
+                                            f"도달할 수 없습니다 (IK 해 없음) → 교시점을 로봇 쪽으로 다시 잡거나 [관절 이동]"}
+            if safe_z < want - 0.5:
+                note = f" · 진입 높이 {want - tgt_z:.0f}→{safe_z - tgt_z:.0f}mm 로 낮춤 (원래 높이 Z{want:.0f} 도달 불가)"
+                LOG.warn(rid, f"안전 이동 {name}: 진입 높이 Z{want:.0f}→Z{safe_z:.0f} 로 낮춤 (위쪽 도달 불가)")
+        cmds = safe_move_cmds(name, pt, cur_p, up, safe_z)
+        cmds = self._via_wrap(rid, name, cmds, 1 if cmds and cmds[0]["type"] == "movel" and len(cmds) == 3 else 0)
+        if pre:
+            cmds = [pre] + cmds
+        ok, msg = self._m.run_program(rid, f"safe:{name}", [normalize(c) for c in cmds], False)
+        return {"ok": ok, "msg": msg + (note + pre_note if ok else "")}
+
+    @_safe
+    def via_move_safe(self, rid, q, label=""):
+        """경유점 위치 확인용 안전 이동 (경유 속도): (툴 Z 교시점에 있으면 툴 방향 이탈) → (경유점이 더 높으면 수직 상승)
+        → 경유점 관절값으로 관절 이동. 실행 전 사전검증은 run_program 이 함"""
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "로봇 미연결"}
+        try:
+            q = [float(x) for x in q]
+        except (TypeError, ValueError):
+            q = []
+        if len(q) != 6:
+            return {"ok": False, "msg": "경유점 관절값 6개가 필요합니다"}
+        label = str(label or "경유점")
+        cur_p, cur_q = r.current_p(), r.current_q()
+        pre, note = self._tool_exit_pre(rid, "", cur_p, cur_q)
+        if pre is False:
+            return {"ok": False, "msg": note}
+        cmds = []
+        if pre:
+            cur_p, cur_q = pre["tpos"], pre.pop("_q", None) or cur_q
+            cmds.append(pre)
+        kin = getattr(r.validator, "kin", None)
+        pv = kin.fk(q) if kin is not None else None
+        if pv and cur_p and pv[2] - cur_p[2] > 1.0:
+            # 경유점이 더 높으면 먼저 수직 상승 (최대 진입 높이만큼, 도달 가능한 높이까지만 - 지그·팔레트에서 빠지는 용도)
+            from core.executor import ik_search
+            from core.safety import Check
+            P = self._m.projects
+            dz = min(pv[2] - cur_p[2], P.approach(P.load()) if P.active else 100.0)
+            while dz >= 10.0:
+                lift = list(cur_p[:6])
+                lift[2] = cur_p[2] + dz
+                if r.validator.workspace_ok(lift, Check()) and ik_search(kin, lift, [cur_q])[0] is not None:
+                    cmds.append({"type": "movel", "tpos": lift, "label": f"안전: 수직 상승 {dz:.0f}mm"})
+                    note += f" · 수직 상승 {dz:.0f}mm 후"
+                    break
+                dz -= 10.0
+        c = r.cfg
+        cmds.append({"type": "movej", "jpos": q, "vel": c.home_via_vel, "acc": c.home_via_acc,
+                     "label": f"{label} (경유 속도 {c.home_via_vel}%)"})
+        ok, msg = self._m.run_program(rid, f"via:{label}", [normalize(x) for x in cmds], False)
+        return {"ok": ok, "msg": msg + (note if ok else "")}
+
+    def _tool_exit_pre(self, rid, name, cur_p, cur_q):
+        """지금 '툴 Z' 교시점에 있으면 그 점의 툴 방향으로 빠지는 명령. → (명령|None, 메모) / (False, 오류)"""
+        from core.project import at_tool_point, point_approach, tool_exit
+        from program.pyfile import MIN_APPROACH_MM
+        P = self._m.projects
+        src = at_tool_point(cur_p, P.context(rid)["PT"], exclude=name)
+        if src is None:
+            return None, ""
+        r = self._m.robots[rid]
+        up = point_approach(src, P.approach(P.load()))
+        cmd, e, q, h = tool_exit(getattr(r.validator, "kin", None), cur_p, cur_q, src, up, min(up, MIN_APPROACH_MM))
+        if cmd is None:
+            return False, (f"{src.get('name')} 에서 툴 방향으로 {min(up, MIN_APPROACH_MM):g} mm 도 빠질 수 없습니다 (IK 해 없음) "
+                           f"→ 조그로 빼낸 뒤 다시 하세요")
+        cmd["_q"] = q
+        LOG.info(rid, f"안전 이동 {name}: 지금 {src.get('name')}(툴 Z 점) 위치 → 툴 방향 {h:g}mm 이탈부터")
+        return cmd, f" · {src.get('name')} 에서 툴 방향 {h:g}mm 이탈 후 이동"
+
+    def _safe_tool(self, rid, name, pt, up, cur_p, cur_q, pre=None, pre_note=""):
+        """안전 이동 (툴 방향 진입 점)"""
+        from core.project import find_safe_tool, safe_move_tool_cmds
+        from program.pyfile import MIN_APPROACH_MM
+        r = self._m.robots[rid]
+        kin = getattr(r.validator, "kin", None)
+        h, note = up, ""
+        if kin is not None:
+            h, _ = find_safe_tool(kin, cur_p, cur_q, pt, up, min(up, MIN_APPROACH_MM))
+            if h is None:
+                return {"ok": False, "msg": f"{name}: 툴 방향 진입 거리를 {min(up, MIN_APPROACH_MM):g} mm 까지 낮춰도 "
+                                            f"도달할 수 없습니다 (IK 해 없음) → 교시점을 다시 잡거나 진입 방향을 '수직 위'로"}
+            if h < up - 0.5:
+                note = f" · 툴 방향 진입 {up:.0f}→{h:.0f}mm 로 낮춤 (원래 거리 도달 불가)"
+                LOG.warn(rid, f"안전 이동 {name}: 툴 방향 진입 {up:.0f}→{h:.0f}mm 로 낮춤")
+        cmds = safe_move_tool_cmds(name, pt, cur_p, h)
+        cmds = self._via_wrap(rid, name, cmds, 1 if cmds and cmds[0]["type"] == "movel" and len(cmds) == 3 else 0)
+        if pre:
+            cmds = [pre] + cmds
+        ok, msg = self._m.run_program(rid, f"safe:{name}", [normalize(c) for c in cmds], False)
+        return {"ok": ok, "msg": msg + (note + pre_note if ok else "")}
+
+    # ================================================================ TCP (흡착 파이프 끝)
+    @_safe
+    def tcp_save(self, rid, tcp):
+        """TCP 저장. 교시점은 관절값 그대로 두고 좌표만 새 TCP 기준으로 자동 환산"""
+        import json as _json
+        from core.tcp import norm_tcp
+        v = norm_tcp(tcp)
+        if any(abs(x) > 500 for x in v[:3]) or any(abs(x) > 360 for x in v[3:]):
+            return {"ok": False, "msg": "TCP 값 범위: X/Y/Z ±500 mm, U/V/W ±360°"}
+        i = [x.rid for x in self._m.settings.data.robots].index(rid)
+        d = _json.loads(_json.dumps(self._m.settings.as_dict()["robots"][i]))
+        old = d.get("tcp")
+        d["tcp"] = v
+        ok, msg = self._m.apply_robot_config(rid, d)
+        if not ok:
+            return {"ok": False, "msg": msg}
+        LOG.info(rid, f"TCP {old} → {v}")
+        P = self._m.projects
+        if P.active:
+            P.load()                                   # 교시점 좌표 환산
+            try:
+                P.regenerate()
+            except Exception:
+                pass
+        return self._proj({"msg": f"TCP 저장 {v} · 교시점 좌표는 새 기준으로 환산됨 (관절값·실제 위치 그대로)"})
+
+    @_safe
+    def tcp_pivot(self, rid, action="add"):
+        """피벗(4점) 측정: 파이프 끝을 한 점(뾰족한 핀 등)에 대고 자세만 바꿔 기록 → TCP 위치 계산.
+        action: add(현재 자세 기록) / clear / calc"""
+        from core.tcp import pivot_solve
+        store = self.__dict__.setdefault("_pivot", {})
+        lst = store.setdefault(rid, [])
+        r = self._m.robots[rid]
+        if action == "clear":
+            lst.clear()
+            return {"ok": True, "n": 0, "msg": "기록 지움"}
+        if action == "add":
+            if not r.connected:
+                return {"ok": False, "msg": "로봇 미연결"}
+            pf = r.flange_p()
+            if lst and max(abs(((pf[3 + i] - lst[-1][3 + i]) + 180) % 360 - 180) for i in range(3)) < 5:
+                return {"ok": False, "n": len(lst), "msg": "직전 기록과 자세가 거의 같습니다 - 손목을 15° 이상 기울여서 다시"}
+            lst.append(pf)
+            return {"ok": True, "n": len(lst), "msg": f"{len(lst)}번째 자세 기록" + (" (4개 이상이면 [계산])" if len(lst) < 4 else "")}
+        if len(lst) < 4:
+            return {"ok": False, "n": len(lst), "msg": f"자세 {len(lst)}개 - 4개 이상 필요"}
+        t, P, rms = pivot_solve(lst)
+        if t is None:
+            return {"ok": False, "n": len(lst), "msg": "자세 차이가 너무 작습니다 - 여러 방향으로 크게 기울여서 다시 기록"}
+        warn = "" if rms <= 1.0 else f" · 오차 {rms} mm 가 큽니다 - 끝이 점에서 떨어졌는지 확인 후 다시"
+        return {"ok": True, "n": len(lst), "tcp_xyz": t, "point": P, "rms": rms,
+                "msg": f"계산: TCP X{t[0]} Y{t[1]} Z{t[2]} (오차 {rms} mm){warn} → 값 확인 후 [TCP 저장]"}
+
+    @_safe
+    def tcp_test(self, rid, deg=10, vel=10):
+        """TCP 확인 동작: 지금 위치에서 끝점은 그대로 두고 툴 X·Y 로 ±deg° 기울이고 툴 Z 로 ±2×deg° 돌린 뒤 원위치.
+        끝점이 한 점에 머물면 TCP 가 맞음. 실행 전 전체 검증, 느린 속도"""
+        from core.tcp import tilt_poses
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "로봇 미연결"}
+        deg = max(3.0, min(20.0, float(deg)))
+        vel = max(3, min(30, int(vel)))
+        p0 = r.current_p()
+        cmds = [{"type": "comment", "text": f"TCP 확인 동작 (TCP {r.tcp})"}]
+        for name, t in tilt_poses(p0, deg, deg * 2):
+            cmds.append({"type": "movel", "tpos": [round(v, 4) for v in t], "vel": vel, "acc": vel, "label": f"TCP 확인: {name}"})
+            cmds.append({"type": "wait", "sec": 0.5})
+        ok, msg = self._m.run_program(rid, "tcp_test", [normalize(c) for c in cmds], False)
+        return {"ok": ok, "msg": (f"TCP 확인 동작 시작: 끝점 Z{p0[2]:.0f} 에서 ±{deg:g}° 기울이기·±{deg * 2:g}° 돌리기 → 끝이 한 점에 머물면 TCP 맞음"
+                                  if ok else msg)}
+
+    @_safe
+    def tcp_ctrl_info(self, rid):
+        """컨트롤러(Conty)에 설정된 툴 프레임 (참고용 - 앱 TCP 와 이중 적용 확인)"""
+        r = self._m.robots[rid]
+        if not r.connected:
+            return {"ok": False, "msg": "로봇 미연결"}
+        fn = getattr(r.indy, "get_tool_frame_list", None)
+        if fn is None:
+            return {"ok": True, "info": "가상 로봇 - 컨트롤러 툴 설정 없음"}
+        try:
+            return {"ok": True, "info": str(fn())[:600]}
+        except Exception as e:
+            if "UNIMPLEMENTED" in str(e):
+                return {"ok": True, "info": "이 컨트롤러 버전은 툴 설정 읽기를 지원하지 않습니다. 확인 방법: Studio TCP 를 0 으로 둔 채 "
+                                            "[툴] 조그 W 를 미세로 짧게 → 플랜지 중심이 제자리에서 돌면 컨트롤러 툴 = 0 (정상), "
+                                            "파이프 끝이 제자리면 컨트롤러에 이미 파이프 길이가 들어가 있음"}
+            return {"ok": True, "info": f"읽기 실패: {e}"}
+
+    # ================================================================ 공정 로그
+    @_safe
+    def proclog_get(self, since=0, level="INFO", day=""):
+        P = self._m.plog
+        from core.process_log import HMI_LAYOUT, HMI_WORDS, offset_device, word_device_ok
+        c = self._m.settings.data.proclog
+        evs = [e for e in P.read_day(day) if e["seq"] > int(since or 0)][-500:] if day else P.events(int(since or 0), 500, level)
+        end = offset_device(c.hmi_base, HMI_WORDS - 1) if word_device_ok(c.hmi_base) else "?"
+        return {"ok": True, "events": evs, "status": P.status(), "days": P.days(),
+                "cfg": self._m.settings.as_dict()["proclog"],
+                "layout": [{"off": o, "dev": offset_device(c.hmi_base, o) if word_device_ok(c.hmi_base) else "",
+                            "name": n, "desc": d} for o, n, d in HMI_LAYOUT], "range": f"{c.hmi_base}~{end}"}
+
+    @_safe
+    def proclog_save(self, cfg):
+        from core.process_log import word_device_ok, HMI_WORDS
+        if cfg.get("hmi_enabled") and not word_device_ok(str(cfg.get("hmi_base", ""))):
+            return {"ok": False, "msg": f"시작 주소 {cfg.get('hmi_base')} 는 워드 디바이스(D/W/R/ZR)여야 합니다"}
+        old = self._m.settings.data.proclog
+        new = self._m.settings.update_proclog(cfg)
+        self._m.plog.apply_http()
+        if (old.hmi_enabled, old.hmi_ip, old.hmi_port, old.hmi_base, old.hmi_plc) != (new.hmi_enabled, new.hmi_ip, new.hmi_port, new.hmi_base, new.hmi_plc):
+            self._m.plog.operator("PROCLOG_CONFIG", f"메인 컨트롤 전달 {'켜짐' if new.hmi_enabled else '꺼짐'} "
+                                                    f"{new.hmi_ip}:{new.hmi_port} {new.hmi_base}부터 {HMI_WORDS}워드")
+        return {"ok": True, "msg": "공정 로그 설정 저장", "settings": self._m.settings.as_dict()}
+
+    @_safe
+    def proclog_hmi_test(self, cfg):
+        return _res(self._m.plog.hmi_test(cfg))
+
+    @_safe
+    def proclog_export(self, day=""):
+        fn = self._m.plog.export_csv(day or None)
+        return {"ok": True, "msg": f"CSV 저장: {fn}", "file": fn}
+
+    @_safe
+    def proclog_clear(self, code, device):
+        ok = self._m.plog.clear_alarm(code, device)
+        return {"ok": ok, "msg": "알람 확인·해제" if ok else "이미 해제됨"}
+
+    @_safe
+    def proclog_note(self, text):
+        """작업자 메모 (예: '센서 케이블 다시 꽂음') - 나중에 로그에서 조치 내용 확인"""
+        t = str(text or "").strip()
+        if not t:
+            return {"ok": False, "msg": "메모를 입력하세요"}
+        self._m.plog.operator("OPERATOR_NOTE", t)
+        return {"ok": True, "msg": "메모 기록"}

@@ -1,0 +1,624 @@
+{
+  "robots": [
+    {
+      "rid": "R1",
+      "name": "Robot 1",
+      "enabled": false,
+      "ip": "192.168.3.4",
+      "index": 0,
+      "simulation": false,
+      "model": "Indy7",
+      "home_jpos": [
+        0.0,
+        0.0,
+        -90.0,
+        0.0,
+        -90.0,
+        0.0
+      ],
+      "home_vel": 20,
+      "home_acc": 20,
+      "home_retract_mm": 0.0,
+      "home_via_enabled": false,
+      "home_via": [],
+      "home_via_vel": 20,
+      "home_via_acc": 20,
+      "home_via_skip_deg": 5.0,
+      "tcp": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vias": [],
+      "safety": {
+        "joint_lower": [
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0
+        ],
+        "joint_upper": [
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          175.0
+        ],
+        "read_limits_from_controller": true,
+        "joint_margin_deg": 5.0,
+        "x_min": -900.0,
+        "x_max": 900.0,
+        "y_min": -900.0,
+        "y_max": 900.0,
+        "z_min": 0.0,
+        "z_max": 1300.0,
+        "reach_max_mm": 800.0,
+        "reach_min_mm": 120.0,
+        "vel_max": 60,
+        "acc_max": 100,
+        "default_vel": 30,
+        "default_acc": 30,
+        "warn_joint_step_deg": 120.0,
+        "max_joint_step_deg": 300.0,
+        "path_samples": 12,
+        "ik_jump_deg": 25.0,
+        "singular_j5_deg": 4.0,
+        "singular_j3_deg": 4.0,
+        "move_timeout_s": 60.0
+      },
+      "tool": {
+        "gripper_close_do": 0,
+        "gripper_open_do": 1,
+        "double_solenoid": true,
+        "gripper_close_delay": 0.6,
+        "gripper_open_delay": 0.5,
+        "vacuum_do": 2,
+        "blow_do": 3,
+        "use_blow": true,
+        "vacuum_delay": 0.3,
+        "blow_time": 0.3,
+        "home_off_do": []
+      },
+      "signals": [
+        {
+          "enabled": true,
+          "name": "START",
+          "source": "robot_di",
+          "address": "8",
+          "plc": "",
+          "action": "run",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "STOP",
+          "source": "robot_di",
+          "address": "9",
+          "plc": "",
+          "action": "stop",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "HOME",
+          "source": "robot_di",
+          "address": "10",
+          "plc": "",
+          "action": "home",
+          "program": "",
+          "loop": false
+        }
+      ],
+      "feedback": {
+        "busy_device": "",
+        "done_device": "",
+        "error_device": "",
+        "home_device": ""
+      },
+      "k2": {
+        "enabled": false,
+        "station": "ST1",
+        "plc": "",
+        "job_req": "M140",
+        "job_reset": "M141",
+        "cycle_id": "D100",
+        "job_code": "D102",
+        "cycle_id_words": 1,
+        "job_ready": "M150",
+        "job_busy": "M151",
+        "job_done": "M152",
+        "job_error": "M153",
+        "job_reason_code": "D110",
+        "echo_cycle_id": "D111",
+        "echo_job_code": "D113",
+        "robot_clear": "M154",
+        "heartbeat": "M155",
+        "job_programs": {
+          "101": ""
+        },
+        "job_timeouts_ms": {
+          "101": 0
+        },
+        "home_tol_deg": 2.0,
+        "echo_clear_on_idle": false,
+        "check_enabled": false,
+        "vsn_req": "",
+        "vsn_cycle_id": "",
+        "vsn_recovery_seq": "",
+        "vsn_check_id": "",
+        "vsn_attempt": "",
+        "vsn_ack": "",
+        "vsn_ready": "",
+        "vsn_done": "",
+        "vsn_echo_cycle_id": "",
+        "vsn_echo_check_id": "",
+        "vsn_echo_attempt": "",
+        "vsn_result": "",
+        "check_mode": "manual"
+      }
+    },
+    {
+      "rid": "R2",
+      "name": "Robot 2",
+      "enabled": true,
+      "ip": "192.168.3.3",
+      "index": 0,
+      "simulation": false,
+      "model": "Indy7",
+      "home_jpos": [
+        0,
+        0,
+        -90,
+        0,
+        -90,
+        0
+      ],
+      "home_vel": 20,
+      "home_acc": 20,
+      "home_retract_mm": 0,
+      "home_via_enabled": true,
+      "home_via": [
+        [
+          49.2,
+          4.54,
+          -94.74,
+          -1.05,
+          -90.51,
+          50.25
+        ]
+      ],
+      "home_via_vel": 20,
+      "home_via_acc": 20,
+      "home_via_skip_deg": 5,
+      "tcp": [
+        0,
+        0,
+        213,
+        0,
+        0,
+        0
+      ],
+      "vias": [
+        {
+          "name": "tank",
+          "q": [
+            69.2,
+            -19.36,
+            -66.44,
+            0.04,
+            -94.24,
+            69.1
+          ]
+        }
+      ],
+      "safety": {
+        "joint_lower": [
+          -175,
+          -175,
+          -175,
+          -175,
+          -175,
+          -215
+        ],
+        "joint_upper": [
+          175,
+          175,
+          175,
+          175,
+          175,
+          215
+        ],
+        "read_limits_from_controller": true,
+        "joint_margin_deg": 5,
+        "x_min": -900,
+        "x_max": 900,
+        "y_min": -900,
+        "y_max": 900,
+        "z_min": 0,
+        "z_max": 1300,
+        "reach_max_mm": 800,
+        "reach_min_mm": 120,
+        "vel_max": 60,
+        "acc_max": 100,
+        "default_vel": 30,
+        "default_acc": 30,
+        "warn_joint_step_deg": 120,
+        "max_joint_step_deg": 300,
+        "path_samples": 12,
+        "ik_jump_deg": 25,
+        "singular_j5_deg": 4,
+        "singular_j3_deg": 4,
+        "move_timeout_s": 60
+      },
+      "tool": {
+        "gripper_close_do": 0,
+        "gripper_open_do": 1,
+        "double_solenoid": true,
+        "gripper_close_delay": 0.6,
+        "gripper_open_delay": 0.5,
+        "vacuum_do": 2,
+        "blow_do": 3,
+        "use_blow": true,
+        "vacuum_delay": 0.3,
+        "blow_time": 0.3,
+        "home_off_do": []
+      },
+      "signals": [
+        {
+          "enabled": true,
+          "name": "START",
+          "source": "robot_di",
+          "address": "8",
+          "plc": "",
+          "action": "run",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "STOP",
+          "source": "robot_di",
+          "address": "9",
+          "plc": "",
+          "action": "stop",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "HOME",
+          "source": "robot_di",
+          "address": "10",
+          "plc": "",
+          "action": "home",
+          "program": "",
+          "loop": false
+        }
+      ],
+      "feedback": {
+        "busy_device": "",
+        "done_device": "",
+        "error_device": "",
+        "home_device": ""
+      },
+      "k2": {
+        "enabled": true,
+        "station": "ST2",
+        "plc": "ST_PLC",
+        "job_req": "D1040",
+        "job_reset": "",
+        "cycle_id": "D1041",
+        "job_code": "D1042",
+        "cycle_id_words": 1,
+        "job_ready": "D1044",
+        "job_busy": "D1045",
+        "job_done": "D1046",
+        "job_error": "",
+        "job_reason_code": "",
+        "echo_cycle_id": "D1047",
+        "echo_job_code": "D1048",
+        "robot_clear": "",
+        "heartbeat": "",
+        "job_programs": {
+          "201": "IndyProg_SEQ_ST2_JOB201.py",
+          "202": "IndyProg_SEQ_ST2_JOB202.py"
+        },
+        "job_timeouts_ms": {
+          "201": 0,
+          "202": 0
+        },
+        "home_tol_deg": 2,
+        "echo_clear_on_idle": true,
+        "check_enabled": true,
+        "vsn_req": "D1060",
+        "vsn_cycle_id": "D1061",
+        "vsn_recovery_seq": "D1062",
+        "vsn_check_id": "D1063",
+        "vsn_attempt": "D1064",
+        "vsn_ack": "D1065",
+        "vsn_ready": "D1069",
+        "vsn_done": "D1070",
+        "vsn_echo_cycle_id": "D1071",
+        "vsn_echo_check_id": "D1072",
+        "vsn_echo_attempt": "D1073",
+        "vsn_result": "D1074",
+        "check_mode": "manual"
+      }
+    },
+    {
+      "rid": "R3",
+      "name": "Robot 3",
+      "enabled": false,
+      "ip": "192.168.3.6",
+      "index": 0,
+      "simulation": false,
+      "model": "Indy7",
+      "home_jpos": [
+        0.0,
+        0.0,
+        -90.0,
+        0.0,
+        -90.0,
+        0.0
+      ],
+      "home_vel": 20,
+      "home_acc": 20,
+      "home_retract_mm": 0.0,
+      "home_via_enabled": false,
+      "home_via": [],
+      "home_via_vel": 20,
+      "home_via_acc": 20,
+      "home_via_skip_deg": 5.0,
+      "tcp": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vias": [],
+      "safety": {
+        "joint_lower": [
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0
+        ],
+        "joint_upper": [
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          175.0
+        ],
+        "read_limits_from_controller": true,
+        "joint_margin_deg": 5.0,
+        "x_min": -900.0,
+        "x_max": 900.0,
+        "y_min": -900.0,
+        "y_max": 900.0,
+        "z_min": 0.0,
+        "z_max": 1300.0,
+        "reach_max_mm": 800.0,
+        "reach_min_mm": 120.0,
+        "vel_max": 60,
+        "acc_max": 100,
+        "default_vel": 30,
+        "default_acc": 30,
+        "warn_joint_step_deg": 120.0,
+        "max_joint_step_deg": 300.0,
+        "path_samples": 12,
+        "ik_jump_deg": 25.0,
+        "singular_j5_deg": 4.0,
+        "singular_j3_deg": 4.0,
+        "move_timeout_s": 60.0
+      },
+      "tool": {
+        "gripper_close_do": 0,
+        "gripper_open_do": 1,
+        "double_solenoid": true,
+        "gripper_close_delay": 0.6,
+        "gripper_open_delay": 0.5,
+        "vacuum_do": 2,
+        "blow_do": 3,
+        "use_blow": true,
+        "vacuum_delay": 0.3,
+        "blow_time": 0.3,
+        "home_off_do": []
+      },
+      "signals": [
+        {
+          "enabled": true,
+          "name": "START",
+          "source": "robot_di",
+          "address": "8",
+          "plc": "",
+          "action": "run",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "STOP",
+          "source": "robot_di",
+          "address": "9",
+          "plc": "",
+          "action": "stop",
+          "program": "",
+          "loop": false
+        },
+        {
+          "enabled": true,
+          "name": "HOME",
+          "source": "robot_di",
+          "address": "10",
+          "plc": "",
+          "action": "home",
+          "program": "",
+          "loop": false
+        }
+      ],
+      "feedback": {
+        "busy_device": "",
+        "done_device": "",
+        "error_device": "",
+        "home_device": ""
+      },
+      "k2": {
+        "enabled": false,
+        "station": "ST3",
+        "plc": "",
+        "job_req": "M340",
+        "job_reset": "M341",
+        "cycle_id": "D300",
+        "job_code": "D302",
+        "cycle_id_words": 1,
+        "job_ready": "M350",
+        "job_busy": "M351",
+        "job_done": "M352",
+        "job_error": "M353",
+        "job_reason_code": "D310",
+        "echo_cycle_id": "D311",
+        "echo_job_code": "D313",
+        "robot_clear": "M354",
+        "heartbeat": "M355",
+        "job_programs": {
+          "301": "",
+          "401": ""
+        },
+        "job_timeouts_ms": {
+          "301": 0,
+          "401": 0
+        },
+        "home_tol_deg": 2.0,
+        "echo_clear_on_idle": false,
+        "check_enabled": false,
+        "vsn_req": "",
+        "vsn_cycle_id": "",
+        "vsn_recovery_seq": "",
+        "vsn_check_id": "",
+        "vsn_attempt": "",
+        "vsn_ack": "",
+        "vsn_ready": "",
+        "vsn_done": "",
+        "vsn_echo_cycle_id": "",
+        "vsn_echo_check_id": "",
+        "vsn_echo_attempt": "",
+        "vsn_result": "",
+        "check_mode": "manual"
+      }
+    }
+  ],
+  "plc": {
+    "name": "ST_PLC",
+    "enabled": true,
+    "ip": "192.168.3.30",
+    "port": 5010,
+    "plctype": "Q",
+    "commtype": "binary",
+    "poll_ms": 50,
+    "allow_write": true,
+    "note": ""
+  },
+  "plcs": [],
+  "signal_router_enabled": true,
+  "proclog": {
+    "station": "ST2",
+    "plc_diag": true,
+    "diag_devices": [],
+    "hmi_enabled": false,
+    "hmi_ip": "192.168.3.10",
+    "hmi_port": 1026,
+    "hmi_plctype": "Q",
+    "hmi_commtype": "binary",
+    "hmi_base": "D7000",
+    "hmi_period_ms": 1000,
+    "http_enabled": false,
+    "http_port": 8780,
+    "step_device": "",
+    "step_plc": "",
+    "hmi_plc": "",
+    "step_map": [
+      {
+        "code": 0,
+        "name": "미작업/초기"
+      },
+      {
+        "code": 2000,
+        "name": "인수 대기"
+      },
+      {
+        "code": 2010,
+        "name": "팔레트 도착·정위치"
+      },
+      {
+        "code": 2020,
+        "name": "엔진 투입 확인"
+      },
+      {
+        "code": 2030,
+        "name": "JOB 201 요청"
+      },
+      {
+        "code": 2040,
+        "name": "JOB 201 파워팩 조립 (로봇)"
+      },
+      {
+        "code": 2050,
+        "name": "JOB 201 완료 확인"
+      },
+      {
+        "code": 2060,
+        "name": "Camera 1 위치 이동"
+      },
+      {
+        "code": 2070,
+        "name": "CHECK 1 비전 검사"
+      },
+      {
+        "code": 2080,
+        "name": "검사 결과 확인"
+      },
+      {
+        "code": 2090,
+        "name": "조립 위치 복귀"
+      },
+      {
+        "code": 2100,
+        "name": "JOB 202 요청"
+      },
+      {
+        "code": 2110,
+        "name": "JOB 202 덮개 조립 (로봇)"
+      },
+      {
+        "code": 2120,
+        "name": "JOB 202 완료 확인"
+      },
+      {
+        "code": 2130,
+        "name": "공정 완료·송출 대기"
+      },
+      {
+        "code": 2140,
+        "name": "제품 송출"
+      },
+      {
+        "code": 2900,
+        "name": "NG 보류 (HOLD)"
+      }
+    ]
+  }
+}

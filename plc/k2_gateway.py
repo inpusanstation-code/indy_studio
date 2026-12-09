@@ -1,0 +1,629 @@
+"""
+K2 JOB 핸드셰이크 (PLC ↔ Gateway ↔ Robot)
+=========================================
+K2 Interface Contract v1.4 `plc_signals.job_request` 와 프로토콜 v2.9 12절을 로봇별로 구현한다.
+
+    PLC → 이 앱   : JOB_REQ, JOB_RESET, CYCLE_ID, JOB_CODE
+    이 앱 → PLC   : JOB_READY, JOB_BUSY, JOB_DONE, JOB_ERROR, JOB_REASON_CODE,
+                    ECHO_CYCLE_ID, ECHO_JOB_CODE  (+ 선택: ROBOT_CLEAR, HEARTBEAT)
+
+정상 흐름 (JOB에는 별도 ACK 없음)
+    READY=1 → PLC가 CYCLE_ID·JOB_CODE를 쓰고 JOB_REQ=1
+    → 이 앱이 Echo 기록, READY=0, BUSY=1, JOB_CODE에 매핑된 프로그램 실행
+    → 완료: BUSY=0, DONE=1 (Echo 유지)
+    → PLC가 같은 키의 DONE 소비 후 JOB_REQ=0
+    → DONE=0, READY=1
+
+오류 (자동 재시도 없음, Contract: Robot ERROR는 Gateway/Robot이 자동 Retry 하지 않는다)
+    ERROR=1, REASON=코드 를 유지 → PLC가 JOB_REQ=0 으로 내리고 JOB_RESET 상승 → 해제 후 READY 복귀
+
+주소가 빈칸인 신호는 쓰지도 읽지도 않는다 (ST2 래더: ERROR/REASON/RESET/HEARTBEAT 아직 없음).
+JOB_RESET 이 없으면 오류는 PLC 가 JOB_REQ 를 내리는 것(현장 리셋)으로 해제한다.
+
+CHECK 채널 (check_enabled, ST2 Camera 1 중간 검사, ST2_Gateway_규칙_Python.md §4)
+    VSN_READY=1 → PLC가 CYCLE_ID·CHECK_ID·ATTEMPT_NO 쓰고 VSN_REQ=1
+    → READY=0, 판정 (manual: 화면에서 PASS/NG/ERROR 선택, pass/ng: 시험용 자동)
+    → Echo 3개 + RESULT + DONE=1 (연속 주소면 한 번에 일괄 쓰기)
+    → PLC ACK=1, REQ=0 → DONE=0 → PLC ACK=0 → Echo·RESULT 0, READY=1
+
+JOB_DONE 은 JOB 하나의 완료다. ST 공정 완료(ST_DONE / B안 OBSERVED)는 PLC가 판단한다.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from typing import Dict, List, Optional
+
+from core.config import K2_JOB_NAMES, K2_STATION_JOBS
+from core.log import LOG
+from core.robot import NEED_RECOVER
+
+# Contract v1.4 reason_codes 중 JOB 경계에서 쓰는 것
+R_NONE = 0
+R_PLC_COMM = 3001          # PLC_COMM_ERROR
+R_ROBOT_COMM = 3002        # ROBOT_COMM_ERROR
+R_GATEWAY = 3004           # GATEWAY_ERROR
+R_PATH_SCHEMA = 3005       # PATH_SCHEMA_ERROR
+R_PATH_RANGE = 3006        # PATH_OUT_OF_RANGE
+R_ROBOT_TIMEOUT = 4001     # ROBOT_TIMEOUT
+R_ROBOT_COLLISION = 4002   # ROBOT_COLLISION
+R_ROBOT_SAFETY = 4003      # ROBOT_SAFETY_ERROR
+R_ROBOT_SDK = 4004         # ROBOT_SDK_ERROR
+R_INVALID_SEQ = 5001       # INVALID_SEQUENCE
+R_RECIPE = 5002            # RECIPE_NOT_FOUND
+R_PATH_NOT_READY = 5003    # PATH_NOT_READY
+
+REASON_NAMES = {
+    0: "NONE", 3001: "PLC_COMM_ERROR", 3002: "ROBOT_COMM_ERROR", 3004: "GATEWAY_ERROR",
+    3005: "PATH_SCHEMA_ERROR", 3006: "PATH_OUT_OF_RANGE", 4001: "ROBOT_TIMEOUT",
+    4002: "ROBOT_COLLISION", 4003: "ROBOT_SAFETY_ERROR", 4004: "ROBOT_SDK_ERROR",
+    5001: "INVALID_SEQUENCE", 5002: "RECIPE_NOT_FOUND", 5003: "PATH_NOT_READY",
+}
+
+HEARTBEAT_S = 1.0
+_DEV_RE = re.compile(r"^([A-Z]+)([0-9A-F]+)$")
+_HEX_DEVICES = ("X", "Y", "B", "W", "SB", "SW", "DX", "DY")
+BIT_OUT = ("job_ready", "job_busy", "job_done", "job_error", "robot_clear", "heartbeat")
+WORD_OUT = ("job_reason_code", "echo_job_code")
+REQUIRED = ("job_req", "cycle_id", "job_code", "job_ready", "job_busy",
+            "job_done", "echo_cycle_id", "echo_job_code")
+OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat")
+CHECK_REQUIRED = ("vsn_req", "vsn_cycle_id", "vsn_check_id", "vsn_attempt", "vsn_ack",
+                  "vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
+                  "vsn_echo_attempt", "vsn_result")
+CHECK_OPTIONAL = ("vsn_recovery_seq",)
+CHECK_OUT_BLOCK = ("vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
+                   "vsn_echo_attempt", "vsn_result")
+CHECK_MODES = ("manual", "pass", "ng")
+RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR"}
+
+
+def offset_device(dev: str, k: int) -> str:
+    """D200 + 1 → D201 / W1F + 1 → W20 (X·Y·B·W 는 16진)"""
+    m = _DEV_RE.match(dev.strip().upper())
+    if not m:
+        raise ValueError(f"디바이스 형식 오류: {dev}")
+    pre, num = m.group(1), m.group(2)
+    if pre in _HEX_DEVICES:
+        return f"{pre}{int(num, 16) + k:X}"
+    return f"{pre}{int(num) + k}"
+
+
+def check_config(k2, rid: str = "") -> List[str]:
+    """주소 누락·중복(쓰기 주체 충돌) 검사. 오류 메시지 목록 (빈 목록 = 정상)"""
+    errs = []
+    for key in REQUIRED:
+        if not getattr(k2, key, "").strip():
+            errs.append(f"{key} 주소 없음")
+    if k2.station not in K2_STATION_JOBS:
+        errs.append(f"station '{k2.station}' 은 ST1/ST2/ST3 중 하나여야 함")
+    if k2.cycle_id_words not in (1, 2):
+        errs.append("cycle_id_words 는 1 또는 2")
+    used = {}
+    n = max(1, int(k2.cycle_id_words or 1))
+    keys = REQUIRED + OPTIONAL
+    if getattr(k2, "check_enabled", False):
+        for key in CHECK_REQUIRED:
+            if not getattr(k2, key, "").strip():
+                errs.append(f"{key} 주소 없음 (CHECK 사용 중)")
+        if getattr(k2, "check_mode", "manual") not in CHECK_MODES:
+            errs.append(f"check_mode 는 {'/'.join(CHECK_MODES)} 중 하나")
+        keys = keys + CHECK_REQUIRED + CHECK_OPTIONAL
+    for key in keys:
+        dev = getattr(k2, key, "").strip().upper()
+        if not dev:
+            continue
+        try:
+            devs = [offset_device(dev, i) for i in range(n)] if key in ("cycle_id", "echo_cycle_id") else [dev]
+        except ValueError as e:
+            errs.append(str(e))
+            continue
+        for d in devs:
+            if d in used:
+                errs.append(f"{d} 를 {used[d]} 와 {key} 가 같이 사용")
+            used[d] = key
+    for code in k2.job_programs:
+        if k2.station in K2_STATION_JOBS and code not in K2_STATION_JOBS[k2.station]:
+            errs.append(f"JOB {code} 는 {k2.station} 의 JOB 이 아님 (Contract: {K2_STATION_JOBS[k2.station]})")
+    return [f"{rid} {e}".strip() for e in errs]
+
+
+class _Channel:
+    """로봇 1대의 JOB 채널 상태"""
+
+    def __init__(self, rid):
+        self.rid = rid
+        self.state = "OFF"           # OFF | IDLE | BUSY | DONE | ERROR | CONFIG_ERROR
+        self.reason = R_NONE
+        self.detail = ""
+        self.cycle_id = 0
+        self.job_code = 0
+        self.started = 0.0
+        self.prev_req = None         # None = 첫 읽기 전 (시작 시 이미 ON 인 요청은 실행 안 함)
+        self.prev_reset = None
+        self.out: Dict[str, int] = {}   # 마지막으로 쓴 값 (바뀐 것만 다시 씀)
+        self.req = 0
+        self.reset = 0
+        self.plc_lost_busy = False
+        self.history: List[dict] = []
+        self.chk = _Check()
+
+    def snapshot(self):
+        return {"state": self.state, "reason": self.reason,
+                "reason_name": REASON_NAMES.get(self.reason, str(self.reason)),
+                "detail": self.detail, "cycle_id": self.cycle_id, "job_code": self.job_code,
+                "job_name": K2_JOB_NAMES.get(str(self.job_code), ""),
+                "elapsed_s": round(time.time() - self.started, 1) if self.state == "BUSY" else 0,
+                "req": self.req, "reset": self.reset, "out": dict(self.out),
+                "history": self.history[-10:], "check": self.chk.snapshot()}
+
+
+class _Check:
+    """CHECK(Camera 1) 채널 상태"""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.state = "OFF"           # OFF | IDLE | JUDGING | POSTED | ACKED | WAIT_REQ_OFF
+        self.prev_req = None
+        self.req = self.ack = 0
+        self.cycle_id = self.check_id = self.attempt = self.recovery = 0
+        self.result = 0
+        self.pending = 0             # 화면에서 고른 결과 (manual)
+        self.started = 0.0
+        self.detail = ""
+
+    def snapshot(self):
+        return {"state": self.state, "req": self.req, "ack": self.ack, "cycle_id": self.cycle_id,
+                "check_id": self.check_id, "attempt": self.attempt, "result": self.result,
+                "result_name": RESULT_NAMES.get(self.result, str(self.result)), "detail": self.detail,
+                "elapsed_s": round(time.time() - self.started, 1) if self.state == "JUDGING" else 0}
+
+
+class K2JobGateway:
+    def __init__(self, manager):
+        self.m = manager
+        self.ch: Dict[str, _Channel] = {rid: _Channel(rid) for rid in manager.robots}
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._hb = 0
+        self._hb_t = 0.0
+        self._plc_was = False
+
+    # ------------------------------------------------------------ 시작/정지
+    def _on(self, rid) -> bool:
+        """이 PC에서 제어하는 로봇이고 K2 사용 체크됨"""
+        r = self.m.robots[rid]
+        return bool(r.cfg.enabled and r.cfg.k2.enabled)
+
+    def any_enabled(self) -> bool:
+        return any(self._on(rid) for rid in self.m.robots)
+
+    def refresh(self):
+        """설정이 바뀐 뒤 호출. 사용하는 로봇이 하나라도 있으면 감시 시작"""
+        if self.any_enabled():
+            self.start()
+        else:
+            self.stop()
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        for c in self.ch.values():
+            c.prev_req = c.prev_reset = None
+            c.out.clear()
+            c.chk.reset()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        LOG.info("K2", "JOB 핸드셰이크 감시 시작")
+        try:
+            from core.trigger_check import find_overlaps
+            for w in find_overlaps(self.m):
+                LOG.warn("K2", "겹침 경고: " + w)
+        except Exception as e:
+            LOG.error("K2", f"겹침 검사 오류: {e}")
+
+    def stop(self):
+        if self._thread and self._thread.is_alive():
+            self._stop.set()
+            self._thread.join(timeout=2)
+            LOG.info("K2", "JOB 핸드셰이크 감시 정지")
+        for c in self.ch.values():
+            c.state = "OFF"
+            c.chk.reset()
+
+    @property
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def status(self) -> dict:
+        return {"running": self.running,
+                "channels": {rid: {**c.snapshot(), "enabled": self._on(rid),
+                                   "controlled": bool(self.m.robots[rid].cfg.enabled),
+                                   "station": self.m.robots[rid].cfg.k2.station}
+                             for rid, c in self.ch.items()}}
+
+    # ------------------------------------------------------------ 루프
+    def _loop(self):
+        while not self._stop.is_set():
+            poll = max(20, int(self.m.settings.data.plc.poll_ms)) / 1000.0
+            plc = self.m.plc
+            try:
+                plc.maybe_reconnect()
+            except Exception:
+                pass
+            if time.time() - self._hb_t >= HEARTBEAT_S:
+                self._hb_t = time.time()
+                self._hb ^= 1
+            for rid, c in self.ch.items():
+                try:
+                    self._step(rid, c)
+                except Exception as e:
+                    LOG.error("K2", f"{rid} 처리 오류: {e}")
+            self._stop.wait(poll)
+        # 정지 시 READY 내려서 PLC가 새 요청을 보내지 않게
+        for rid, c in self.ch.items():
+            k2 = self.m.robots[rid].cfg.k2
+            if self._on(rid) and self._plc(k2).connected:
+                self._w(c, k2.job_ready, 0, force=True)
+                if k2.check_enabled:
+                    self._w(c, k2.vsn_ready, 0, force=True)
+
+    def _step(self, rid, c: _Channel):
+        k2 = self.m.robots[rid].cfg.k2
+        robot = self.m.robots[rid]
+        runner = self.m.runners[rid]
+        if not self._on(rid):
+            if c.state not in ("OFF",):
+                if c.state == "BUSY":
+                    runner.stop()
+                if k2.job_ready in c.out and self._plc(k2).connected:   # 이 앱이 올렸던 READY 만 내림
+                    self._w(c, k2.job_ready, 0, force=True)
+                if k2.vsn_ready and k2.vsn_ready in c.out and self._plc(k2).connected:
+                    self._w(c, k2.vsn_ready, 0, force=True)
+                c.state = "OFF"
+                c.out.clear()
+                c.chk.reset()
+            return
+        if c.state == "OFF":
+            errs = check_config(k2, rid)
+            if errs:
+                if c.detail != errs[0]:
+                    LOG.error("K2", f"{rid} 설정 오류: {'; '.join(errs)}")
+                c.state, c.detail = "CONFIG_ERROR", errs[0]
+                return
+            c.state, c.reason, c.detail = "IDLE", R_NONE, ""
+            c.prev_req = c.prev_reset = None
+            c.out.clear()
+        if c.state == "CONFIG_ERROR":
+            if not check_config(k2, rid):
+                c.state = "OFF"
+            return
+
+        plc = self._plc(k2)
+        if plc.connected and not getattr(c, "plc_was", False):   # (재)연결 → 출력 전부 다시 쓰기, 남은 요청은 엣지 대기
+            c.out.clear()
+            c.prev_req = c.prev_reset = None
+            c.chk.reset()
+        c.plc_was = plc.connected
+        if not plc.connected:
+            if c.state == "BUSY":   # Contract gateway_restart: 진행 중 요청 무효, PLC 재동기 필요
+                runner.stop()
+                self._to_error(c, R_PLC_COMM, "JOB 실행 중 PLC 통신 끊김 → 로봇 정지")
+            return
+
+        c.req = 1 if plc.read(k2.job_req) else 0
+        c.reset = (1 if plc.read(k2.job_reset) else 0) if k2.job_reset else 0
+        first = c.prev_req is None
+        req_rise = (c.prev_req == 0 and c.req == 1)
+        reset_rise = (c.prev_reset == 0 and c.reset == 1)
+        c.prev_req, c.prev_reset = c.req, c.reset
+
+        if first and c.req == 1 and c.state == "IDLE":
+            # 앱 시작/재연결 때 이미 켜져 있던 요청: 바로 실행하지 않음.
+            # DONE=1 이 남아 있고 Echo 가 지금 요청 키와 같으면 이전 작업 완료로 보고 DONE 유지 (ST2 규칙 §7-3)
+            cyc, code = self._read_cycle(k2), plc.read(k2.job_code) & 0xFFFF
+            if (plc.read(k2.job_done) == 1 and plc.read(k2.echo_cycle_id) & 0xFFFF == cyc & 0xFFFF
+                    and plc.read(k2.echo_job_code) & 0xFFFF == code):
+                c.cycle_id, c.job_code, c.state = cyc, code, "DONE"
+                self._log(c, "DONE", f"시작 시 JOB {code} 완료(DONE) 유지 - PLC 소비 대기")
+            else:
+                how = "JOB_RESET" if k2.job_reset else "현장 리셋(REQ OFF)"
+                self._to_error(c, R_GATEWAY, f"시작 시 JOB_REQ 가 이미 ON - 실행 안 함, PLC 에서 {how} 후 다시 요청")
+
+        # ---------------- 상태별 처리
+        if c.state == "BUSY":
+            if reset_rise:
+                runner.stop()
+                self._log(c, "RESET", "BUSY 중 JOB_RESET → 로봇 정지")
+                self._clear(c)
+            elif c.req == 0:
+                runner.stop()
+                self._to_error(c, R_INVALID_SEQ, "DONE 전에 JOB_REQ 가 내려감 → 로봇 정지")
+            else:
+                self._check_busy(c, k2, robot, runner)
+        elif c.state == "DONE":
+            if c.req == 0:
+                self._log(c, "CONSUMED", "PLC가 DONE 소비 (REQ OFF)")
+                c.state = "IDLE"
+                if k2.echo_clear_on_idle:
+                    self._w(c, k2.job_done, 0)          # DONE 먼저 내리고 Echo 0
+                    self._write_cycle(c, k2, 0)
+                    self._w(c, k2.echo_job_code, 0)
+        elif c.state == "ERROR":
+            if c.req == 0 and (reset_rise or not k2.job_reset):
+                why = "JOB_RESET" if k2.job_reset else "PLC 가 REQ OFF (JOB_RESET 주소 없음)"
+                self._log(c, "RESET", f"오류 해제 - {why} ({c.reason} {REASON_NAMES.get(c.reason, '')})")
+                self._clear(c)
+                if k2.echo_clear_on_idle:
+                    self._write_cycle(c, k2, 0)
+                    self._w(c, k2.echo_job_code, 0)
+        elif c.state == "IDLE":
+            if reset_rise:
+                c.reason, c.detail = R_NONE, ""
+            if req_rise:
+                self._start_job(c, k2, robot, runner)
+
+        self._write_outputs(c, k2, robot, runner)
+        if k2.check_enabled:
+            self._check_step(c, k2, plc)
+
+    # ------------------------------------------------------------ CHECK (Camera 1)
+    def check_result(self, rid, result) -> tuple:
+        """화면에서 고른 검사 결과 (1 PASS, 2 NG, 3 ERROR). 판정 대기(JUDGING) 중일 때만 받음"""
+        c = self.ch.get(rid)
+        if c is None:
+            return False, f"{rid} 없음"
+        result = int(result)
+        if result not in (1, 2, 3):
+            return False, "결과는 1 PASS / 2 NG / 3 ERROR"
+        if c.chk.state != "JUDGING":
+            return False, f"검사 요청 대기 중이 아님 (상태 {c.chk.state})"
+        c.chk.pending = result
+        return True, f"CHECK 결과 {RESULT_NAMES[result]} 게시"
+
+    def _check_step(self, c, k2, plc):
+        h = c.chk
+        h.req = 1 if plc.read(k2.vsn_req) else 0
+        h.ack = 1 if plc.read(k2.vsn_ack) else 0
+        first = h.prev_req is None
+        rise = h.prev_req == 0 and h.req == 1
+        h.prev_req = h.req
+        if h.state == "OFF":
+            h.state = "IDLE"
+        if first and h.req == 1:
+            # 시작 시 이미 켜진 검사 요청: 실행 안 함. DONE·Echo 가 남아 있으면 이전 결과 게시로 봄
+            cyc = plc.read(k2.vsn_cycle_id) & 0xFFFF
+            if plc.read(k2.vsn_done) == 1 and plc.read(k2.vsn_echo_cycle_id) & 0xFFFF == cyc:
+                h.state, h.cycle_id, h.result = "POSTED", cyc, plc.read(k2.vsn_result) & 0xFFFF
+                self._clog(c, "POSTED", f"시작 시 CHECK 결과 {RESULT_NAMES.get(h.result, h.result)} 남아 있음 - ACK 대기")
+            else:
+                h.state = "WAIT_REQ_OFF"
+                self._clog(c, "WAIT", "시작 시 VSN_REQ 가 이미 ON - 실행 안 함, PLC 리셋 후 다시 요청", err=True)
+        if h.state == "IDLE":
+            if rise:
+                h.cycle_id = plc.read(k2.vsn_cycle_id) & 0xFFFF
+                h.check_id = plc.read(k2.vsn_check_id) & 0xFFFF
+                h.attempt = plc.read(k2.vsn_attempt) & 0xFFFF
+                h.recovery = (plc.read(k2.vsn_recovery_seq) & 0xFFFF) if k2.vsn_recovery_seq else 0
+                h.state, h.started, h.pending, h.result = "JUDGING", time.time(), 0, 0
+                h.detail = "화면에서 PASS/NG 선택" if k2.check_mode == "manual" else f"시험용 자동 {k2.check_mode.upper()}"
+                self._w(c, k2.vsn_ready, 0)
+                self._clog(c, "REQ", f"CHECK {h.check_id} / CYCLE_ID {h.cycle_id} / ATTEMPT {h.attempt}"
+                                     f"{' / RECOVERY ' + str(h.recovery) if h.recovery else ''}")
+            else:
+                self._w(c, k2.vsn_ready, 1 if h.req == 0 and h.ack == 0 else 0)
+            return
+        if h.state == "JUDGING":
+            if h.req == 0:
+                self._clog(c, "ABORT", "결과 게시 전에 VSN_REQ 가 내려감 (PLC 리셋) → 검사 취소", err=True)
+                return self._check_idle(c, k2)
+            if k2.check_mode == "pass":
+                h.pending = 1
+            elif k2.check_mode == "ng":
+                h.pending = 2
+            if h.pending:
+                h.result = h.pending
+                self._post_check(c, k2, plc)
+                h.state, h.detail = "POSTED", ""
+                self._clog(c, "DONE", f"CHECK 결과 {RESULT_NAMES[h.result]} 게시 ({time.time() - h.started:.1f}s)")
+            return
+        if h.state == "POSTED":
+            if h.ack == 1:
+                self._w(c, k2.vsn_done, 0)
+                h.state = "ACKED"
+                self._clog(c, "ACK", "PLC 가 결과 받음 (ACK=1) → DONE=0")
+            elif h.req == 0:          # ACK 없이 REQ 만 내려감 = PLC 리셋
+                self._clog(c, "ABORT", "ACK 없이 VSN_REQ 가 내려감 (PLC 리셋) → 결과 지움", err=True)
+                self._check_idle(c, k2)
+            return
+        if h.state == "ACKED":
+            if h.ack == 0 and h.req == 0:
+                self._check_idle(c, k2)
+                self._clog(c, "IDLE", "ACK=0 → Echo·RESULT 0, READY=1")
+            return
+        if h.state == "WAIT_REQ_OFF":
+            self._w(c, k2.vsn_ready, 0)
+            if h.req == 0 and h.ack == 0:
+                self._check_idle(c, k2)
+
+    def _post_check(self, c, k2, plc):
+        h = c.chk
+        vals = [0, 1, h.cycle_id, h.check_id, h.attempt, h.result]
+        devs = [getattr(k2, k) for k in CHECK_OUT_BLOCK]
+        try:
+            contiguous = all(devs[i] == offset_device(devs[0], i) for i in range(len(devs)))
+        except ValueError:
+            contiguous = False
+        if contiguous and hasattr(plc, "write_block") and plc.write_block(devs[0], vals):
+            c.out.update(dict(zip(devs, vals)))
+            return
+        for d, v in list(zip(devs, vals))[2:] + [(devs[0], 0), (devs[1], 1)]:   # Echo·RESULT 먼저, DONE 나중
+            self._w(c, d, v)
+
+    def _check_idle(self, c, k2):
+        h = c.chk
+        for key in ("vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id", "vsn_echo_attempt", "vsn_result"):
+            self._w(c, getattr(k2, key), 0)
+        self._w(c, k2.vsn_ready, 1)
+        h.state, h.pending, h.detail = "IDLE", 0, ""
+
+    def _clog(self, c, ev, msg, err=False):
+        self._log(c, "CHECK " + ev, "CHECK: " + msg, err=err)
+
+    # ------------------------------------------------------------ JOB 시작/감시
+    def _robot_ready(self, robot, runner) -> (bool, int, str):
+        if not robot.connected:
+            return False, R_ROBOT_COMM, "로봇 미연결"
+        if robot.motion_block_reason():          # 컨트롤러 시뮬레이션 모드: 움직인 척 DONE 보내면 안 됨
+            return False, R_ROBOT_SAFETY, "컨트롤러가 Indy 시뮬레이션 모드 - 실기 미동작"
+        op = robot.op_state()
+        if op in NEED_RECOVER or op == -1:
+            return False, R_ROBOT_SAFETY, f"로봇 상태 {op} - Recover/HOME 필요"
+        if runner.running or robot.owner:
+            return False, R_INVALID_SEQ, f"로봇이 다른 동작 중 ({robot.owner or 'program'})"
+        return True, R_NONE, ""
+
+    def _read_cycle(self, k2) -> int:
+        plc = self._plc(k2)
+        lo = plc.read(k2.cycle_id) & 0xFFFF
+        if int(k2.cycle_id_words) == 2:
+            hi = plc.read(offset_device(k2.cycle_id, 1)) & 0xFFFF
+            return (hi << 16) | lo
+        return lo
+
+    def _write_cycle(self, c, k2, value: int):
+        self._w(c, k2.echo_cycle_id, value & 0xFFFF)
+        if int(k2.cycle_id_words) == 2:
+            self._w(c, offset_device(k2.echo_cycle_id, 1), (value >> 16) & 0xFFFF)
+
+    def _start_job(self, c, k2, robot, runner):
+        c.cycle_id = self._read_cycle(k2)
+        c.job_code = self._plc(k2).read(k2.job_code) & 0xFFFF
+        code = str(c.job_code)
+        # Echo 는 요청을 받은 즉시 기록 (오류 응답도 어느 요청에 대한 것인지 PLC가 확인 가능)
+        self._write_cycle(c, k2, c.cycle_id)
+        self._w(c, k2.echo_job_code, c.job_code)
+        self._log(c, "REQ", f"JOB {code} {K2_JOB_NAMES.get(code, '?')} / CYCLE_ID {c.cycle_id}")
+        if code not in K2_STATION_JOBS.get(k2.station, []):
+            return self._to_error(c, R_INVALID_SEQ, f"{k2.station} 에 없는 JOB_CODE {code}")
+        prog = (k2.job_programs or {}).get(code, "")
+        if not prog:
+            return self._to_error(c, R_RECIPE, f"JOB {code} 에 연결된 프로그램 없음 (settings.json k2.job_programs)")
+        ok, reason, msg = self._robot_ready(robot, runner)
+        if not ok:
+            return self._to_error(c, reason, msg)
+        ok, msg = self.m.run_program_file(c.rid, prog, False, source="k2")
+        if not ok:
+            return self._to_error(c, _reason_from_start(msg), msg)
+        c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, prog
+        tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
+        if tmo <= 0:
+            LOG.warn("K2", f"{c.rid} JOB {code} 제한시간 미설정 (Contract TBD) - 실측 후 job_timeouts_ms 에 입력")
+
+    def _check_busy(self, c, k2, robot, runner):
+        tmo = int((k2.job_timeouts_ms or {}).get(str(c.job_code), 0) or 0)
+        if tmo > 0 and (time.time() - c.started) * 1000 > tmo:
+            runner.stop()
+            if robot.connected:
+                robot.stop()
+            return self._to_error(c, R_ROBOT_TIMEOUT, f"JOB {c.job_code} {tmo}ms 초과 → 정지 (자동 재시도 없음)")
+        if runner.running:
+            return
+        st = runner.state
+        err = st.get("error", "")
+        if not err and st.get("msg") == "완료":
+            c.state = "DONE"
+            self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
+        elif not err:
+            self._to_error(c, R_ROBOT_SAFETY, "프로그램이 외부에서 중단됨 (STOP/E-STOP/HOME)")
+        else:
+            self._to_error(c, _reason_from_run(err), err)
+
+    # ------------------------------------------------------------ 상태 전환/출력
+    def _to_error(self, c, reason, detail):
+        c.state, c.reason, c.detail = "ERROR", reason, detail
+        self._log(c, "ERROR", f"{reason} {REASON_NAMES.get(reason, '')}: {detail}", err=True)
+
+    def _clear(self, c):
+        c.state, c.reason, c.detail = "IDLE", R_NONE, ""
+
+    def _log(self, c, ev, msg, err=False):
+        c.history.append({"t": time.strftime("%H:%M:%S"), "ev": ev, "msg": msg})
+        del c.history[:-50]
+        (LOG.error if err else LOG.info)("K2", f"{c.rid} {msg}")
+
+    def _write_outputs(self, c, k2, robot, runner):
+        ready = 0
+        if c.state == "IDLE" and c.req == 0:
+            ready = 1 if self._robot_ready(robot, runner)[0] else 0
+        if not ready:
+            self._w(c, k2.job_ready, 0)            # 요청 받음: READY=0 → BUSY=1 순서
+        self._w(c, k2.job_busy, 1 if c.state == "BUSY" else 0)
+        self._w(c, k2.job_done, 1 if c.state == "DONE" else 0)
+        self._w(c, k2.job_error, 1 if c.state == "ERROR" else 0)
+        self._w(c, k2.job_reason_code, c.reason if c.state == "ERROR" else 0)
+        if ready:
+            self._w(c, k2.job_ready, 1)            # DONE=0·Echo 0 뒤에 READY=1
+        if k2.robot_clear:
+            self._w(c, k2.robot_clear, 1 if self._robot_clear(k2, robot, runner) else 0)
+        if k2.heartbeat:
+            self._w(c, k2.heartbeat, self._hb)
+
+    def _robot_clear(self, k2, robot, runner) -> bool:
+        """로봇이 프로그램 없이 HOME 자세에 정지 = 팔레트·이송 구간에서 벗어난 상태로 간주"""
+        if not robot.connected or runner.running or robot.owner:
+            return False
+        q = robot.current_q()
+        if not q:
+            return False
+        return all(abs(a - b) <= float(k2.home_tol_deg) for a, b in zip(q, robot.cfg.home_jpos))
+
+    def _w(self, c, dev, val, force=False):
+        if not dev:
+            return
+        val = int(val)
+        if not force and c.out.get(dev) == val:
+            return
+        if self._plc(self.m.robots[c.rid].cfg.k2).write(dev, val):
+            c.out[dev] = val
+
+    def _plc(self, k2):
+        """이 채널이 핸드셰이크하는 PLC (빈칸 = 기본 PLC)"""
+        return self.m.plc.view(getattr(k2, "plc", ""))
+
+
+def _reason_from_start(msg: str) -> int:
+    if "프로그램 파일 없음" in msg:
+        return R_RECIPE
+    if "로드 실패" in msg:
+        return R_PATH_SCHEMA
+    if "사전검증 실패" in msg:
+        return R_PATH_RANGE
+    if "명령이 없습니다" in msg:
+        return R_PATH_NOT_READY
+    if "미연결" in msg:
+        return R_ROBOT_COMM
+    if "로봇 상태" in msg:
+        return R_ROBOT_SAFETY
+    if "실행 중" in msg or "동작 중" in msg:
+        return R_INVALID_SEQ
+    return R_GATEWAY
+
+
+def _reason_from_run(err: str) -> int:
+    e = err.upper()
+    if "COLLISION" in e or "충돌" in err:
+        return R_ROBOT_COLLISION
+    if "거부" in err:                   # 실행 중 재검증에서 가동범위 위반
+        return R_PATH_RANGE
+    if "VIOLATE" in e or "이상 상태" in err or "STOP_AND_OFF" in e:
+        return R_ROBOT_SAFETY
+    if "타임아웃" in err or "TIMEOUT" in e:
+        return R_ROBOT_TIMEOUT
+    if "미연결" in err or "통신" in err:
+        return R_ROBOT_COMM
+    return R_ROBOT_SDK

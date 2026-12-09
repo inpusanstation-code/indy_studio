@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# 실행 중 생기는 파일
+logs/
+exports/
+
+# 백업·스냅샷·정리 대기
+_to_delete/
+backup_*/
+projects/_backup/
+projects/_archive/
+projects/*/_snapshots/
+
+# 비밀정보
+.env
+*.pem
+*.key
+secrets*
+credentials*
+
+# OS / 편집기
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

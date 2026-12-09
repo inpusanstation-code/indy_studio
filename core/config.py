@@ -1,0 +1,559 @@
+"""
+설정(Settings) 관리
+--------------------
+- settings.json 하나에 로봇(최대 3대), 안전 한계, IO 맵, PLC 설정, 신호 매핑을 저장
+- dataclass <-> dict 변환만 담당. 로직은 다른 모듈에서.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import threading
+import time
+from dataclasses import dataclass, field, asdict
+from typing import Dict, List, Optional
+
+
+def safe_replace(tmp: str, path: str):
+    """os.replace 를 Windows 에서 안전하게.
+    대상 파일을 백신·인덱서·편집기·동기화 프로그램이 잠깐 열고 있거나 읽기 전용이면
+    WinError 5(액세스 거부)가 난다 → 잠깐 기다렸다 재시도, 읽기 전용 해제, 그래도 안 되면 내용을 직접 덮어씀"""
+    last = None
+    for i in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:
+            last = e
+            if i == 2 and os.path.exists(path):
+                try:
+                    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)   # 읽기 전용 속성 해제
+                except OSError:
+                    pass
+            time.sleep(0.1 * (i + 1))
+    try:   # 마지막 수단: 이름 바꾸기 대신 내용 덮어쓰기 (파일을 '읽기'만 하는 프로그램이면 이건 됨)
+        with open(tmp, "rb") as src, open(path, "wb") as dst:
+            dst.write(src.read())
+    except OSError:
+        raise PermissionError(f"{path} 저장 실패: 다른 프로그램(메모장·VS Code·백신·OneDrive 등)이 이 파일을 잠그고 있습니다. "
+                              f"그 프로그램을 닫고 다시 저장하세요. ({last})")
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
+PROGRAM_DIR = os.path.join(BASE_DIR, "programs")
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+os.makedirs(PROGRAM_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, exist_ok=True)
+
+# 활성 프로젝트 프로필의 programs 폴더 (None = 기본 programs/). core/project.py 가 바꾼다
+_program_dir_override = None
+
+
+def set_program_dir(path):
+    global _program_dir_override
+    _program_dir_override = path
+    if path:
+        os.makedirs(path, exist_ok=True)
+
+
+def program_dir() -> str:
+    return _program_dir_override or PROGRAM_DIR
+
+MAX_ROBOTS = 3
+ROBOT_IDS = ["R1", "R2", "R3"]
+
+
+# ------------------------------------------------------------------ 안전 한계
+@dataclass
+class SafetyConfig:
+    # 관절 한계(deg). 연결 시 컨트롤러 값으로 자동 갱신(read_limits_from_controller=True)
+    joint_lower: List[float] = field(default_factory=lambda: [-175.0] * 6)
+    joint_upper: List[float] = field(default_factory=lambda: [175.0] * 6)
+    read_limits_from_controller: bool = True
+    joint_margin_deg: float = 5.0          # 한계에서 이만큼 안쪽까지만 허용
+
+    # 작업 공간(Base 좌표, mm) - 설비/펜스에 맞게 수정
+    x_min: float = -900.0
+    x_max: float = 900.0
+    y_min: float = -900.0
+    y_max: float = 900.0
+    z_min: float = 0.0                     # 바닥/테이블 아래 금지
+    z_max: float = 1300.0
+    reach_max_mm: float = 800.0            # 베이스 중심으로부터 최대 반경 (Indy7 ≈ 800)
+    reach_min_mm: float = 120.0            # 베이스 기둥 근처 금지 반경 (XY 평면)
+
+    # 속도/가속 상한 (%)
+    vel_max: int = 60
+    acc_max: int = 100
+    default_vel: int = 30
+    default_acc: int = 30
+
+    # 동작 판단 기준
+    warn_joint_step_deg: float = 120.0     # movej 한 번에 이 이상 도는 관절 → 경고
+    max_joint_step_deg: float = 300.0      # 이 이상 → 거부
+    path_samples: int = 12                 # movel 직선 경로 IK 샘플 수
+    ik_jump_deg: float = 25.0              # 샘플 사이 관절 점프 → 자세 반전(특이점) 판정
+    singular_j5_deg: float = 4.0           # |J5| < 값 → 손목 특이점 (movel 경로)
+    singular_j3_deg: float = 4.0           # |J3| < 값 → 팔꿈치 완전 펴짐 (movel 경로)
+    move_timeout_s: float = 60.0           # 한 동작 최대 대기시간
+
+
+# ------------------------------------------------------------------ 툴 IO
+@dataclass
+class ToolIOConfig:
+    gripper_close_do: int = 0
+    gripper_open_do: int = 1
+    double_solenoid: bool = True
+    gripper_close_delay: float = 0.6
+    gripper_open_delay: float = 0.5
+    vacuum_do: int = 2
+    blow_do: int = 3
+    use_blow: bool = True
+    vacuum_delay: float = 0.3
+    blow_time: float = 0.3
+    # HOME 시 OFF 할 DO. 빈 리스트 = 컨트롤러가 보고하는 모든 DO OFF
+    home_off_do: List[int] = field(default_factory=list)
+
+
+# ------------------------------------------------------------------ 신호 매핑
+@dataclass
+class SignalRule:
+    """입력 신호 1개 -> 동작 1개.
+    source: "robot_di" (로봇 DI 포트, PLC 출력 배선) | "plc" (MC프로토콜 디바이스, 예 M100)
+    action: run | stop | home | recover | estop
+    """
+    enabled: bool = True
+    name: str = "START"
+    source: str = "robot_di"
+    address: str = "8"          # robot_di: 포트번호 / plc: "M100", "X10", "D200" 등
+    plc: str = ""               # source=plc 일 때 어느 PLC (빈칸 = 기본 PLC, 예 "MAIN")
+    action: str = "run"
+    program: str = ""           # action=run 일 때 programs/ 안의 파일명
+    loop: bool = False
+
+
+@dataclass
+class PlcFeedback:
+    """로봇 상태를 PLC 비트로 되돌려 쓰기 (빈 문자열 = 사용 안 함)"""
+    busy_device: str = ""
+    done_device: str = ""
+    error_device: str = ""
+    home_device: str = ""
+
+
+# ------------------------------------------------------------------ K2 JOB 핸드셰이크
+# K2 Interface Contract v1.4 plc_signals.job_request (PLC ↔ Gateway) 를 로봇별로 연결.
+# 주소는 팀 주소표(PLC_주소_점유_및_할당계획.md)에서 아직 TBD 이므로,
+# 아래 기본값은 ST별 M/D 구획 안에서 고른 '임시 후보'다. 확정되면 settings.json 에서 바꾼다.
+K2_STATIONS = {"R1": "ST1", "R2": "ST2", "R3": "ST3"}
+K2_STATION_JOBS = {"ST1": ["101"], "ST2": ["201", "202"], "ST3": ["301", "401"]}
+K2_JOB_NAMES = {"101": "LOWER_HULL_ASSEMBLY", "201": "POWERPACK_ASSEMBLY_AND_INSERT",
+                "202": "ENGINE_COVER_ASSEMBLY", "301": "TURRET_ASSEMBLY", "401": "MARKING_EXECUTE"}
+
+
+@dataclass
+class K2JobConfig:
+    enabled: bool = False
+    station: str = ""            # ST1 / ST2 / ST3
+    plc: str = ""                # 핸드셰이크할 PLC (빈칸 = 기본 PLC)
+    # 'bit' 신호도 D 워드 주소를 줄 수 있다 (0/1 로 읽고 씀. ST2 래더가 이 방식)
+    # PLC → Gateway (PLC가 쓰고 이 앱이 읽음)
+    job_req: str = ""            # bit
+    job_reset: str = ""          # bit
+    cycle_id: str = ""           # word (cycle_id_words=2 면 이 주소부터 2워드, 하위 워드 먼저)
+    job_code: str = ""           # word
+    cycle_id_words: int = 1
+    # Gateway → PLC (이 앱이 쓰고 PLC가 읽음)
+    job_ready: str = ""          # bit
+    job_busy: str = ""           # bit
+    job_done: str = ""           # bit
+    job_error: str = ""          # bit
+    job_reason_code: str = ""    # word
+    echo_cycle_id: str = ""      # word(s)
+    echo_job_code: str = ""      # word
+    robot_clear: str = ""        # bit, 선택: 로봇이 HOME 자세에서 정지 (예: ST2 st2RobotClear)
+    heartbeat: str = ""          # bit, 선택: 1초마다 반전 (Contract heartbeat_period_ms=1000)
+    # JOB_CODE → programs/ 안의 프로그램 파일
+    job_programs: Dict[str, str] = field(default_factory=dict)
+    # JOB_CODE → 제한시간(ms). 0 = 미측정(Contract TBD_MEASURE_DURING_SPIKE) → 앱 제한시간 없음
+    job_timeouts_ms: Dict[str, int] = field(default_factory=dict)
+    home_tol_deg: float = 2.0    # robot_clear 판정용 HOME 관절 허용오차
+    # PLC 가 REQ 를 내린 뒤(DONE 소비) Echo 를 0 으로 지움 (ST2 래더 규칙 §3-5). False = Echo 유지 (Contract 기본)
+    echo_clear_on_idle: bool = False
+    # ---- CHECK (Camera 1 중간 검사) 채널: PLC 가 검사를 지시하고 이 앱이 결과(PASS/NG/ERROR)를 게시
+    check_enabled: bool = False
+    # PLC → 앱
+    vsn_req: str = ""            # 0/1
+    vsn_cycle_id: str = ""
+    vsn_recovery_seq: str = ""   # 선택
+    vsn_check_id: str = ""
+    vsn_attempt: str = ""
+    vsn_ack: str = ""            # 0/1, PLC 가 결과 받았음
+    # 앱 → PLC (vsn_ready~vsn_result 가 연속 주소면 한 번에 일괄 쓰기)
+    vsn_ready: str = ""
+    vsn_done: str = ""
+    vsn_echo_cycle_id: str = ""
+    vsn_echo_check_id: str = ""
+    vsn_echo_attempt: str = ""
+    vsn_result: str = ""         # 0 NONE, 1 PASS, 2 NG, 3 ERROR
+    # 판정 방법: manual = 화면에서 PASS/NG/ERROR 선택, pass/ng = 시험용 자동 결과
+    check_mode: str = "manual"
+
+
+# ST2 는 ST2 래더 담당이 준 "ST2 로컬 임시 주소"를 쓴다 (ST2_Gateway_규칙_Python.md, 2026-12-04).
+# 전부 D 워드, 플래그는 0/1. 이 앱은 D1044~D1048, D1069~D1074 에만 쓴다.
+#   JOB   PLC → 앱: D1040 REQ, D1041 CYCLE_ID, D1042 JOB_CODE (201/202)
+#         앱 → PLC: D1044 READY, D1045 BUSY, D1046 DONE, D1047 ECHO_CYCLE_ID, D1048 ECHO_JOB_CODE
+#   CHECK PLC → 앱: D1060 REQ, D1061 CYCLE_ID, D1062 RECOVERY_SEQ, D1063 CHECK_ID, D1064 ATTEMPT_NO, D1065 ACK
+#         앱 → PLC: D1069 READY, D1070 DONE, D1071~D1073 ECHO(CYCLE/CHECK_ID/ATTEMPT), D1074 RESULT
+# JOB_ERROR/REASON/RESET, HEARTBEAT, ROBOT_CLEAR 는 래더에 아직 없음 (후보 D1049/D1050/D1043/D1078) → 빈칸 = 안 씀.
+# 재시도 없음: NG 면 PLC 가 HOLD. 팀 주소 확정 시 옮긴다.
+K2_ST2_ADDR = dict(
+    job_req="D1040", cycle_id="D1041", cycle_id_words=1, job_code="D1042", job_reset="",
+    job_ready="D1044", job_busy="D1045", job_done="D1046", job_error="",
+    job_reason_code="", echo_cycle_id="D1047", echo_job_code="D1048",
+    robot_clear="", heartbeat="", echo_clear_on_idle=True,
+    check_enabled=True, vsn_req="D1060", vsn_cycle_id="D1061", vsn_recovery_seq="D1062",
+    vsn_check_id="D1063", vsn_attempt="D1064", vsn_ack="D1065",
+    vsn_ready="D1069", vsn_done="D1070", vsn_echo_cycle_id="D1071", vsn_echo_check_id="D1072",
+    vsn_echo_attempt="D1073", vsn_result="D1074", check_mode="manual")
+
+# (백업) MAIN/ST1 표준 배치 안 (K2-Smart-Factory stations/st1/docs/PLC10_임시매핑표.md). 래더 담당과 협의 후 옮길 때 사용.
+#   PLC → 앱 D7080 JOB_REQ, D7081 CYCLE_ID, D7082 JOB_CODE, D7083 JOB_RESET
+#   앱 → PLC D7090 READY, D7091 BUSY, D7092 DONE, D7093 ERROR, D7094 REASON, D7095/D7096 ECHO, D7070 ROBOT_CLEAR, D7100 HEARTBEAT
+K2_ST2_ADDR_ST1STD = dict(
+    job_req="D7080", cycle_id="D7081", cycle_id_words=1, job_code="D7082", job_reset="D7083",
+    job_ready="D7090", job_busy="D7091", job_done="D7092", job_error="D7093",
+    job_reason_code="D7094", echo_cycle_id="D7095", echo_job_code="D7096",
+    robot_clear="D7070", heartbeat="D7100")
+
+
+def default_k2(rid: str) -> K2JobConfig:
+    st = K2_STATIONS.get(rid, "")
+    if not st:
+        return K2JobConfig()
+    jobs = K2_STATION_JOBS[st]
+    if st == "ST2":
+        return K2JobConfig(enabled=False, station=st, **K2_ST2_ADDR,
+                           job_programs={c: "" for c in jobs}, job_timeouts_ms={c: 0 for c in jobs})
+    b = int(st[-1]) * 100        # ST1=100, ST3=300  (M/D 구획 시작, 임시 후보)
+    return K2JobConfig(
+        enabled=False, station=st,
+        job_req=f"M{b + 40}", job_reset=f"M{b + 41}",
+        cycle_id=f"D{b}", job_code=f"D{b + 2}",
+        job_ready=f"M{b + 50}", job_busy=f"M{b + 51}", job_done=f"M{b + 52}", job_error=f"M{b + 53}",
+        robot_clear=f"M{b + 54}", heartbeat=f"M{b + 55}",
+        job_reason_code=f"D{b + 10}", echo_cycle_id=f"D{b + 11}", echo_job_code=f"D{b + 13}",
+        job_programs={c: "" for c in jobs}, job_timeouts_ms={c: 0 for c in jobs})
+
+
+@dataclass
+class RobotConfig:
+    rid: str = "R1"
+    name: str = "Robot 1"
+    # 이 PC에서 제어하는 로봇인지. False 면 연결·이동·IO·K2·신호 매핑 전부 차단
+    # (K2: ST1·ST3 로봇은 다른 팀 담당 → 이 앱은 접속도 하지 않음)
+    enabled: bool = True
+    ip: str = "192.168.3.4"
+    index: int = 0              # IndyDCP3 index (듀얼암 컨트롤러=0/1)
+    simulation: bool = False    # 실제 로봇 없이 가상 동작 (UI 테스트용)
+    model: str = "Indy7"
+    home_jpos: List[float] = field(default_factory=lambda: [0.0, 0.0, -90.0, 0.0, -90.0, 0.0])
+    home_vel: int = 20
+    home_acc: int = 20
+    home_retract_mm: float = 0.0   # >0이면 HOME 전에 Base Z+ 로 먼저 후퇴 (검증 통과시에만)
+    # HOME 경유점: HOME 으로 갈 때 이 관절값들을 순서대로 거침 (예: Vision 거치대 피하기)
+    home_via_enabled: bool = False
+    home_via: List[List[float]] = field(default_factory=list)   # [[J1..J6], ...]
+    home_via_vel: int = 20
+    home_via_acc: int = 20
+    home_via_skip_deg: float = 5.0   # 이미 HOME 이 이 각도 안이면 경유 생략. 경유점 근처면 그 다음 점부터
+    # TCP(툴 끝점, 예: 흡착 파이프 끝): 플랜지 기준 [X,Y,Z,U,V,W]. 좌표 표시·직선 이동·조그·진입이 이 점 기준
+    # (컨트롤러는 플랜지 기준 그대로 - 앱이 변환. Conty 에 툴을 따로 설정했다면 여기는 0 으로)
+    tcp: List[float] = field(default_factory=lambda: [0.0] * 6)
+    # 이름 붙인 경유점: [{"name": "VISION_UP", "q": [J1..J6]}] - 교시점마다 '경유'로 골라 씀 (기본 = HOME 경유점 목록)
+    vias: List[dict] = field(default_factory=list)
+    safety: SafetyConfig = field(default_factory=SafetyConfig)
+    tool: ToolIOConfig = field(default_factory=ToolIOConfig)
+    signals: List[SignalRule] = field(default_factory=list)
+    feedback: PlcFeedback = field(default_factory=PlcFeedback)
+    k2: K2JobConfig = field(default_factory=K2JobConfig)
+
+
+@dataclass
+class PlcConfig:
+    name: str = "ST_PLC"        # PLC 이름. 추가 PLC 는 디바이스 앞에 붙여 씀 (예 MAIN:D100)
+    enabled: bool = False
+    ip: str = "192.168.3.39"
+    port: int = 5000
+    plctype: str = "Q"          # GX Works2: Q / L / QnA,  GX Works3: iQ-R / iQ-L
+    commtype: str = "binary"    # binary | ascii  (GX Works2 이더넷 설정과 일치)
+    poll_ms: int = 50
+    allow_write: bool = False   # 추가 PLC 쓰기 허용 (기본 꺼짐 = 읽기만). 기본 PLC 는 항상 허용
+    note: str = ""              # 메모 (예: "MAIN 담당이 5011 포트 열어 줌")
+
+
+# ST2 PROCESS_STEP 번호표 초안 (Dan 검토용, 팀 합의 전). 0 = 미작업/초기
+ST2_STEP_MAP = [
+    {"code": 0, "name": "미작업/초기"},
+    {"code": 2000, "name": "인수 대기"},
+    {"code": 2010, "name": "팔레트 도착·정위치"},
+    {"code": 2020, "name": "엔진 투입 확인"},
+    {"code": 2030, "name": "JOB 201 요청"},
+    {"code": 2040, "name": "JOB 201 파워팩 조립 (로봇)"},
+    {"code": 2050, "name": "JOB 201 완료 확인"},
+    {"code": 2060, "name": "Camera 1 위치 이동"},
+    {"code": 2070, "name": "CHECK 1 비전 검사"},
+    {"code": 2080, "name": "검사 결과 확인"},
+    {"code": 2090, "name": "조립 위치 복귀"},
+    {"code": 2100, "name": "JOB 202 요청"},
+    {"code": 2110, "name": "JOB 202 덮개 조립 (로봇)"},
+    {"code": 2120, "name": "JOB 202 완료 확인"},
+    {"code": 2130, "name": "공정 완료·송출 대기"},
+    {"code": 2140, "name": "제품 송출"},
+    {"code": 2900, "name": "NG 보류 (HOLD)"},
+]
+
+
+@dataclass
+class ProcessLogConfig:
+    """공정 로그 (core/process_log.py). 메인 컨트롤 주소·영역은 MAIN 담당과 합의 전 임시값 → 화면에서 수정"""
+    station: str = "ST2"
+    plc_diag: bool = True                 # ST PLC 자기진단(SM0/SD0) + 아래 진단 디바이스 감시
+    diag_devices: List[dict] = field(default_factory=list)   # [{name, device, level, code, desc, when}]
+    hmi_enabled: bool = False             # 메인 컨트롤 PLC 에 상태 블록 쓰기 (다른 팀 PLC → 기본 꺼짐)
+    hmi_ip: str = "192.168.3.10"
+    hmi_port: int = 1026
+    hmi_plctype: str = "Q"
+    hmi_commtype: str = "binary"
+    hmi_base: str = "D7000"               # 임시. 32워드 (D7000~D7031) - MAIN 과 합의 필요
+    hmi_period_ms: int = 1000
+    http_enabled: bool = False            # 읽기 전용 HTTP (/status /events /events.csv)
+    http_port: int = 8780
+    # PROCESS_STEP (김건태 제안 2026-12-03): ST PLC 래더가 게시하는 현재 공정 번호 워드. 주소 합의 전 → 빈칸=끔
+    step_device: str = ""
+    step_plc: str = ""                    # PROCESS_STEP 을 읽을 PLC (빈칸 = 기본 PLC)
+    hmi_plc: str = ""                     # 전달 대상: 빈칸 = 아래 IP/포트로 따로 연결, 이름 = PLC 목록의 그 PLC 연결을 같이 씀
+    step_map: List[dict] = field(default_factory=lambda: [dict(x) for x in ST2_STEP_MAP])   # [{code, name}]
+
+
+@dataclass
+class AppSettings:
+    robots: List[RobotConfig] = field(default_factory=list)
+    plc: PlcConfig = field(default_factory=PlcConfig)
+    plcs: List[PlcConfig] = field(default_factory=list)     # 추가 PLC (MAIN, 다른 ST …)
+    signal_router_enabled: bool = False
+    proclog: ProcessLogConfig = field(default_factory=ProcessLogConfig)
+
+
+# ------------------------------------------------------------------ 변환
+def _robot_from_dict(d: dict) -> RobotConfig:
+    d = dict(d)
+    safety = SafetyConfig(**_filter(SafetyConfig, d.pop("safety", {})))
+    tool = ToolIOConfig(**_filter(ToolIOConfig, d.pop("tool", {})))
+    signals = [SignalRule(**_filter(SignalRule, s)) for s in d.pop("signals", [])]
+    fb = PlcFeedback(**_filter(PlcFeedback, d.pop("feedback", {})))
+    k2raw = d.pop("k2", None)
+    rc = RobotConfig(**_filter(RobotConfig, d))
+    rc.safety, rc.tool, rc.signals, rc.feedback = safety, tool, signals, fb
+    if k2raw is None:            # 예전 settings.json → ST별 임시 기본값
+        rc.k2 = default_k2(rc.rid)
+    else:
+        k2 = K2JobConfig(**_filter(K2JobConfig, k2raw))
+        k2.job_programs = {str(k): str(v or "") for k, v in (k2.job_programs or {}).items()}
+        k2.job_timeouts_ms = {str(k): int(v or 0) for k, v in (k2.job_timeouts_ms or {}).items()}
+        rc.k2 = k2
+    return rc
+
+
+def proclog_from_dict(d: dict) -> "ProcessLogConfig":
+    c = ProcessLogConfig(**_filter(ProcessLogConfig, d or {}))
+    devs = []
+    for x in c.diag_devices or []:
+        dev = str(x.get("device", "")).strip().upper()
+        if not dev:
+            continue
+        devs.append({"name": str(x.get("name") or dev).strip(), "device": dev,
+                     "plc": str(x.get("plc") or "").strip().upper(),
+                     "level": x.get("level") if x.get("level") in ("INFO", "WARNING", "ALARM", "FAULT") else "WARNING",
+                     "code": int(x.get("code") or 0), "desc": str(x.get("desc") or ""),
+                     "when": "zero" if x.get("when") == "zero" else "nonzero"})
+    c.diag_devices = devs
+    c.hmi_base = str(c.hmi_base or "D7000").strip().upper()
+    c.step_device = str(c.step_device or "").strip().upper()
+    c.step_plc = str(c.step_plc or "").strip().upper()
+    c.hmi_plc = str(c.hmi_plc or "").strip().upper()
+    sm = {}
+    for x in c.step_map or []:
+        try:
+            code = int(x.get("code"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= code <= 32767 and (str(x.get("name") or "").strip() or code == 0):
+            sm[code] = str(x.get("name") or "").strip()
+    c.step_map = [{"code": k, "name": v} for k, v in sorted(sm.items())]
+    c.station = c.station if c.station in ("ST1", "ST2", "ST3") else "ST2"
+    return c
+
+
+def norm_plc_name(n) -> str:
+    import re
+    n = re.sub(r"[^A-Z0-9_]", "_", str(n or "").strip().upper())[:16]
+    return ("P" + n) if n and not n[0].isalpha() else n
+
+
+def plcs_from_list(lst, primary_name="ST_PLC") -> list:
+    """추가 PLC 목록 정리: 이름 대문자·중복/기본 PLC 이름 겹침 제거, 기본 '읽기만'"""
+    out, seen = [], {norm_plc_name(primary_name) or "ST_PLC"}
+    for x in lst or []:
+        x = dict(x) if isinstance(x, dict) else dict(vars(x))
+        n = norm_plc_name(x.get("name"))
+        if not n or n in seen:
+            continue
+        seen.add(n)
+        x["name"] = n
+        x.setdefault("allow_write", False)
+        c = PlcConfig(**_filter(PlcConfig, x))
+        c.port = int(c.port or 0)
+        out.append(c)
+    return out
+
+
+def _filter(cls, d: dict) -> dict:
+    keys = cls.__dataclass_fields__.keys()
+    return {k: v for k, v in (d or {}).items() if k in keys}
+
+
+def default_settings() -> AppSettings:
+    robots = []
+    for i, rid in enumerate(ROBOT_IDS):
+        rc = RobotConfig(rid=rid, name=f"Robot {i+1}", enabled=(i == 0),
+                         ip=f"192.168.3.{4 + i}")
+        rc.signals = [
+            SignalRule(name="START", source="robot_di", address=str(8), action="run"),
+            SignalRule(name="STOP", source="robot_di", address=str(9), action="stop"),
+            SignalRule(name="HOME", source="robot_di", address=str(10), action="home"),
+        ]
+        rc.k2 = default_k2(rid)
+        robots.append(rc)
+    return AppSettings(robots=robots)
+
+
+class SettingsStore:
+    """thread-safe load/save"""
+
+    def __init__(self, path: str = SETTINGS_PATH):
+        self.path = path
+        self._lock = threading.RLock()
+        # --sim 실행 시 원래 simulation 값 {rid: bool}. 파일에는 이 값을 저장한다
+        # (--sim 으로 한 번 켰다고 다음 일반 실행까지 가상 로봇으로 남지 않게)
+        self.sim_override = {}
+        self.on_write = None                     # settings.json 을 쓸 때마다 호출 (프로젝트 프로필 동기화)
+        self.data = self.load()
+
+    def load(self) -> AppSettings:
+        if not os.path.exists(self.path):
+            s = default_settings()
+            self._write(s)
+            return s
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            robots = [_robot_from_dict(r) for r in raw.get("robots", [])]
+            # 항상 R1~R3 슬롯 유지
+            have = {r.rid for r in robots}
+            for i, rid in enumerate(ROBOT_IDS):
+                if rid not in have:
+                    robots.append(RobotConfig(rid=rid, name=f"Robot {i+1}", enabled=False,
+                                              k2=default_k2(rid)))
+            robots.sort(key=lambda r: ROBOT_IDS.index(r.rid) if r.rid in ROBOT_IDS else 99)
+            robots = robots[:MAX_ROBOTS]
+            plc = PlcConfig(**_filter(PlcConfig, raw.get("plc", {})))
+            plc.allow_write = True
+            return AppSettings(robots=robots, plc=plc, plcs=plcs_from_list(raw.get("plcs", []), plc.name),
+                               signal_router_enabled=bool(raw.get("signal_router_enabled", False)),
+                               proclog=proclog_from_dict(raw.get("proclog", {})))
+        except Exception as e:
+            print(f"[settings] 읽기 실패, 기본값 사용: {e}")
+            return default_settings()
+
+    def _write(self, s: AppSettings):
+        tmp = self.path + ".tmp"
+        d = asdict(s)
+        for r in d.get("robots", []):
+            if r.get("rid") in self.sim_override:
+                r["simulation"] = self.sim_override[r["rid"]]
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        safe_replace(tmp, self.path)
+        if self.on_write:
+            try:
+                self.on_write(d)
+            except Exception as e:
+                print(f"[settings] 프로젝트 프로필 저장 실패: {e}")
+
+    def save(self):
+        with self._lock:
+            self._write(self.data)
+
+    def robot(self, rid: str) -> Optional[RobotConfig]:
+        for r in self.data.robots:
+            if r.rid == rid:
+                return r
+        return None
+
+    def as_dict(self) -> dict:
+        with self._lock:
+            return asdict(self.data)
+
+    def update_robot(self, rid: str, d: dict):
+        with self._lock:
+            new = _robot_from_dict({**d, "rid": rid})
+            if rid in self.sim_override and not new.simulation:
+                self.sim_override.pop(rid)   # 화면에서 시뮬레이션을 직접 끄면 그 값을 저장
+            for i, r in enumerate(self.data.robots):
+                if r.rid == rid:
+                    self.data.robots[i] = new
+            self._write(self.data)
+            return new
+
+    def replace_all(self, raw: dict):
+        """프로젝트 프로필 전환: settings 통째로 교체 (R1~R3 슬롯 유지)"""
+        with self._lock:
+            robots = {r.get("rid"): _robot_from_dict(r) for r in raw.get("robots", [])}
+            for i, rc in enumerate(self.data.robots):
+                if rc.rid in robots:
+                    self.data.robots[i] = robots[rc.rid]
+            self.data.plc = PlcConfig(**_filter(PlcConfig, raw.get("plc", {})))
+            self.data.plc.allow_write = True
+            self.data.plcs = plcs_from_list(raw.get("plcs", []), self.data.plc.name)
+            self.data.signal_router_enabled = bool(raw.get("signal_router_enabled", False))
+            if "proclog" in raw:
+                self.data.proclog = proclog_from_dict(raw.get("proclog", {}))
+            self._write(self.data)
+
+    def update_proclog(self, d: dict):
+        with self._lock:
+            self.data.proclog = proclog_from_dict(d)
+            self._write(self.data)
+            return self.data.proclog
+
+    def update_plcs(self, lst: list):
+        with self._lock:
+            self.data.plcs = plcs_from_list(lst, self.data.plc.name)
+            self._write(self.data)
+            return self.data.plcs
+
+    def update_plc(self, d: dict, router_enabled: Optional[bool] = None):
+        with self._lock:
+            d = {**d, "name": norm_plc_name(d.get("name") or self.data.plc.name) or "ST_PLC"}
+            self.data.plc = PlcConfig(**_filter(PlcConfig, d))
+            self.data.plc.allow_write = True
+            if router_enabled is not None:
+                self.data.signal_router_enabled = bool(router_enabled)
+            self._write(self.data)
