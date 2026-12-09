@@ -67,9 +67,17 @@ def main():
                 time.sleep(1)
         else:
             import webview
+            from gui.window_state import WindowState
+            ws = WindowState(os.path.join(BASE, "window_state.json"))   # 마지막 창 크기·위치 기억
+            try:
+                screens = getattr(webview, "screens", None)       # 버전에 따라 목록 또는 함수
+                screens = list((screens() if callable(screens) else screens) or [])
+            except Exception:
+                screens = []
             win = webview.create_window(
                 "Indy Studio", os.path.join(BASE, "gui", "web", "index.html"),
-                js_api=api, width=1440, height=900, min_size=(1100, 700))
+                js_api=api, **ws.window_kwargs(screens))
+            ws.attach(win)
             api._set_window(win)
             webview.start(debug=args.debug)
     except KeyboardInterrupt:

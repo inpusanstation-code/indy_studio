@@ -29,3 +29,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# 이 PC의 마지막 창 크기·위치 (PC마다 다름)
+window_state.json
+window_state.json.tmp
