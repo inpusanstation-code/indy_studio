@@ -1,0 +1,335 @@
+"""래더 도구 — 대화창의 AI가 부르는 기능 모음 (Studio·뷰어 공용).
+
+할 수 있는 것: 프로그램 보기, 작업본 고치기(고치기 전 자동 백업), 새 .gxw 만들기(새 이름으로만),
+시뮬레이터 시험, PLC30 값 읽기(읽기 전용).
+할 수 없는 것(일부러 없음): PLC에 쓰기, GX Works2 조작, 원본(data\\)·기존 .gxw 덮어쓰기.
+
+    python ladder_tools.py <도구 이름> '<JSON 인자>'     (시험용)
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+
+import core  # noqa: E402
+from gxw_ladder.decoder import Instruction  # noqa: E402
+from gxw_ladder.ilcsv import parse_il_text  # noqa: E402
+
+CFG_FILE = BASE / "ladder_tools.json"
+DEFAULT_CFG = {
+    "gxw_dir": r"D:\HSJ\Project\ST2_gxw",
+    "template": r"D:\HSJ\Project\ST2_gxw\ST2_20261210d.gxw",   # 지금 PLC30에 들어 있는 파일 (c + DUMMY→ST2_SOLO)
+    "solo_name": "ST2_SOLO",                                     # DUMMY 프로그램을 이 이름으로 바꿔 저장
+    "viewer_url": "http://127.0.0.1:8780",
+}
+# 작업본 이름 → .gxw 안 프로그램 이름 후보
+GXW_NAMES = {"DUMMY_MAIN": ["ST2_SOLO", "DUMMY", "DUMMY_MAIN"], "MOCK_GW": ["GW", "MOCK_GW"]}
+SHOW_NAME = {"DUMMY_MAIN": "ST2_SOLO", "MOCK_GW": "GW"}
+
+
+class ToolError(Exception):
+    pass
+
+
+def cfg() -> dict:
+    c = dict(DEFAULT_CFG)
+    if CFG_FILE.exists():
+        try:
+            c.update(json.loads(CFG_FILE.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            pass
+    return c
+
+
+def _src() -> dict:
+    return core.load_source(str(BASE / "data"))["programs"]
+
+
+def _ins(seq):
+    return [str(i) for i in seq if i.op != "NOTE"]
+
+
+def _prog(name: str) -> str:
+    progs = _src()
+    for k in progs:
+        if name.upper() in (k.upper(), SHOW_NAME.get(k, "").upper(), *[n.upper() for n in GXW_NAMES.get(k, [])]):
+            return k
+    raise ToolError(f"프로그램 '{name}'이(가) 없습니다. 있는 것: {', '.join(progs)}")
+
+
+# ---------------------------------------------------------------- 보기
+def list_programs() -> dict:
+    """프로그램 목록과 작업본이 원본(GitHub)과 다른지"""
+    out = []
+    for k, ins in _src().items():
+        w = core.load_work(k)
+        out.append({"name": k, "gxw_name": SHOW_NAME.get(k, k), "instructions": len(_ins(w or ins)),
+                    "work_copy": w is not None, "changed": w is not None and _ins(w) != _ins(ins)})
+    return {"programs": out, "run_order_in_plc": ["ST2_SOLO", "ST2_ALM", "ST2_HS", "ST2_SEQ", "ST2_GW", "ST2_OUT"]}
+
+
+def read_program(name: str, original: bool = False) -> dict:
+    """작업본(없으면 원본)을 한 줄에 명령 하나인 글로"""
+    k = _prog(name)
+    p = core.work_path(k)
+    if not original and p.exists():
+        return {"name": k, "from": "작업본 " + str(p), "text": p.read_text(encoding="utf-8")}
+    return {"name": k, "from": "원본(GitHub) data\\", "text": core.to_text(_src()[k])}
+
+
+def diff_program(name: str) -> dict:
+    """원본(GitHub) 대비 작업본에서 바뀐 줄"""
+    k = _prog(name)
+    w = core.load_work(k)
+    if w is None:
+        return {"name": k, "diff": "(작업본 없음 — 원본 그대로)"}
+    a, b = _ins(_src()[k]), _ins(w)
+    d = "\n".join(difflib.unified_diff(a, b, "원본", "작업본", lineterm="", n=2))
+    return {"name": k, "diff": d or "(같음)"}
+
+
+# ---------------------------------------------------------------- 고치기
+def write_program(name: str, text: str, reason: str = "") -> dict:
+    """작업본을 통째로 바꾼다. 쓰기 전에 지금 작업본을 work\\_backup\\<시각>\\에 복사."""
+    k = _prog(name)
+    try:
+        ins = parse_il_text(text)
+    except Exception as e:  # noqa: BLE001
+        raise ToolError(f"명령을 읽지 못했습니다: {e}")
+    if not [i for i in ins if i.op not in ("NOTE",)]:
+        raise ToolError("명령이 하나도 없습니다")
+    bad = [str(i) for i in ins if re.match(r"^(PLC|WRITE)", i.op)]
+    if bad:
+        raise ToolError(f"모르는 명령: {bad[:3]}")
+    p = core.work_path(k)
+    bk = None
+    if p.exists():
+        bk = core.WORK / "_backup" / datetime.now().strftime("%Y%m%d_%H%M%S")
+        bk.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, bk / p.name)
+    core.WORK.mkdir(exist_ok=True)
+    if not text.lstrip().startswith(";"):
+        text = f"; {k} 작업본 — {datetime.now():%Y-%m-%d %H:%M} {reason}\n" + text
+    p.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+
+    return {"name": k, "saved": str(p), "backup": str(bk) if bk else "(처음 만듦)", "instructions": len(_ins(ins)),
+            "diff_vs_original": diff_program(k)["diff"][:6000]}
+
+
+# ---------------------------------------------------------------- .gxw 만들기
+def _safe_name(s: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9_\-]", "_", s.strip())
+    if not s:
+        s = "ST2_" + datetime.now().strftime("%Y%m%d_%H%M")
+    return s[:60]
+
+
+def gxw_name(out_dir: Path, hint: str) -> str:
+    """ST2_<고친 내용 힌트>_YYYYMMDD_HHMM — 같은 이름이 있으면 _2, _3 …"""
+    if re.search(r"[^\x00-\x7f]", hint or ""):
+        raise ToolError("hint는 영어로만 (GX Works2가 한글 파일 이름을 잘 못 읽음). 예: OutExtend2s")
+    h = re.sub(r"[^A-Za-z0-9_-]+", "_", (hint or "").strip()).strip("_")[:20].strip("_")
+    if not h:
+        raise ToolError("파일 이름에 넣을 고친 내용 힌트(hint)를 영어로 주세요. 예: OutExtend2s")
+    base = f"ST2_{h}_{datetime.now():%Y%m%d_%H%M}"
+    name, k = base, 2
+    while (out_dir / (name + ".gxw")).exists():
+        name, k = f"{base}_{k}", k + 1
+    return name
+
+
+def set_base(file_name: str) -> dict:
+    """사용자가 'PLC에 넣었다'고 말한 .gxw를 다음 만들기의 본 파일로 정한다"""
+    c = cfg()
+    f = Path(c["gxw_dir"]) / (Path(file_name).stem + ".gxw")
+    if not f.exists():
+        raise ToolError(f"파일이 없습니다: {f}")
+    keep = json.loads(CFG_FILE.read_text(encoding="utf-8")) if CFG_FILE.exists() else {}
+    keep["template"] = str(f)
+    CFG_FILE.write_text(json.dumps(keep, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"base": str(f), "msg": "다음부터 이 파일에 고친 부분을 더해 만듭니다"}
+
+
+def build_gxw(hint: str) -> dict:
+    """작업본으로 새 .gxw를 만든다 (본 파일의 파라미터·코멘트·다른 프로그램은 그대로, 같은 이름 파일은 덮어쓰지 않음).
+    본 파일에 없는 새 설명문(NOTE)은 뺀다 — GX Works2가 '명령 코드 이상'으로 보는 일이 있었다."""
+    from gxwp.gxw import load_gxw
+    from gxwp.gxwwrite import GxwWriteError, write_gxw
+    c = cfg()
+    tmpl = Path(c["template"])
+    if not tmpl.exists():
+        raise ToolError(f"본 .gxw가 없습니다: {tmpl}")
+    out_dir = Path(c["gxw_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / (gxw_name(out_dir, hint) + ".gxw")
+    if out.exists():
+        raise ToolError(f"이미 있는 파일입니다 (덮어쓰지 않음): {out.name} — 다른 이름을 주세요")
+    t_progs = {p.name: p for p in load_gxw(tmpl).programs}
+    src = _src()
+    work = {k: core.load_work(k) for k in src}
+    todo = [k for k, w in work.items()
+            if w is not None and _gname(k, t_progs) and _ins(w) != _ins(t_progs[_gname(k, t_progs)].instructions)]
+    log, dropped = [], []
+    cur = tmpl
+    tmp_files = []
+    try:
+        for i, k in enumerate(todo):
+            g = _gname(k, t_progs)
+            if not g:
+                log.append(f"{k}: 본 파일에 이 프로그램이 없어 건너뜀")
+                continue
+            have = {str(x) for x in t_progs[g].instructions if x.op == "NOTE"}
+            ins = []
+            for x in work[k]:
+                if x.op == "NOTE" and str(x) not in have:
+                    dropped.append(f"{k}: {str(x)[:50]}")
+                    continue
+                ins.append(x)
+            dst = out.with_name(f"_tmp{i}_{out.name}")
+            tmp_files.append(dst)
+            try:
+                r = write_gxw(cur, dst, ins, program=g)
+            except GxwWriteError as e:
+                raise ToolError(f"{k}: {e}")
+            log.append(f"{k} → {g}: {r['steps']}스텝, 명령 {r['count']}개")
+            cur = dst
+        if cur == tmpl:
+            shutil.copy2(tmpl, out)
+            log.append("바뀐 프로그램이 없어 본 파일을 그대로 복사")
+        else:
+            shutil.copy2(cur, out)
+        sn = c.get("solo_name")
+        if sn and "DUMMY" in {p.name for p in load_gxw(out).programs}:
+            from rename_gxw_program import rename_program
+            rename_program(out, out, "DUMMY", sn)
+            log.append(f"DUMMY → {sn} 이름 바꿈")
+    finally:
+        for f in tmp_files:
+            if f.exists():
+                f.unlink()
+    progs = {p.name: len(p.instructions) for p in load_gxw(out).programs}
+    try:
+        with open(out_dir / "변경기록.txt", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  바뀐 프로그램 "
+                    f"{', '.join(SHOW_NAME.get(k, k) for k in todo) or '없음'}  — {hint}\n")
+    except OSError:
+        pass
+    return {"path": str(out), "programs": progs, "log": log, "dropped_notes": dropped[:20],
+            "next": "GX Works2에서 열고 [도구]→[프로그램 체크]. 'MAIN·ST2와 2중 코일'과 ST2_SEQ M3150은 원래 있던 경고. "
+                    "PLC 쓰기는 사람이 직접(STOP 상태에서 파라미터+프로그램)."}
+
+
+def _gname(k: str, t_progs: dict) -> str | None:
+    for c in GXW_NAMES.get(k, [k]):
+        if c in t_progs:
+            return c
+    return None
+
+
+# ---------------------------------------------------------------- 시뮬레이터
+def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) -> dict:
+    """가상 라인(센서·컨베이어 모형)에 작업본 래더를 돌린다. 시나리오: 정상_단독, 정상_연계, 팔레트_없음, 도중_걸림, X12_고장, 검사_NG"""
+    import sim
+    pick = [s for s in sim.SCENARIOS if not scenarios or s.name in scenarios]
+    if not pick:
+        raise ToolError("시나리오 이름: " + ", ".join(s.name for s in sim.SCENARIOS))
+    res = []
+    for sc in pick:
+        item = {"scenario": sc.name, "desc": sc.desc}
+        for kind in (("orig", "work") if compare_original else ("work",)):
+            r = sim.run(sc, kind)
+            item["원본" if kind == "orig" else "작업본"] = sim.summary(r).strip() + (
+                f"\n  경고: {r['warn'][:3]}" if r["warn"] else "")
+        res.append(item)
+    return {"results": res, "note": "D200 스텝@초. 99=이상 정지, 90=HOLD, 0으로 돌아오면 한 사이클 끝"}
+
+
+# ---------------------------------------------------------------- PLC 값 (읽기 전용)
+def read_plc(devices: list[str]) -> dict:
+    """PLC30 디바이스 값을 읽기만 한다 (예: D200, D212, X10, Y20, M3000, T213)"""
+    devs = [d.strip().upper() for d in devices if str(d).strip()][:120]
+    if not devs:
+        raise ToolError("읽을 디바이스를 주세요")
+    c = cfg()
+    vals, how = None, ""
+    try:
+        import urllib.request
+        req = urllib.request.Request(c["viewer_url"] + "/api/values", data=json.dumps({"devs": devs}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=4) as r:
+            j = json.loads(r.read().decode("utf-8"))
+        if not j.get("error"):
+            vals, how = j["values"], "래더 뷰어 연결(MC 읽기)"
+    except Exception:  # noqa: BLE001
+        pass
+    if vals is None:
+        vc = core.load_cfg()
+        src = core.McSource(vc.get("mc_host", "192.168.3.30"), int(vc.get("mc_port", 5100)))
+        vals, how = src.read(devs), f"MC 직접 읽기 {vc.get('mc_host')}:{vc.get('mc_port')}"
+    try:
+        import explain_ko
+        enums = explain_ko.ENUMS
+        steps = explain_ko.STEPS
+    except Exception:  # noqa: BLE001
+        enums, steps = {}, {}
+    meaning = {}
+    for d in devs:
+        v = vals.get(d)
+        if d in steps and isinstance(v, int):
+            meaning[d] = steps[d].get(v, "") if isinstance(steps[d], dict) else ""
+        elif d in enums and isinstance(v, int):
+            meaning[d] = f"{enums[d][0]}: {enums[d][1].get(v, v)}"
+    return {"at": time.strftime("%H:%M:%S"), "via": how, "values": {d: vals.get(d) for d in devs},
+            "meaning": meaning}
+
+
+# ---------------------------------------------------------------- 도구 목록 (AI에게 보여 줌)
+TOOLS = {
+    "list_programs": (list_programs, "ST2 래더 프로그램 목록, 작업본이 GitHub 원본과 다른지, PLC 실행 순서",
+                      {}),
+    "read_program": (read_program, "프로그램 하나를 IL 글(한 줄에 명령 하나, ';' 뒤는 메모)로 읽는다. original=true면 GitHub 원본",
+                     {"name": {"type": "string"}, "original": {"type": "boolean"}}),
+    "diff_program": (diff_program, "GitHub 원본 대비 작업본에서 바뀐 줄", {"name": {"type": "string"}}),
+    "write_program": (write_program, "프로그램 작업본을 통째로 바꾼다(자동 백업). text는 read_program 형식의 전체 글",
+                      {"name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"}}),
+    "run_sim": (run_sim, "가상 라인 시뮬레이터로 작업본 시험. scenarios 생략하면 전부",
+                {"scenarios": {"type": "array", "items": {"type": "string"}}, "compare_original": {"type": "boolean"}}),
+    "build_gxw": (build_gxw, "작업본으로 새 .gxw 파일을 만든다. 이름은 ST2_<hint>_날짜_시각. hint는 고친 내용을 20자 안의 "
+                  "짧은 영어로(예: OutExtend2s, X100Wait1s, 한글 금지). 지금 본 파일(PLC에 들어 있는 것)에 바뀐 프로그램만 넣는다. "
+                  "ST2_gxw\\변경기록.txt에 한 줄 남긴다. PLC에는 쓰지 않는다", {"hint": {"type": "string"}}),
+    "set_base": (set_base, "사용자가 어떤 .gxw를 PLC에 썼다고 분명히 말했을 때만, 그 파일을 다음 만들기의 본 파일로 정한다",
+                 {"file_name": {"type": "string"}}),
+    "read_plc": (read_plc, "PLC30 디바이스 값을 읽기만 한다", {"devices": {"type": "array", "items": {"type": "string"}}}),
+}
+REQUIRED = {"build_gxw": ["hint"], "set_base": ["file_name"], "read_program": ["name"], "diff_program": ["name"], "write_program": ["name", "text"], "read_plc": ["devices"]}
+
+
+def schemas() -> list[dict]:
+    return [{"name": n, "description": d, "input_schema": {"type": "object", "properties": p,
+                                                          "required": REQUIRED.get(n, [])}}
+            for n, (_, d, p) in TOOLS.items()]
+
+
+def call(name: str, args: dict) -> dict:
+    if name not in TOOLS:
+        raise ToolError(f"모르는 도구: {name}")
+    return TOOLS[name][0](**(args or {}))
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    n = sys.argv[1] if len(sys.argv) > 1 else "list_programs"
+    a = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
+    print(json.dumps(call(n, a), ensure_ascii=False, indent=1))

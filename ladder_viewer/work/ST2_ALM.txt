@@ -1,0 +1,137 @@
+; ST2_ALM 작업본 — 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE "설명")
+; ';' 뒤는 메모. 고친 뒤 뷰어의 [CSV 만들기]로 GX Works2용 CSV를 만든다
+; 12/10 변경: 이동 감시를 15 s 한 개(T210)에서 구간별 감시(T211~T215, 시간은 D260~D264)로 나눔, 스텝 32(X12) 감시 추가, 상세 사유 D212
+NOTE "첫 스캔 초기값 (D252는 12/10부터 송출 후 ST3 확정 대기 상한)"
+LD SM402
+MOV K50 D251          ; 검사 위치 X100 연속 0.5 s (10 ms)
+MOV K300 D252         ; 이탈 뒤 COMMIT까지 컨베이어 계속, 상한 3 s (10 ms)
+MOV K0 D200
+NOTE "[12/10] 감시 시간 기본값 (0.1 s). 현장에서 재 보고 고친다"
+LD SM402
+MOV K30 D260          ; 조립 스토퍼 Up(X11)·Down(X12) 3 s
+MOV K150 D261         ; 인수: GO 뒤 팔레트가 ST2 첫 센서(X100·X101·X10)에 닿을 때까지 15 s
+MOV K100 D262         ; 조립 위치 도착: 첫 센서 뒤 X10까지, 검사 뒤 복귀 10 s
+MOV K100 D263         ; 검사 위치 복귀: 역방향 시작부터 X100까지 10 s
+MOV K100 D264         ; 송출: 스토퍼 Down 뒤 X102 이탈까지 10 s
+NOTE "인버터 알람"
+LD X103
+MOV K1 D1029
+MOV K99 D200
+NOTE "[12/10] 스토퍼 감시 (스텝 5 Up X11, 스텝 32 Down X12)"
+LD= D200 K5
+OR= D200 K32
+ANI M3107
+OUT T211 D260
+NOTE "[12/10] 인수 감시: 팔레트가 ST2 첫 센서에 닿기 전 (M3126 OFF)"
+LD= D200 K11
+ANI M3126
+ANI M3107
+OUT T212 D261
+NOTE "[12/10] 조립 위치 도착 감시: 첫 센서 뒤(11), 검사 뒤 복귀(24)"
+LD= D200 K11
+AND M3126
+OR= D200 K24
+ANI M3107
+OUT T213 D262
+NOTE "[12/10] 검사 위치 복귀 감시: X100이 꺼져 있는 동안"
+LD= D200 K22
+ANI X100
+ANI M3107
+OUT T214 D263
+NOTE "[12/10] 송출 감시: X102 이탈까지"
+LD= D200 K33
+ANI M3107
+OUT T215 D264
+NOTE "[12/10] 시간 초과 상세 사유 D212 (1 Up, 2 Down, 3 인수, 4 조립 위치, 5 복귀, 6 검사 위치, 7 송출)"
+LD T211
+AND= D200 K5
+MOV K1 D212
+LD T211
+AND= D200 K32
+MOV K2 D212
+LD T212
+MOV K3 D212
+LD T213
+AND= D200 K11
+MOV K4 D212
+LD T213
+AND= D200 K24
+MOV K5 D212
+LD T214
+MOV K6 D212
+LD T215
+MOV K7 D212
+NOTE "[12/10] 시간 초과는 경고만 (D212). 공정은 멈추지 않고 센서를 계속 기다림"
+LDI T211
+ANI T212
+ANI T213
+ANI T214
+ANI T215
+MOV K0 D212           ; 경고 풀림
+NOTE "초기화 M3105 (팔레트 치운 뒤, 스텝 0)"
+LDP M3105
+MOV K0 D1027
+MOV K0 D1029
+FMOV K0 D1022 K2
+FMOV K0 D1024 K3
+MOV K0 D1040
+MOV K0 D1060
+MOV K0 D1065
+LDP M3105             ; ZRST M3150 M3164와 같음 (.gxw 쓰기에 ZRST 코드가 없어 RST로 풀고 회로를 나눔)
+RST M3150
+RST M3151
+RST M3152
+RST M3153
+RST M3154
+RST M3155
+RST M3156
+RST M3157
+RST M3158
+RST M3159
+RST M3160
+RST M3161
+RST M3162
+RST M3163
+RST M3164
+LDP M3105
+RST Y20
+RST Y124
+MOV K0 D212           ; [12/10] 상세 사유
+MOV K0 D200
+NOTE "재시작 M3106 (98·99에서 이상 직전 스텝으로)"
+LDP M3106
+LD= D200 K98
+OR= D200 K99
+ANB
+ANI X103
+MOV K0 D1029
+MOV K0 D212           ; [12/10] 상세 사유
+MOV D206 D200
+NOTE "알람 리셋 M3104 (인버터 RES 0.5 s)"
+LDP M3104
+SET M3103
+LD M3103
+OUT T203 K5
+LD M3103
+ANI T203
+OUT Y123
+LD T203
+RST M3103
+LDP M3104
+AND= D200 K99
+SET M3102
+LD M3102
+OUT T206 K20
+LD= D200 K99
+AND M3102
+ANI X103
+MOV K0 D1029
+MOV K98 D200
+LD T206
+OR<> D200 K99
+RST M3102
+LD<> D200 K99
+AND<> D200 K90
+AND<> D200 K98
+MOV D200 D206
+END

@@ -1,0 +1,10 @@
+{
+  "source": "D:\\HSJ\\Project\\ST2_래더뷰어\\data",
+  "comments": "D:\\HSJ\\Project\\ST2_래더뷰어\\data\\ST2_디바이스코멘트.csv",
+  "cpu": "Q03UDV",
+  "values": "mc",
+  "relay_path": "\\\\192.168.3.36\\ST2_HMI\\plc30.dat",
+  "mc_host": "192.168.3.30",
+  "mc_port": 5100,
+  "port": 8780
+}

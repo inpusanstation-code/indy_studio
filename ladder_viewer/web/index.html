@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>ST2 래더 뷰어</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#1f2937; --muted:#6b7280; --on:#2563eb; --onbg:rgba(37,99,235,.16);
+          --chg:#d97706; --bd:#e5e7eb; --note:#15803d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 "Malgun Gothic","맑은 고딕",system-ui,sans-serif; background:var(--bg); color:#111827; }
+  header { position:sticky; top:0; z-index:5; background:#111827; color:#f9fafb; padding:8px 14px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  header .src { font-size:12px; color:#d1d5db; max-width:46vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  header button, header select, header input { font:inherit; font-size:12px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#9ca3af; margin-right:4px; }
+  .dot.ok { background:#22c55e; } .dot.bad { background:#ef4444; }
+  nav { display:flex; gap:4px; padding:8px 14px 0; flex-wrap:wrap; }
+  nav button { border:1px solid var(--bd); border-bottom:none; background:#e5e7eb; padding:6px 12px; border-radius:6px 6px 0 0; cursor:pointer; font:inherit; }
+  nav button.sel { background:var(--card); font-weight:bold; }
+  nav button .w { color:var(--chg); font-size:11px; margin-left:4px; }
+  .bar { background:var(--card); border-bottom:1px solid var(--bd); padding:8px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; position:sticky; top:44px; z-index:4; }
+  .bar button { font:inherit; padding:4px 10px; cursor:pointer; }
+  .seg button { border:1px solid #9ca3af; background:#fff; margin:0; }
+  .seg button.sel { background:#1f2937; color:#fff; }
+  .seg button:disabled { opacity:.4; cursor:default; }
+  #msg { color:var(--muted); font-size:12px; }
+  main { padding:10px 14px 60px; }
+  .rung { background:var(--card); border:1px solid var(--bd); border-left:4px solid transparent; border-radius:6px; margin-bottom:8px; padding:6px 8px; display:flex; gap:10px; }
+  .rung.changed { border-left-color:var(--chg); background:#fffbeb; }
+  .rung .no { width:46px; flex:none; text-align:right; color:var(--muted); font-family:Consolas,monospace; padding-top:22px; }
+  .rung .body { flex:none; max-width:calc(100vw - 420px); overflow-x:auto; }
+  .rung .side { flex:1; min-width:280px; border-left:1px dashed var(--bd); padding-left:10px; font-size:12.5px; color:#374151; }
+  .rung .side.hide { display:none; }
+  .rung .ex { white-space:pre-wrap; }
+  .rung .ttl { font-weight:bold; font-size:13.5px; color:#111827; margin-bottom:3px; }
+  .rung .say { white-space:pre-wrap; font-size:13px; color:#1f2937; line-height:1.55; }
+  .rung .say b { color:#6b7280; font-weight:normal; }
+  .rung .memo { margin:4px 0 0; padding-left:16px; color:#6b7280; font-size:11.5px; }
+  .rung details { margin-top:4px; } .rung details summary { cursor:pointer; color:#9ca3af; font-size:11px; }
+  .rung details .ex { font-size:11px; color:#6b7280; font-family:Consolas,"Malgun Gothic",monospace; }
+  .rung .aibtn { margin-top:6px; font-size:11.5px; padding:2px 8px; cursor:pointer; }
+  .rung .aians { white-space:pre-wrap; margin-top:6px; background:#eef2ff; border-radius:6px; padding:6px 8px; color:#1e1b4b; }
+  .rung .aians.err { background:#fef2f2; color:#b91c1c; }
+  #aiPanel { background:var(--card); border:1px solid var(--bd); border-radius:6px; margin-bottom:10px; padding:8px 10px; }
+  #aiPanel textarea { width:100%; height:48px; font:inherit; }
+  #aiLog .q { font-weight:bold; margin-top:8px; } #aiLog .a { white-space:pre-wrap; background:#eef2ff; border-radius:6px; padding:6px 8px; margin-top:2px; }
+  .rung .tag { font-size:11px; color:var(--chg); font-weight:bold; }
+  .removed { background:#fef2f2; border:1px solid #fecaca; border-radius:6px; padding:6px 10px; margin-bottom:8px; font-family:Consolas,monospace; font-size:12px; white-space:pre; }
+  svg text { font-family:Consolas,"Malgun Gothic",monospace; }
+  .err { color:#b91c1c; }
+  .hl { outline:2px solid #f59e0b; outline-offset:2px; }
+  .hidden { display:none; }
+  dialog { border:1px solid var(--bd); border-radius:8px; }
+  dialog label { display:block; margin:6px 0; font-size:13px; }
+  dialog input[type=text] { width:420px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ST2 래더 뷰어</h1>
+  <span class="src" id="src">-</span>
+  <button id="btnOpen" title="GX Works2에서 저장한 .gxw를 고릅니다">열기…</button>
+  <span style="flex:1"></span>
+  <span><span class="dot" id="vdot"></span><span id="vtxt">PLC 값</span></span>
+  <select id="vmode" title="PLC 값 읽는 방법 (모두 읽기 전용)">
+    <option value="relay">Studio 중계</option>
+    <option value="mc">MC 직접</option>
+    <option value="off">끔</option>
+  </select>
+  <button id="btnCfg">설정</button>
+  <button id="btnAi">AI 설정</button> <span id="aiTxt" style="font-size:12px;color:#d1d5db"></span>
+</header>
+<nav id="tabs"></nav>
+<div class="bar">
+  <span class="seg"><button id="vOrig" class="sel">원본</button><button id="vWork">작업본</button></span>
+  <button id="btnWork" title="원본을 작업본(work 폴더의 글 파일)으로 복사합니다. Claude가 이 파일을 고칩니다">작업본 만들기</button>
+  <button id="btnCsv" style="display:none"></button>
+  <button id="btnOut">CSV 폴더 열기</button>
+  <button id="btnGx" title="작업본으로 CSV를 만들고 GX Works2에 읽어 넣어 변환(F4)까지 합니다. PLC 쓰기는 하지 않습니다" style="font-weight:bold">GX Works2에 적용</button>
+  <label><input type="checkbox" id="onlyChg"> 바뀐 회로만</label>
+  <label><input type="checkbox" id="showEx" checked> 해설</label>
+  <button id="btnAsk">AI에게 묻기</button>
+  <input id="q" placeholder="디바이스·코멘트 찾기 (예: X10, D200, 스토퍼)" size="30">
+  <span id="msg"></span>
+</div>
+<div style="padding:10px 14px 0"><div id="aiPanel" class="hidden">
+  <b>AI에게 묻기</b> <span style="font-size:12px;color:#6b7280">지금 탭의 프로그램 전체·코멘트·지금 PLC 값을 같이 보냅니다</span>
+  <div id="aiLog"></div>
+  <textarea id="aiQ" placeholder="예: 스텝 11에서 99로 가는 조건이 뭐야? / T200을 0.5초로 바꾸려면?"></textarea>
+  <button id="aiSend">보내기</button> <button id="aiClear">대화 지우기</button> <span id="aiWait" style="font-size:12px;color:#6b7280"></span>
+</div></div>
+<main id="main"></main>
+
+<dialog id="aiCfg">
+  <form method="dialog">
+    <b>AI 연결</b>
+    <label>연결 방법<br><select id="aProv"></select></label>
+    <div id="aInfo" style="font-size:12px;color:#374151;max-width:520px;white-space:pre-wrap"></div>
+    <label>모델 (비우면 기본)<br><input type="text" id="aModel" list="aModels"><datalist id="aModels"></datalist></label>
+    <label id="aKeyRow">API 키 (Windows 자격 증명 관리자에 저장, 파일에는 안 씀)<br><input type="password" id="aKey" style="width:420px" placeholder="바꿀 때만 입력"></label>
+    <div id="aTest" style="font-size:12px;max-width:520px;white-space:pre-wrap"></div>
+    <menu style="padding:0;display:flex;gap:8px;justify-content:flex-end"><button value="cancel">닫기</button><button id="aTestBtn" type="button">연결 시험</button><button id="aSave" value="ok">저장</button></menu>
+  </form>
+</dialog>
+
+<dialog id="gxDlg">
+  <form method="dialog" style="width:640px">
+    <b>GX Works2에 적용</b>
+    <div style="font-size:12.5px;line-height:1.6;margin:6px 0">
+      고른 프로그램을 GX Works2에서 열고 <b>[편집]→[CSV 파일에서 읽기]</b> → <b>[변환(B)]</b>까지 합니다.<br>
+      <b style="color:#b91c1c">PLC 쓰기는 하지 않습니다.</b> 확인한 뒤 GX Works2에서 직접 [온라인]→[PLC 쓰기]를 하세요.<br>
+      시작 전: ① 프로젝트를 .gxw로 저장 ② 모니터 끄기(모니터 쓰기 모드에서는 F4가 RUN 중 쓰기가 됨)<br>
+      도는 동안 마우스·키보드를 건드리지 마세요. 새 검은 창에서 확인 질문(y/n)을 합니다.<br>
+      넣기 전에 .gxw와 지금 래더를 backup 폴더에 저장하고, 지금 래더가 저장소 원본과 다르면 그 프로그램은 건너뜁니다.
+    </div>
+    <div id="gxProgs" style="display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px"></div>
+    <label style="font-size:13px;display:block;margin-top:6px"><input type="checkbox" id="gxForce" checked> GX 래더가 저장소(GitHub)보다 예전이어도 넣기 — 저장소의 최신 변경 + 작업본 수정이 같이 들어감</label>
+    <pre id="gxOut" style="background:#111827;color:#e5e7eb;font-size:11.5px;max-height:300px;overflow:auto;padding:8px;border-radius:6px;white-space:pre-wrap">확인 중…</pre>
+    <menu style="padding:0;display:flex;gap:8px;justify-content:flex-end"><button value="cancel">닫기</button><button id="gxCsv" type="button" title="GX Works2는 건드리지 않고 out 폴더에 CSV만 씁니다">CSV만 만들기</button><button id="gxCheck" type="button">다시 확인</button><button id="gxGo" type="button" style="font-weight:bold">시작</button></menu>
+  </form>
+</dialog>
+
+<dialog id="cfg">
+  <form method="dialog">
+    <b>설정</b>
+    <label>Studio 중계 파일<br><input type="text" id="cRelay"></label>
+    <label>MC 직접: PLC 주소 <input id="cHost" size="14"> 포트 <input id="cPort" size="6"></label>
+    <div style="font-size:12px;color:#6b7280;max-width:520px">PLC30의 5010(Studio)·5011(MAIN)은 이미 쓰이고 있습니다. MC 직접은 GX Works2에서 빈 포트(예: 5012)를 열어 둔 뒤에만 쓰세요. 이 앱은 어느 방법이든 PLC에 아무것도 쓰지 않습니다.</div>
+    <label>디바이스 코멘트 CSV<br><input type="text" id="cCom"></label>
+    <label>원본 경로 직접 입력 (.gxw 또는 CSV 폴더)<br><input type="text" id="cSrc"></label>
+    <menu style="padding:0;display:flex;gap:8px;justify-content:flex-end"><button value="cancel">닫기</button><button id="cSave" value="ok">저장</button></menu>
+  </form>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const CW = 76, RH = 62, X0 = 14, COILW = 230;
+let COLS = 1;                       // 프로그램 전체에서 가장 넓은 회로의 칸 수 — 모든 회로의 코일을 같은 자리에 맞춘다
+const AIANS = {};                   // 회로별 AI 해설 (다시 그려도 남게)
+let ST = null, PROG = null, VIEW = 'orig', DATA = null, VALUES = {}, KEY = '';
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  return r.json();
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function short(s, n) { s = s || ''; return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+async function loadState(force) {
+  const st = await api('/api/state');
+  ST = st;
+  $('#src').textContent = `${st.source}  (${st.kind || '?'}, ${st.cpu || '?'}${st.loaded_at ? ', ' + st.loaded_at + ' 불러옴' : ''})`;
+  $('#src').title = st.source;
+  $('#vmode').value = st.cfg.values;
+  if (st.error) msg(st.error, true);
+  const tabs = $('#tabs');
+  const tkey = JSON.stringify(st.programs.map(p => [p.name, !!p.work])) + PROG;
+  if (tabs.dataset.k !== tkey) { tabs.dataset.k = tkey; tabs.innerHTML = '';
+  for (const p of st.programs) {
+    const b = document.createElement('button');
+    b.innerHTML = esc(p.name === 'DUMMY_MAIN' ? 'ST2_SOLO (단독 시험)' : p.name) + (p.work ? '<span class="w">작업본</span>' : '');
+    if (p.name === PROG) b.className = 'sel';
+    b.onclick = () => { PROG = p.name; VIEW = p.work ? 'work' : 'orig'; loadState(true); };
+    tabs.appendChild(b);
+  } }
+  if (!st.programs.some(p => p.name === PROG)) { PROG = st.programs.length ? st.programs[0].name : null; force = true; }
+  const key = JSON.stringify(st.key);
+  if (force || key !== KEY) { KEY = key; await loadProgram(); }
+  if (st.unknown && st.unknown.length) msg('해석 못 한 명령: ' + st.unknown.join(', ') + ' (회로 모양이 틀릴 수 있음)', true);
+}
+
+async function loadProgram() {
+  if (!PROG) { $('#main').innerHTML = '<p>프로그램이 없습니다. [열기…]로 .gxw를 고르세요.</p>'; return; }
+  const y = window.scrollY;
+  DATA = await api(`/api/program?name=${encodeURIComponent(PROG)}&view=${VIEW}`);
+  if (DATA.error) { msg(DATA.error, true); return; }
+  VIEW = DATA.view;
+  COLS = Math.max(1, ...DATA.rungs.filter(r => !["note", "label", "end"].includes(r.kind)).map(r => r.cols));
+  $('#vOrig').className = VIEW === 'orig' ? 'sel' : '';
+  $('#vWork').className = VIEW === 'work' ? 'sel' : '';
+  $('#vWork').disabled = !DATA.has_work;
+  for (const b of $('#tabs').children) b.classList.toggle('sel', b.textContent.replace('작업본', '') === PROG);
+  render();
+  window.scrollTo(0, y);
+  pollValues();
+}
+
+function humanHtml(r) {
+  const ttl = r.title ? `<div class="ttl">${esc(r.title)}</div>` : "";
+  const say = r.say ? `<div class="say">${esc(r.say).replace(/^(언제|하는 일):/gm, "<b>$1:</b>")}</div>` : "";
+  const memo = (r.memo && r.memo.length) ? `<ul class="memo">${r.memo.map(m => `<li>${esc(m)}</li>`).join("")}</ul>` : "";
+  return ttl + say + memo + `<details><summary>세부 명령</summary><div class="ex">${esc(r.text)}</div></details>`;
+}
+
+function render() {
+  const main = $('#main'); main.innerHTML = '';
+  const q = $('#q').value.trim().toUpperCase();
+  const only = $('#onlyChg').checked;
+  const nChg = DATA.rungs.filter(r => r.changed).length;
+  if (VIEW === 'work') msg(`작업본: 바뀐 회로 ${nChg}개` + (DATA.removed.length ? `, 없어진 회로 ${DATA.removed.length}개` : ''));
+  else msg(`회로 ${DATA.rungs.length}개`);
+  for (const sig of DATA.removed) {
+    const d = document.createElement('div'); d.className = 'removed';
+    d.textContent = '작업본에서 없어진 회로:\n' + sig; main.appendChild(d);
+  }
+  for (const r of DATA.rungs) {
+    if (only && !r.changed) continue;
+    if (q) {
+      const hay = Object.values(r.ins).map(v => v.op + ' ' + v.ops.join(' ')).join(' ').toUpperCase() + ' ' + r.text.toUpperCase() + ' ' + ((r.title || '') + ' ' + (r.say || '')).toUpperCase();
+      if (!hay.includes(q)) continue;
+    }
+    const d = document.createElement('div');
+    d.className = 'rung' + (r.changed ? ' changed' : '');
+    const tag = r.changed ? `<div class="tag">${r.orig ? '바뀜' : '새 회로'}</div>` : '';
+    const orig = r.orig ? `<div class="removed" style="margin:4px 0 0;background:#fff7ed;border-color:#fed7aa">원본은:\n${esc(r.orig)}</div>` : '';
+    const k = PROG + "|" + VIEW + "|" + r.first, a = AIANS[k];
+    const plain = ["note", "label", "end"].includes(r.kind);
+    const aiHtml = a ? `<div class="aians ${a.err ? "err" : ""}">${esc(a.text)}</div>` : "";
+    d.innerHTML = `<div class="no">${r.step}${tag}</div>
+      <div class="body">${drawRung(r)}${orig}
+      ${r.errors.length ? '<div class="err">' + esc(r.errors.join(' / ')) + '</div>' : ''}</div>
+      <div class="side ${$('#showEx').checked ? '' : 'hide'}">${plain ? "" : `${humanHtml(r)}
+        <button class="aibtn" data-k="${k}" data-first="${r.first}">${a && a.wait ? "AI가 보는 중…" : "AI 해설"}</button>`}${aiHtml}</div>`;
+    main.appendChild(d);
+  }
+}
+
+// ---------- 그리기
+const CMP = /^(LD|AND|OR)(D|E|ED|\$)?(=|<>|>=|<=|>|<)$/;
+function comment(dev) { return (DATA.comments || {})[dev] || ''; }
+function val(dev) { return VALUES[dev]; }
+function num(t) {
+  if (/^K-?\d+$/.test(t)) return parseInt(t.slice(1), 10);
+  if (/^H[0-9A-F]+$/i.test(t)) return parseInt(t.slice(1), 16);
+  const v = VALUES[t]; return v === undefined ? undefined : v;
+}
+function contactOn(ins) {
+  const m = ins.op.match(CMP);
+  if (m) {
+    const a = num(ins.ops[0]), b = num(ins.ops[1]); if (a === undefined || b === undefined) return undefined;
+    return {'=':a===b,'<>':a!==b,'>=':a>=b,'<=':a<=b,'>':a>b,'<':a<b}[m[3]];
+  }
+  const v = val(ins.ops[0]); if (v === undefined) return undefined;
+  if (/^(LDI|ANI|ORI)$/.test(ins.op)) return v === 0;
+  return v === 1;
+}
+function txt(x, y, s, o = {}) {
+  return `<text x="${x}" y="${y}" font-size="${o.size || 12}" text-anchor="${o.anchor || 'middle'}" fill="${o.fill || '#111827'}"${o.bold ? ' font-weight="bold"' : ''}>${esc(s)}</text>`;
+}
+function ln(x1, y1, x2, y2, on) { return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="${on ? 2.4 : 1.4}"/>`; }
+function valTag(dev) {
+  if (VALUES[dev + '.v'] !== undefined) return `${dev}=${VALUES[dev + '.v']}`;   // 타이머·카운터 현재값 (MC 직접일 때)
+  const v = VALUES[dev]; if (v === undefined || /^[XYML]/.test(dev)) return '';
+  return `${dev}=${v}`;
+}
+
+function drawRung(r) {
+  const first = r.ins[r.first];
+  if (r.kind === 'note') return `<div style="color:var(--note);font-weight:bold;padding:6px 0">* ${esc((first.ops[0] || '').replace(/^"|"$/g, ''))}</div>`;
+  if (r.kind === 'label') return `<div style="font-weight:bold;padding:6px 0">${esc(first.op)}</div>`;
+  if (r.kind === 'end') return `<svg width="${X0 + CW * 2 + 80}" height="40">${ln(X0, 0, X0, 40)}${ln(X0, 20, X0 + CW * 2, 20)}${txt(X0 + CW * 2 + 30, 25, '[END]', {bold:true})}</svg>`;
+  const W = X0 + COLS * CW + COILW + 14, Hh = r.rows * RH + 6;
+  let s = '';
+  const wy = y => y * RH + 30;
+  s += ln(X0, 0, X0, Hh);                               // 왼쪽 레일
+  s += ln(W - 8, 0, W - 8, Hh);                         // 오른쪽 레일
+  for (const it of r.items) {
+    if (it.t === 'contact') {
+      const ins = r.ins[it.i]; const x = X0 + it.x * CW, y = wy(it.y), w = it.w * CW;
+      const on = contactOn(ins); const m = ins.op.match(CMP);
+      if (on) s += `<rect x="${x + 2}" y="${y - 26}" width="${w - 4}" height="${RH - 6}" fill="var(--onbg)" rx="3"/>`;
+      if (m) {
+        s += ln(x, y, x + 10, y, on) + ln(x + w - 10, y, x + w, y, on);
+        s += `<rect x="${x + 10}" y="${y - 11}" width="${w - 20}" height="22" fill="#fff" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="1.3"/>`;
+        s += txt(x + w / 2, y + 4, `${m[2] || ''}${m[3]} ${ins.ops.join(' ')}`, {bold:true});
+        const vt = [valTag(ins.ops[0]), valTag(ins.ops[1])].filter(Boolean).join('  ');
+        s += txt(x + w / 2, y + 26, vt || short(comment(ins.ops[0]), 22), {size:10.5, fill: vt ? 'var(--on)' : 'var(--muted)'});
+      } else {
+        const c = x + w / 2;
+        s += ln(x, y, c - 7, y, on) + ln(c + 7, y, x + w, y, on);
+        s += `<line x1="${c - 7}" y1="${y - 9}" x2="${c - 7}" y2="${y + 9}" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="2"/>`;
+        s += `<line x1="${c + 7}" y1="${y - 9}" x2="${c + 7}" y2="${y + 9}" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="2"/>`;
+        if (/^(LDI|ANI|ORI|INV)$/.test(ins.op)) s += ln(c - 9, y + 9, c + 9, y - 9, on);
+        if (/P(I)?$/.test(ins.op) && ins.op !== 'MEP' || ins.op === 'MEP') s += txt(c, y + 4, '↑', {size:11, bold:true});
+        if (/^(LDF|ANDF|ORF|LDFI|ANDFI|ORFI|MEF)$/.test(ins.op)) s += txt(c, y + 4, '↓', {size:11, bold:true});
+        s += txt(c, y - 14, ins.ops[0] || ins.op, {bold:true, fill: on ? 'var(--on)' : '#111827'});
+        s += txt(c, y + 23, short(comment(ins.ops[0]), 9), {size:10, fill:'var(--muted)'});
+        s += `<title>${esc(ins.op + ' ' + ins.ops.join(' ') + (comment(ins.ops[0]) ? '\n' + comment(ins.ops[0]) : '') + (val(ins.ops[0]) !== undefined ? '\n값 ' + val(ins.ops[0]) : ''))}</title>`;
+      }
+    } else if (it.t === 'hline') {
+      s += ln(X0 + it.x * CW, wy(it.y), X0 + (it.x + it.w) * CW, wy(it.y));
+    } else if (it.t === 'vline') {
+      s += ln(X0 + it.x * CW, wy(it.y1), X0 + it.x * CW, wy(it.y2));
+    } else if (it.t === 'coil') {
+      const ins = r.ins[it.i]; const x = X0 + it.x * CW, y = wy(it.y), xe = W - 8;
+      const dev = ins.ops[0] || '';
+      const bit = ['OUT', 'SET'].includes(ins.op) && /^(Y|M|L|B|T|C)/.test(dev) ? val(dev) : undefined;
+      const on = bit === 1;
+      if (ins.op === 'OUT' && ins.ops.length === 1) {
+        const c = xe - 40;
+        s += ln(x, y, c - 12, y) + ln(c + 12, y, xe, y);
+        s += `<path d="M ${c - 6} ${y - 11} A 14 14 0 0 0 ${c - 6} ${y + 11} M ${c + 6} ${y - 11} A 14 14 0 0 1 ${c + 6} ${y + 11}" fill="${on ? 'var(--onbg)' : 'none'}" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="2"/>`;
+        s += txt(c, y - 15, dev, {bold:true, fill: on ? 'var(--on)' : '#111827'});
+        s += txt(c - 30, y + 23, short(comment(dev), 18), {size:10.5, fill:'var(--muted)', anchor:'middle'});
+      } else {
+        const label = ins.op + ' ' + ins.ops.join(' ');
+        const bw = Math.min(COILW - 12, Math.max(90, label.length * 7.4 + 16)), bx = xe - 10 - bw;
+        s += ln(x, y, bx, y) + ln(bx + bw, y, xe, y);
+        s += `<rect x="${bx}" y="${y - 12}" width="${bw}" height="24" fill="${on ? 'var(--onbg)' : '#fff'}" stroke="${on ? 'var(--on)' : 'var(--line)'}" stroke-width="1.4"/>`;
+        s += txt(bx + bw / 2, y + 4, short(label, 30), {bold:true});
+        const vt = ins.ops.map(valTag).filter(Boolean).join('  ');
+        const cm = ins.ops.map(comment).filter(Boolean)[0] || '';
+        s += txt(bx + bw / 2, y + 26, vt || short(cm, 28), {size:10.5, fill: vt ? 'var(--on)' : 'var(--muted)'});
+        s += `<title>${esc(label + '\n' + ins.ops.filter(comment).map(o => o + ': ' + comment(o)).join('\n'))}</title>`;
+      }
+    }
+  }
+  return `<svg width="${W}" height="${Hh}">${s}</svg>`;
+}
+
+// ---------- PLC 값
+let polling = false;
+async function pollValues() {
+  if (polling || !DATA) return; polling = true;
+  try {
+    const r = await api('/api/values', {devs: DATA.devices});
+    const nv = r.values || {}; const changed = JSON.stringify(nv) !== JSON.stringify(VALUES); VALUES = nv;
+    const n = Object.keys(VALUES).length;
+    $('#vdot').className = 'dot ' + (r.error ? (ST.cfg.values === 'off' ? '' : 'bad') : 'ok');
+    $('#vtxt').textContent = r.error ? r.error : `PLC 값 ${r.at} (${n}/${DATA.devices.length}개)`;
+    $('#vtxt').title = r.error ? '' : '값이 없는 디바이스는 회색입니다 (Studio 중계에는 D200~206, D1000~1074, X10~1F, X100~10F, Y20~2F, Y120~12F, M2992~3135만 들어 있음)';
+    if (changed) render();
+  } catch (e) { $('#vdot').className = 'dot bad'; $('#vtxt').textContent = '앱 서버에 연결 안 됨'; }
+  polling = false;
+}
+
+function msg(t, bad) { $('#msg').textContent = t; $('#msg').className = bad ? 'err' : ''; }
+
+// ---------- 버튼
+$('#btnOpen').onclick = async () => { const r = await api('/api/open', {dialog:true}); if (r.error) msg(r.error, true); KEY = ''; loadState(true); };
+$('#vOrig').onclick = () => { VIEW = 'orig'; loadProgram(); };
+$('#vWork').onclick = () => { VIEW = 'work'; loadProgram(); };
+$('#btnWork').onclick = async () => {
+  if (DATA.has_work && !confirm('작업본이 이미 있습니다. 원본으로 덮어쓸까요? (작업본에서 고친 것은 사라집니다)')) return;
+  const r = await api('/api/work', {name: PROG, reset: true}); msg('작업본: ' + r.path); VIEW = 'work'; loadState(true);
+};
+$('#btnCsv').onclick = async () => {
+  const r = await api('/api/export', {name: PROG});
+  msg(r.ok ? `${r.from}으로 만들었습니다: ${r.path}` : r.error, !r.ok);
+};
+$('#btnOut').onclick = () => api('/api/reveal', {what:'out'});
+$('#onlyChg').onchange = render; $('#q').oninput = render;
+$('#showEx').onchange = render;
+
+// ---------- AI
+async function aiStatus() {
+  const s = await api("/api/ai/status"); AI = s;
+  const p = s.providers[s.provider];
+  $("#aiTxt").textContent = "AI: " + p.label + (p.ready ? "" : " (준비 안 됨)");
+  return s;
+}
+let AI = null;
+$("#main").addEventListener("click", async e => {
+  const b = e.target.closest(".aibtn"); if (!b) return;
+  const k = b.dataset.k; if (AIANS[k] && AIANS[k].wait) return;
+  AIANS[k] = {wait: true, text: "AI가 보는 중… (구독 도구는 10~40초)"}; render();
+  const r = await api("/api/ai/ask", {name: PROG, view: VIEW, rung: +b.dataset.first});
+  AIANS[k] = r.ok ? {text: r.answer + `\n(${r.sec}초)`} : {err: true, text: r.error}; render();
+});
+let HIST = [];
+$("#btnAsk").onclick = () => { $("#aiPanel").classList.toggle("hidden"); $("#aiQ").focus(); };
+$("#aiClear").onclick = () => { HIST = []; $("#aiLog").innerHTML = ""; };
+$("#aiSend").onclick = async () => {
+  const q = $("#aiQ").value.trim(); if (!q) return;
+  $("#aiLog").insertAdjacentHTML("beforeend", `<div class="q">${esc(q)}</div>`); $("#aiQ").value = "";
+  $("#aiWait").textContent = "AI가 보는 중…";
+  const r = await api("/api/ai/ask", {name: PROG, view: VIEW, rung: null, question: q, history: HIST});
+  $("#aiWait").textContent = "";
+  const ans = r.ok ? r.answer : "오류: " + r.error;
+  $("#aiLog").insertAdjacentHTML("beforeend", `<div class="a">${esc(ans)}</div>`);
+  if (r.ok) HIST.push({role: "user", content: q}, {role: "assistant", content: r.answer});
+};
+function aiFill() {
+  const p = AI.providers[$("#aProv").value];
+  $("#aModels").innerHTML = p.models.filter(Boolean).map(m => `<option value="${m}">`).join("");
+  $("#aKeyRow").style.display = p.kind === "api" ? "" : "none";
+  $("#aInfo").textContent = p.kind === "cli"
+    ? (p.ready ? "설치됨. 로그인돼 있으면 바로 씁니다 (구독 사용 한도에서 빠짐)." : `설치 안 됨. PowerShell에서:\n  ${p.install}\n그다음 ${p.login}`)
+    : (p.ready ? `키 있음 (${p.source} ${p.masked})` : `키 없음. 발급: ${p.key_url}`) + "\nAPI는 쓴 만큼 요금이 나옵니다.";
+}
+$("#btnAi").onclick = async () => {
+  const s = await aiStatus();
+  $("#aProv").innerHTML = Object.entries(s.providers).map(([k, p]) => `<option value="${k}">${esc(p.label)}${p.ready ? " ✓" : ""}</option>`).join("");
+  $("#aProv").value = s.provider; $("#aModel").value = s.model; $("#aKey").value = ""; $("#aTest").textContent = "";
+  aiFill(); $("#aiCfg").showModal();
+};
+$("#aProv").onchange = () => { $("#aModel").value = ""; aiFill(); };
+async function aiSave() {
+  const body = {provider: $("#aProv").value, model: $("#aModel").value};
+  if ($("#aKey").value) body.key = $("#aKey").value;
+  await api("/api/ai/config", body); $("#aKey").value = ""; await aiStatus();
+}
+$("#aSave").onclick = aiSave;
+$("#aTestBtn").onclick = async () => {
+  await aiSave(); aiFill(); $("#aTest").textContent = "시험 중…";
+  const r = await api("/api/ai/ask", {name: PROG, view: VIEW, rung: null, question: "연결 시험이야. 이 프로그램이 무엇을 하는지 한 문장으로만 답해."});
+  $("#aTest").textContent = r.ok ? "연결됨: " + r.answer : "실패: " + r.error;
+  $("#aTest").style.color = r.ok ? "#15803d" : "#b91c1c";
+};
+aiStatus();
+$('#vmode').onchange = async () => { await api('/api/config', {values: $('#vmode').value}); await loadState(); pollValues(); };
+$('#btnCfg').onclick = () => {
+  $('#cRelay').value = ST.cfg.relay_path; $('#cHost').value = ST.cfg.mc_host; $('#cPort').value = ST.cfg.mc_port;
+  $('#cCom').value = ST.cfg.comments || ''; $('#cSrc').value = ST.source; $('#cfg').showModal();
+};
+$('#cSave').onclick = async () => {
+  await api('/api/config', {relay_path: $('#cRelay').value, mc_host: $('#cHost').value, mc_port: $('#cPort').value, comments: $('#cCom').value});
+  if ($('#cSrc').value !== ST.source) { const r = await api('/api/open', {path: $('#cSrc').value}); if (r.error) alert(r.error); }
+  KEY = ''; loadState(true);
+};
+
+loadState(true);
+setInterval(() => { if (!document.hidden) loadState(); }, 1500);
+setInterval(() => { if (!document.hidden) pollValues(); }, 700);
+
+// ---------- GX Works2에 적용
+let GXPOLL = null;
+let GXCHK = null;
+async function gxCheck() {
+  clearInterval(GXCHK);
+  $("#gxGo").disabled = true;
+  $("#gxOut").textContent = "확인 시작… (GX Works2 창·메뉴·프로그램 이름을 읽기만 합니다. 보통 2~20초)";
+  let r;
+  try { r = await (await fetch("/api/gx/check", {method: "POST", body: "{}"})).json(); }
+  catch (e) { $("#gxOut").textContent = "확인을 시작하지 못했습니다: " + e + "\n뷰어(실행.bat)를 다시 켜 보세요."; return; }
+  const box = $("#gxProgs"); box.innerHTML = "";
+  const pick = new Set(r.programs);
+  for (const p of r.all) {
+    const l = document.createElement("label");
+    l.innerHTML = `<input type="checkbox" value="${p}" ${pick.has(p) ? "checked" : ""}> ${p}${pick.has(p) ? " <span style=\"color:#d97706\">(바뀜)</span>" : ""}`;
+    box.appendChild(l);
+  }
+  GXCHK = setInterval(async () => {
+    let s;
+    try { s = await (await fetch("/api/gx/checklog")).json(); } catch (e) { return; }
+    const log = s.log || "";
+    $("#gxOut").textContent = (log || "GX Works2를 찾는 중…") + (s.running ? `\n… 확인 중 ${s.sec}초` : "");
+    if (s.running) return;
+    clearInterval(GXCHK);
+    if (s.error) { $("#gxOut").textContent += "\n\n멈춤: " + s.error + "\nGX Works2에 열린 대화 상자가 있으면 닫고 [다시 확인]을 누르세요."; return; }
+    const bad = /지금은 시작 못 함|멈춤:/.test(log) || !/시작할 수 있는 상태/.test(log);
+    $("#gxGo").disabled = bad || r.running;
+    $("#gxOut").textContent += bad ? "\n\n→ 위 내용을 해결하고 [다시 확인]을 누르세요." : "\n\n→ [시작]을 누르면 됩니다.";
+  }, 1000);
+}async function gxGo() {
+  const progs = [...$("#gxProgs").querySelectorAll("input:checked")].map(i => i.value);
+  if (!progs.length) { alert("프로그램을 고르세요"); return; }
+  if (!confirm(progs.join(", ") + "\n\nGX Works2에 넣고 변환까지 합니다 (PLC 쓰기는 안 함). 시작할까요?")) return;
+  const r = await (await fetch("/api/gx/run", {method: "POST", body: JSON.stringify({programs: progs, force: $("#gxForce").checked})})).json();
+  if (!r.ok) { $("#gxOut").textContent = "시작 못 함: " + r.error; return; }
+  $("#gxGo").disabled = true;
+  $("#gxOut").textContent = "새 검은 창에서 진행합니다. Enter·y/n은 그 창에서 누르세요…";
+  clearInterval(GXPOLL);
+  GXPOLL = setInterval(async () => {
+    const s = await (await fetch("/api/gx/log")).json();
+    if (s.log) { $("#gxOut").textContent = s.log; $("#gxOut").scrollTop = 1e9; }
+    if (!s.running) {
+      clearInterval(GXPOLL); $("#gxGo").disabled = false;
+      $("#gxOut").textContent += `\n\n[끝] 기록: ${s.folder || "(없음)"}\\기록.txt`;
+    }
+  }, 1000);
+}
+$("#btnGx").onclick = () => { $("#gxDlg").showModal(); gxCheck(); };
+$("#gxCheck").onclick = gxCheck;
+$("#gxCsv").onclick = async () => {
+  const progs = [...$("#gxProgs").querySelectorAll("input:checked")].map(i => i.value);
+  if (!progs.length) { alert("프로그램을 고르세요"); return; }
+  const done = [];
+  for (const p of progs) {
+    const r = await (await fetch("/api/export", {method: "POST", body: JSON.stringify({name: p})})).json();
+    done.push(r.ok ? `${p}: ${r.path} (${r.from})` : `${p}: 실패 ${r.error || ""}`);
+  }
+  $("#gxOut").textContent = "CSV만 만들었습니다 (GX Works2는 건드리지 않음):\n" + done.join("\n");
+  fetch("/api/reveal", {method: "POST", body: JSON.stringify({what: "out"})});
+};
+$("#gxGo").onclick = gxGo;
+</script>
+</body>
+</html>

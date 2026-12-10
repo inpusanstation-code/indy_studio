@@ -1,0 +1,1 @@
+﻿gxw-projector(https://github.com/inpusanstation-code/gxw-projector)의 gxw_ladder 패키지 사본 (2026-12-10). .gxw 쓰기(gxwwrite.write_gxw)에 씀.

@@ -1,0 +1,7 @@
+﻿# 래더 뷰어·래더 AI (이 폴더에서: python -m venv .venv; .venv\Scripts\pip install -r requirements.txt)
+anthropic
+openai
+keyring
+olefile
+pillow
+pywinauto

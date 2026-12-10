@@ -15,7 +15,16 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent.parent
 CFG_FILE = BASE / "ladder_chat.json"
-DEFAULT = {"viewer_dir": r"D:\HSJ\Project\ST2_래더뷰어", "provider": "claude_cli", "model": ""}
+DEFAULT = {"viewer_dir": "", "provider": "claude_cli", "model": ""}
+# viewer_dir 빈칸 = 자동: 예전 폴더(D:\HSJ\Project\ST2_래더뷰어)가 있으면 그것, 없으면 저장소 안 ladder_viewer\
+OLD_VIEWER = Path(r"D:\HSJ\Project\ST2_래더뷰어")
+REPO_VIEWER = BASE / "ladder_viewer"
+
+
+def viewer_dir(c: dict) -> Path:
+    if c.get("viewer_dir"):
+        return Path(c["viewer_dir"])
+    return OLD_VIEWER if (OLD_VIEWER / "ladder_agent.py").exists() else REPO_VIEWER
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -58,9 +67,9 @@ class LadderChat:
 
     def status(self) -> dict:
         c = load_cfg()
-        v = Path(c["viewer_dir"])
+        v = viewer_dir(c)
         ok = (v / "ladder_agent.py").exists()
-        return {"ok": True, "cfg": c, "viewer_ok": ok,
+        return {"ok": True, "cfg": dict(c, viewer_dir=str(v)), "viewer_ok": ok,
                 "msg": "" if ok else f"래더 뷰어 폴더에 ladder_agent.py가 없습니다: {v}",
                 "busy": any(not j.done for j in self.jobs.values())}
 
@@ -75,7 +84,7 @@ class LadderChat:
             prov = provider or c["provider"]
             if prov not in ("claude_cli", "anthropic"):
                 return {"ok": False, "msg": "연결은 claude_cli(구독) 또는 anthropic(API 키)"}
-            v = Path(c["viewer_dir"])
+            v = viewer_dir(c)
             cmd = self._agent_cmd or [_python(v), str(v / "ladder_agent.py")]
             if not self._agent_cmd and not (v / "ladder_agent.py").exists():
                 return {"ok": False, "msg": f"래더 뷰어 폴더를 찾을 수 없습니다: {v}"}
