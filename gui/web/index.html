@@ -29,6 +29,7 @@
     <button data-tab="safety">안전 설정</button>
     <button data-tab="vision">비전</button>
     <button data-tab="plc">PLC</button>
+    <button data-tab="ladder">래더 AI</button>
     <button data-tab="log">로그</button>
   </nav>
 
@@ -517,6 +518,29 @@
       </div>
     </section>
 
+    <!-- 래더 AI -->
+    <section class="tab" id="tab-ladder">
+      <div class="panel lad-panel">
+        <h3>래더 AI <small>한국어로 말하면 ST2 래더 작업본을 고치고 → 시뮬레이터로 시험 → 새 .gxw 파일을 만듭니다. PLC에는 쓰지 않습니다(값 읽기만)</small></h3>
+        <div class="row wrap">
+          <label class="small">연결 <select id="ladProv"><option value="claude_cli">Claude 구독 (Claude Code)</option><option value="anthropic">Claude API 키</option></select></label>
+          <button class="btn" id="ladNew">새 대화</button>
+          <span class="note" id="ladWarn" style="color:var(--warn)"></span>
+        </div>
+        <div class="lad-log" id="ladLog"></div>
+        <div class="row wrap small">예:
+          <button class="btn ladEx">지금 PLC30 상태 읽고 왜 멈췄는지 알려줘</button>
+          <button class="btn ladEx">검사 위치(X100)에서 1초 더 기다렸다 찍게 바꾸고 시뮬레이터로 시험해서 gxw 만들어줘</button>
+          <button class="btn ladEx">원본이랑 작업본 뭐가 다른지 정리해줘</button>
+        </div>
+        <div class="row">
+          <textarea id="ladInput" rows="3" style="flex:1" placeholder="예: 송출 때 X102 지나고 컨베이어 2초 더 돌게 바꿔줘   (Ctrl+Enter 보내기)"></textarea>
+          <div class="col"><button class="btn primary" id="ladSend">보내기</button><button class="btn" id="ladStop" disabled>멈춤</button></div>
+        </div>
+        <p class="note">만든 .gxw는 D:\HSJ\Project\ST2_gxw 에 새 이름으로 저장됩니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요. 고치기 전 작업본은 래더 뷰어 work\_backup 에 남습니다.</p>
+      </div>
+    </section>
+
     <!-- 로그 -->
     <section class="tab" id="tab-log">
       <div class="grid2">
@@ -600,6 +624,7 @@
 </div>
 <div class="toast" id="toast"></div>
 <script src="vision.js"></script>
+<script src="ladder.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

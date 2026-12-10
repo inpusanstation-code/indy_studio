@@ -255,3 +255,13 @@ html{color-scheme:dark}
 #visRois input { width: 100%; }
 .vis-prop { display: grid; grid-template-columns: 90px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
 .vis-prop.off { opacity: .5; }
+
+/* 래더 AI */
+.lad-log { height: 52vh; overflow-y: auto; border: 1px solid var(--line, #444); border-radius: 6px; padding: 8px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.lad-msg { padding: 6px 10px; border-radius: 8px; max-width: 85%; white-space: normal; line-height: 1.45; }
+.lad-me { align-self: flex-end; background: rgba(80, 140, 255, .18); }
+.lad-ai { align-self: flex-start; background: rgba(255, 255, 255, .06); }
+.lad-step { align-self: flex-start; font-size: 12px; opacity: .7; padding: 0 10px; }
+.lad-sys { align-self: center; font-size: 12px; opacity: .7; }
+.lad-err { align-self: flex-start; color: var(--warn, #e66); border: 1px solid var(--warn, #e66); }
+#tab-ladder .col { display: flex; flex-direction: column; gap: 6px; }

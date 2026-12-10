@@ -1103,3 +1103,35 @@ class Api:
             return {"ok": False, "msg": "메모를 입력하세요"}
         self._m.plog.operator("OPERATOR_NOTE", t)
         return {"ok": True, "msg": "메모 기록"}
+
+
+    # ================================================================ 래더 AI 대화 (래더 뷰어 폴더의 도구, PLC 쓰기 없음)
+    def _ladder(self):
+        if getattr(self, "_lad", None) is None:
+            from core.ladder_chat import LadderChat
+            self._lad = LadderChat()
+        return self._lad
+
+    @_safe
+    def ladder_status(self):
+        return self._ladder().status()
+
+    @_safe
+    def ladder_save_cfg(self, cfg):
+        from core import ladder_chat
+        c = ladder_chat.load_cfg()
+        c.update({k: str(v) for k, v in (cfg or {}).items() if k in ladder_chat.DEFAULT})
+        ladder_chat.save_cfg(c)
+        return {"ok": True, "msg": "래더 AI 설정 저장"}
+
+    @_safe
+    def ladder_send(self, message, session="", provider="", model=""):
+        return self._ladder().send(message, session, provider, model)
+
+    @_safe
+    def ladder_poll(self, job, since=0):
+        return self._ladder().poll(job, int(since or 0))
+
+    @_safe
+    def ladder_cancel(self, job):
+        return self._ladder().cancel(job)

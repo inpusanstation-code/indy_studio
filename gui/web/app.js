@@ -65,7 +65,7 @@ async function init() {
     (r.have_mc ? "" : "⚠ pymcprotocol 패키지 없음 → PLC 기능 비활성 (pip install pymcprotocol)<br>") +
     `프로그램 폴더: ${esc(r.program_dir)}`;
   buildNav(); buildRidSeg(); buildConn(); buildJog(); buildProg(); buildPallet();
-  buildIO(); buildSafety(); buildPlc(); buildK2(); buildProj(); buildProcLog(); buildVision(); buildHeader();
+  buildIO(); buildSafety(); buildPlc(); buildK2(); buildProj(); buildProcLog(); buildVision(); buildLadder(); buildHeader();
   await refreshFiles();
   await pjLoad();
   refreshOverlaps();
@@ -101,11 +101,12 @@ function showTab(t) {
   S.tab = t;
   $$("#nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
-  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log"].includes(t));
+  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log", "ladder"].includes(t));
   if (!PAD_TABS.includes(t)) jogStopAll();
   renderRobotTab();
   if (t === "log") plgLoad(!PLG.loaded);
   if (t === "vision") visOpen();
+  if (t === "ladder") ladOpen();
 }
 function buildRidSeg() {
   $("#ridSeg").innerHTML = RIDS.map(r => `<button data-v="${r}">${r}</button>`).join("");
