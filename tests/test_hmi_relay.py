@@ -26,7 +26,7 @@ def check(n, c):
     if not c: check.bad += 1
 check.bad = 0
 srv = Srv().start()
-for k, v in {"SM400": 1, "D200": 26, "D1021": 2, "D1029": 0, "D1074": 1, "X11": 1, "X100": 1, "Y124": 1, "Y126": 1, "M3110": 1}.items(): srv.set(k, v)
+for k, v in {"SM400": 1, "D200": 26, "D1021": 2, "D212": 3, "D1029": 0, "D1074": 1, "X11": 1, "X100": 1, "Y124": 1, "Y126": 1, "M3110": 1}.items(): srv.set(k, v)
 hub = PlcHub()
 cfg = NS(ip="127.0.0.1", port=srv.port, plctype="Q", commtype="binary", enabled=True, name="ST_PLC")
 print(hub.connect(cfg))
@@ -42,6 +42,7 @@ def load():
         except OSError: time.sleep(0.02)
 a = load(); print("\n".join(x[:60] for x in a))
 d = {tuple(x.split()[:2]): [int(v) for v in x.split()[2:]] for x in a if x[:2] in ("D ", "X ", "Y ", "M ")}
+check("D212 읽음", d[("D", "200")][12] == 3)
 check("형식·블록 7개", a[0] == "ST2HMI1" and a[2] == "err " and "END" in a and len(d) == 7)
 check("워드 값", d[("D", "200")][0] == 26 and d[("D", "1000")][21] == 2 and d[("D", "1000")][74] == 1)
 check("비트 값", d[("X", "16")][0] == 2 and d[("X", "256")][0] == 1 and d[("Y", "288")][0] == (1 << 4 | 1 << 6) and (d[("M", "2992")][(3110 - 2992) // 16] >> ((3110 - 2992) % 16)) & 1)

@@ -37,6 +37,7 @@ class RobotManager:
         self.robots: Dict[str, RobotController] = {}
         self.jogs: Dict[str, JogController] = {}
         self.runners: Dict[str, ProgramRunner] = {}
+        self.seq_prog: Dict[str, dict] = {}         # [▶ 여기까지] 진행: rid → {seq, sig, done, run, upto}
         for rc in self.settings.data.robots:
             self._make(rc)
         from .vision import Vision
@@ -133,6 +134,7 @@ class RobotManager:
             return False, "이 PC에서 제어하지 않는 로봇입니다 (연결 탭 '이 PC에서 제어' 꺼짐 - 다른 팀 담당)"
         if not r.connected:
             return False, "미연결"
+        self.seq_prog.pop(rid, None)                 # HOME 으로 가면 [▶ 여기까지] 이어 할 위치가 아님
         ok, msg = r.emergency_home()
         fb = r.cfg.feedback
         if ok and fb.home_device:
@@ -196,6 +198,8 @@ class RobotManager:
         if fb.home_device:
             self._plc_write(fb.home_device, 0)
         ok, msg = self.runners[rid].start(name, cmds, loop, plc_ok=self.plc.any_connected())
+        if ok:      # 다른 움직임(안전 이동·점 이동·프로그램 등)이 시작되면 [▶ 여기까지] 진행 지움 (조그는 그대로). 여기까지 실행은 run_sequence 가 다시 기록
+            self.seq_prog.pop(rid, None)
         (LOG.info if ok else LOG.error)(rid, msg)
         return ok, msg
 
@@ -268,9 +272,86 @@ class RobotManager:
         LOG.info("PROJECT", f"프로필 전환: {name}")
         return True, f"프로필 '{name}' 사용"
 
-    def run_sequence(self, rid, name):
-        from .project import seq_filename
-        return self.run_program_file(rid, seq_filename(name), source="sequence")
+    @staticmethod
+    def _steps_sig(steps) -> str:
+        import json
+        return json.dumps(steps, sort_keys=True, ensure_ascii=False)
+
+    def seq_progress(self, rid) -> dict:
+        """[▶ 여기까지] 진행 상태. 실행이 끝나면 완료 → done 갱신, 중단·오류·다른 프로그램 실행 → 진행 지움"""
+        p = self.seq_prog.get(rid)
+        if not p:
+            return {}
+        run = self.runners[rid]
+        if p.get("run"):
+            if run.running and run.state.get("name") == p["run"]:
+                return {"seq": p["seq"], "done": p["done"], "running": [p["start"], p["upto"]]}
+            if not run.running:
+                if run.state.get("name") == p["run"] and run.state.get("msg") == "완료" and not run.state.get("error"):
+                    p.update(done=p["upto"], run="")
+                else:
+                    self.seq_prog.pop(rid, None)
+                    return {"seq": p["seq"], "done": 0, "lost": "중간에 멈춤 - 처음부터 다시"}
+        elif run.running:                            # 다른 프로그램이 돌기 시작 → 이어 할 위치 아님
+            self.seq_prog.pop(rid, None)
+            return {}
+        return {"seq": p["seq"], "done": p["done"]}
+
+    def seq_progress_reset(self, rid):
+        self.seq_prog.pop(rid, None)
+        return True, "진행 표시 지움"
+
+    def run_sequence(self, rid, name, upto=None, start=None):
+        """upto = N 이면 저장된 순서의 start~N 단계만 실행하고 멈춤 (흡착·그리퍼는 그 상태 그대로 → 들고 있는 채로 교시).
+        start > 1 이면 '이어 하기': 지금 로봇 위치에서 start 단계부터 (앞쪽 속도 설정은 가져옴, HOME 은 안 함)"""
+        from .project import seq_filename, render_sequence
+        if not upto:
+            self.seq_prog.pop(rid, None)
+            return self.run_program_file(rid, seq_filename(name), source="sequence")
+        import os
+        import tempfile
+        d = self.projects.load()
+        seq = d["sequences"].get(name)
+        if not seq:
+            return False, f"순서 없음: {name}"
+        if seq.get("rid") != rid:
+            return False, f"'{name}' 은(는) {seq.get('rid')} 순서입니다"
+        n = int(upto)
+        a = int(start or 1)
+        steps = seq.get("steps", [])
+        if not 1 <= n <= len(steps):
+            return False, f"단계 번호 범위 밖: {n} (1~{len(steps)})"
+        sig = self._steps_sig(steps)
+        if a > 1:
+            self.seq_progress(rid)
+            p = self.seq_prog.get(rid)
+            if not p or p["seq"] != name or p.get("run") or p["done"] != a - 1:
+                return False, f"이어 할 진행이 없습니다 ({a - 1}단계까지 끝난 기록 없음) - 처음부터 실행하세요"
+            if p["sig"] != sig:
+                self.seq_prog.pop(rid, None)
+                return False, "순서가 바뀌어 이어 할 수 없습니다 - 처음부터 실행하세요"
+            if a > n:
+                return False, f"이미 {a - 1}단계까지 했습니다"
+        pre = [s for s in steps[:a - 1] if s.get("type") == "speed"][-1:]   # 이어 할 때도 속도 설정은 그대로
+        part = dict(seq, steps=pre + steps[a - 1:n])
+        src = render_sequence(name, part, d["io_names"], d.get("name", ""), self.projects.approach(d))
+        fd, path = tempfile.mkstemp(prefix="indy_upto_", suffix=".py")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(src)
+            prog = pyfile.load_py(path, self.projects.context(rid))
+        except Exception as e:
+            return False, f"로드 실패: {e}"
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        run_name = f"{prog['name']} ({a}~{n}단계{' 이어 하기' if a > 1 else '까지'})"
+        ok, msg = self.run_program(rid, run_name, prog["commands"])
+        if ok:
+            self.seq_prog[rid] = {"seq": name, "sig": sig, "done": a - 1, "run": run_name, "start": a, "upto": n}
+        return ok, msg
 
     # ------------------------------------------------------------ PLC
     def _plc_write(self, dev, val):

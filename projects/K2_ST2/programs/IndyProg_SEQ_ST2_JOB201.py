@@ -3,28 +3,37 @@
 # 프로젝트 탭 '움직임 순서'에서 자동 생성한 파일입니다. 직접 고치면 다음 저장 때 덮어씁니다.
 # PT["이름"] = 프로젝트 교시점, IO["이름"] = 프로젝트 신호 주소 (실행할 때 채워짐)
 
-PROGRAM = {"name": "SEQ_ST2_JOB201", "kind": "program", "created": "2026-12-04T14:08:59", "project": "K2 ST2", "robot": "R2", "description": "파워팩 쌓기 → 슬라이드 → 탱크 삽입"}
+PROGRAM = {"name": "SEQ_ST2_JOB201", "kind": "program", "created": "2026-12-10T15:27:11", "project": "K2 ST2", "robot": "R2", "description": "엔진·변속기·냉각팩 쌓기(파워팩) → 슬라이드 → 탱크 삽입"}
 
 
 def build(p):
-    p.comment("JOB 201 POWERPACK_ASSEMBLY_AND_INSERT (사람이 엔진을 쌓기 포켓에 미리 놓음)")
+    p.comment("JOB 201 POWERPACK_ASSEMBLY_AND_INSERT (엔진 → 변속기 → 냉각팩 쌓아 파워팩 → 슬라이드 → 탱크)")
     p.home()
     p.speed(vel=30.0, acc=30.0)
+    p.comment("0) 엔진 → 쌓기 포켓")
+    p.movej(PT["ENGINE_PICK"], dz=100.0, label="ENGINE_PICK 진입100 (관절)")
+    p.movel(PT["ENGINE_PICK"], label="ENGINE_PICK")
+    p.vacuum("on")
+    p.movel(p.approach(PT["ENGINE_PICK"], 100.0), label="ENGINE_PICK 진입100")
+    p.movej(PT["ENGINE_PLACE"], dz=100.0, label="ENGINE_PLACE 진입100 (관절)")
+    p.movel(PT["ENGINE_PLACE"], label="ENGINE_PLACE")
+    p.vacuum("off")
+    p.movel(p.approach(PT["ENGINE_PLACE"], 100.0), label="ENGINE_PLACE 진입100")
     p.comment("1) 변속기 → 엔진 위")
     p.movej(PT["TRANS_PICK"], dz=100.0, label="TRANS_PICK 진입100 (관절)")
     p.movel(PT["TRANS_PICK"], label="TRANS_PICK")
     p.vacuum("on")
     p.movel(p.approach(PT["TRANS_PICK"], 100.0), label="TRANS_PICK 진입100")
-    p.movel(p.approach(PT["TRANS_PLACE"], 100.0), label="TRANS_PLACE 진입100")
+    p.movej(PT["TRANS_PLACE"], dz=100.0, label="TRANS_PLACE 진입100 (관절)")
     p.movel(PT["TRANS_PLACE"], label="TRANS_PLACE")
     p.vacuum("off")
     p.movel(p.approach(PT["TRANS_PLACE"], 100.0), label="TRANS_PLACE 진입100")
     p.comment("2) 냉각팩 → 변속기 위")
-    p.movel(p.approach(PT["COOL_PICK"], 100.0), label="COOL_PICK 진입100")
+    p.movej(PT["COOL_PICK"], dz=100.0, label="COOL_PICK 진입100 (관절)")
     p.movel(PT["COOL_PICK"], label="COOL_PICK")
     p.vacuum("on")
     p.movel(p.approach(PT["COOL_PICK"], 100.0), label="COOL_PICK 진입100")
-    p.movel(p.approach(PT["COOL_PLACE"], 100.0), label="COOL_PLACE 진입100")
+    p.movej(PT["COOL_PLACE"], dz=100.0, label="COOL_PLACE 진입100 (관절)")
     p.movel(PT["COOL_PLACE"], label="COOL_PLACE")
     p.vacuum("off")
     p.movel(p.approach(PT["COOL_PLACE"], 100.0), label="COOL_PLACE 진입100")

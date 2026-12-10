@@ -19,7 +19,7 @@ import time
 from core.log import LOG
 
 # (머리 디바이스, 워드 수). 비트 디바이스도 16점 단위 워드로 읽는다
-BLOCKS = [("D", 200, 7), ("D", 1000, 75), ("X", 0x10, 1), ("X", 0x100, 1), ("Y", 0x20, 1), ("Y", 0x120, 1), ("M", 2992, 9)]
+BLOCKS = [("D", 200, 13), ("D", 1000, 75), ("X", 0x10, 1), ("X", 0x100, 1), ("Y", 0x20, 1), ("Y", 0x120, 1), ("M", 2992, 9)]
 
 
 def dev_name(pre, num):
@@ -107,7 +107,21 @@ class HmiRelay:
         link = self.hub.primary
         if getattr(link.cfg, "ip", "") != self.ip:
             return "실패 (PLC30 아님)"
-        LOG.info("HMI", f"ST2 HMI 버튼: {dev} {'펄스' if val is None else val}")
+        LOG.info("HMI", f"ST2 HMI 버튼: {dev} {'펄스' if val is None else '수동 모드+펄스' if val == 'man' else val}")
+        if val == "resume":                   # 멈춘 곳부터 계속: 알람 리셋 M3104 펄스 → 1초 뒤 M3106 펄스
+            ok = link.write("M3104", 1)
+            time.sleep(0.5)
+            ok = link.write("M3104", 0) and ok
+            time.sleep(1.0)
+            val = None
+            if not ok:
+                return "실패 (PLC 연결)"
+        if val == "man":                      # 시작 버튼: 수동 모드 M3000 먼저 켜고 0.2초 뒤 펄스
+            ok = link.write("M3000", 1)
+            time.sleep(0.2)
+            val = None
+            if not ok:
+                return "실패 (PLC 연결)"
         if val is None:
             ok = link.write(dev, 1)
             time.sleep(0.5)
@@ -139,10 +153,14 @@ class HmiRelay:
             why = "거부 (오래된 명령)"
         elif not kind:
             why = "거부 (허용 안 된 주소)"
-        elif (kind == "pulse") != (v == "pulse") or (kind == "switch" and v not in ("0", "1")):
+        elif v == "resume" and (dev != "M3106" or "M3104" not in self.write_bits):
+            why = "거부 (잘못된 명령)"
+        elif v == "manpulse" and (dev not in ("M3001", "M3004") or "M3000" not in self.write_bits):
+            why = "거부 (잘못된 명령)"
+        elif (kind == "pulse") != (v in ("pulse", "manpulse", "resume")) or (kind == "switch" and v not in ("0", "1")):
             why = "거부 (잘못된 명령)"
         else:
-            self._cmd = (cid, dev, None if v == "pulse" else int(v))
+            self._cmd = (cid, dev, None if v == "pulse" else "man" if v == "manpulse" else "resume" if v == "resume" else int(v))
             return
         self._cmd_note = f"{cid} {why}"
         LOG.warn("HMI", f"ST2 HMI 버튼 {why}: {dev} {v}")

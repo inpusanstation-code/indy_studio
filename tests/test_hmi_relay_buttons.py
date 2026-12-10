@@ -13,7 +13,7 @@ d = tempfile.mkdtemp(); p = os.path.join(d, "plc30.dat"); cp = os.path.join(d, "
 def cmd(i, seq, dev, val):
     open(cp, "w", encoding="utf-8").write(f"ST2CMD1\nid {i}\nseq {seq}\ndev {dev}\nval {val}\nEND\n")
 open(cp, "w").write("ST2CMD1\nid 1\nseq 999.1\ndev M3001\nval pulse\nEND\n")   # Studio 켜기 전 옛 명령
-r = HmiRelay(hub, {"plc_ip": "127.0.0.1", "path": p, "period_ms": 300, "write_bits": {"M3001": "pulse", "M3003": "switch", "M3104": "pulse", "M3105": "pulse", "M3106": "pulse"}}).start()
+r = HmiRelay(hub, {"plc_ip": "127.0.0.1", "path": p, "period_ms": 300, "write_bits": {"M3000": "switch", "M3001": "pulse", "M3004": "pulse", "M3003": "switch", "M3104": "pulse", "M3105": "pulse", "M3106": "pulse"}}).start()
 time.sleep(1.5)
 check("옛 명령 무시", srv.writes == [])
 def cur(): return open(p, encoding="utf-8").read().split("\n")[1][4:]
@@ -32,5 +32,15 @@ cmd(7, "999.5", "M3105", "pulse"); time.sleep(1.5); check("오래된 seq 거부"
 cmd(7, cur(), "M3105", "pulse"); time.sleep(1.5); check("같은 id 다시 안 함", len(srv.writes) == n)
 for i, dv in ((8, "M3106"), (9, "M3105"), (10, "M3104")):
     cmd(i, cur(), dv, "pulse"); time.sleep(1.8)
+n2 = len(srv.writes); cmd(11, cur(), "M3004", "pulse"); time.sleep(1.8)
+check("단독 시작 M3004 펄스", srv.writes[n2:] == [("M3004", 1), ("M3004", 0)])
+srv.writes[n2:] = []
+cmd(12, cur(), "M3004", "manpulse"); time.sleep(1.8)
+check("단독 시작 = M3000 켠 뒤 M3004 펄스", srv.writes[n2:] == [("M3000", 1), ("M3004", 1), ("M3004", 0)])
+cmd(13, cur(), "M3105", "manpulse"); time.sleep(1.5)
+check("다른 주소 manpulse 거부", len(srv.writes) == n2 + 3)
+cmd(14, cur(), "M3106", "resume"); time.sleep(3)
+check("멈춘 곳부터 계속 = M3104 펄스 뒤 M3106 펄스", srv.writes[n2 + 3:] == [("M3104", 1), ("M3104", 0), ("M3106", 1), ("M3106", 0)])
+srv.writes[n2:] = []
 check("재시작·초기화·알람리셋 펄스", srv.writes[n:] == [("M3106", 1), ("M3106", 0), ("M3105", 1), ("M3105", 0), ("M3104", 1), ("M3104", 0)])
 r.stop(); hub.close(); srv.stop(); sys.exit(check.bad)

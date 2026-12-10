@@ -126,6 +126,8 @@
             <label>이름 <input id="seqName" style="width:160px" placeholder="예 ST2_JOB201"></label>
             <label>로봇 <select id="seqRid"><option>R1</option><option>R2</option><option>R3</option></select></label>
             <input id="seqDesc" placeholder="설명" style="width:240px">
+            <span class="spacer"></span>
+            <button class="btn" id="seqDel" style="color:var(--err);border-color:var(--err)" title="이 순서 전체를 지웁니다 (순서 이름을 입력해야 지워짐)">🗑 순서 삭제…</button>
           </div>
           <div class="row wrap" style="background:var(--panel2);padding:6px 8px;border-radius:6px">
             <b>진입·후퇴 높이 (일괄)</b>
@@ -140,7 +142,6 @@
             <button class="btn run" id="seqSave">저장 (.py 생성)</button>
             <button class="btn" id="seqOpen" title="생성된 파일을 프로그램 탭 편집기로 불러와 검증·가상 실행">프로그램 탭에서 검증</button>
             <button class="btn" id="seqRun">실행</button>
-            <button class="btn" id="seqDel">삭제</button>
             <button class="btn" id="seqExport" title="저장된 JOB 프로그램(K2 JOB 표에 연결된 201·202)·교시점·설정으로 Studio 없이 PLC 쪽 PC 에서 도는 폴더를 만듭니다 (exports 폴더)">단독 실행 스크립트 Export</button>
           </div>
           <p class="note" id="seqNote">저장하면 <code>IndyProg_SEQ_&lt;이름&gt;.py</code> 가 프로필 programs 폴더에 생성됩니다. PLC 탭 K2 JOB 표나 I/O 신호 매핑에서 이 파일을 고르면 PLC 신호로 실행됩니다.
@@ -340,7 +341,8 @@
           <div class="form" id="homeForm"></div>
           <h3>HOME 경유점 <small>HOME 으로 갈 때 이 자세들을 순서대로 거침 (예: Vision 거치대 피하기)</small></h3>
           <div class="row wrap">
-            <label class="chk"><input type="checkbox" id="hvOn"> 경유점 사용</label>
+            <label class="chk" style="border:1px solid var(--line);border-radius:6px;padding:4px 10px;background:var(--panel2);font-weight:bold"><input type="checkbox" id="hvOn"> 경유점 사용</label>
+            <span style="display:inline-block;width:1px;height:26px;background:var(--line);margin:0 14px" aria-hidden="true"></span>
             <label class="small">경유 속도 % <input id="hvVel" type="number" style="width:60px"></label>
             <label class="small">가속 % <input id="hvAcc" type="number" style="width:60px"></label>
             <label class="small" title="이미 HOME 이 이 각도 안이면 경유 생략. 어떤 경유점 근처에 있으면 그 다음 점부터 감">생략 기준 ± <input id="hvSkip" type="number" step="0.5" style="width:60px">°</label>

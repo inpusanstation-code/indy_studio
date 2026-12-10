@@ -28,8 +28,8 @@ def _ang(d):
 
 
 def dry_run(robot, commands: List[dict]) -> dict:
-    from core.executor import resolve_ik
-    cmds = resolve_ik(robot, normalize_all(commands))
+    from core.executor import resolve_ik, unwrap_joints
+    cmds = unwrap_joints(robot, resolve_ik(robot, normalize_all(commands)))
     v = robot.validator
     kin = v.kin if robot.connected else None
     rep = validate_program(robot, cmds, plc_ok=True)

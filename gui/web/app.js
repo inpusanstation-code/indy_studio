@@ -133,6 +133,7 @@ async function poll() {
   }).join("");
   renderPlcState(r);
   renderAlarmPill(r);
+  try { seqProgPoll(); } catch (e) { }
   if (r.project) { $("#projPill").textContent = "프로젝트: " + r.project.name; $("#projPill").className = "pill" + (r.project.id ? " on" : ""); }
   // robot bar
   const s = st();
@@ -281,8 +282,13 @@ async function jogPress(ax, dir, btn) {
   if (S.jog.held.has(ax)) return;
   S.jog.held.set(ax, btn);
   if (btn) btn.classList.add("active");
-  const mode = S.tab === "jog" ? S.jog.mode : "task";          // 프로젝트 탭 패드 조그는 항상 작업좌표
-  const r = await jogCall("jog_start", S.rid, mode, ax, dir, $("#jogFine").checked, S.jog.frame);
+  // 프로젝트 탭 패드 조그는 항상 작업좌표 + 베이스 기준 (9 = 위로 Z+).
+  // 전에는 조그 탭에서 '툴' 기준을 골라 두면 그 설정이 프로젝트 탭 패드에도 그대로 적용돼,
+  // 툴(흡착 파이프)이 아래를 보고 있을 때 9 가 툴 Z+ = 아래·비스듬히로 움직였음
+  const pjTab = S.tab !== "jog";
+  const mode = pjTab ? "task" : S.jog.mode;
+  const frame = pjTab ? "base" : S.jog.frame;
+  const r = await jogCall("jog_start", S.rid, mode, ax, dir, $("#jogFine").checked, frame);
   if (!r.ok) { if (r.msg) toast(r.msg, "err"); jogRelease(ax, btn); return; }
   if (!S.jog.timer && S.jog.held.size) S.jog.timer = setInterval(() => call("jog_keepalive", S.rid, [...S.jog.held.keys()]), 100);
 }
@@ -746,7 +752,11 @@ function readHvInto(c) {
   readVv(); c.vias = (S.vv || []).filter(v => v.name);
   if (new Set(c.vias.map(v => v.name)).size !== c.vias.length) { toast("경유점 이름이 겹칩니다", "err"); return false; }
   c.home_via_vel = Number($("#hvVel").value || 20); c.home_via_acc = Number($("#hvAcc").value || 20); c.home_via_skip_deg = Number($("#hvSkip").value || 5);
-  if (c.home_via_enabled && !c.home_via.length) { toast("경유점 사용을 켰는데 경유점이 없습니다", "err"); return false; }
+  if (c.home_via_enabled && !c.home_via.length) {   // 경유점을 다 지움 = 경유 끄기 (전에는 저장 거부라 지운 게 안 남았음)
+    c.home_via_enabled = false; $("#hvOn").checked = false;
+    const uses = (((PJ.d && PJ.d.points) || {})[S.rid] || []).filter(x => x.via === "@home" || x.via === true).map(x => x.name);
+    toast("HOME 경유점이 없어 '경유점 사용'을 껐습니다" + (uses.length ? ` · 주의: ${uses.join(", ")} 은(는) 'HOME 경유점'을 쓰도록 돼 있어 그 점으로 갈 때 멈춥니다 (교시점 표 '경유'를 바꾸세요)` : ""), uses.length ? "err" : "ok");
+  }
   return true;
 }
 function buildSafety() {
@@ -1380,7 +1390,10 @@ function buildProj() {
   };
   $("#seqExport").onclick = () => exportStandalone((PJ.seq && PJ.seq.rid) || S.rid);
   $("#seqDel").onclick = async () => {
-    if (!PJ.seq || !PJ.seq.orig) return; if (!confirm(`순서 '${PJ.seq.orig}' 를 삭제할까요? (생성 파일은 _old 폴더로 옮겨짐)`)) return;
+    if (!PJ.seq || !PJ.seq.orig) return;
+    const typed = prompt(`순서 '${PJ.seq.orig}' 전체를 삭제합니다 (${PJ.seq.steps.length}단계, 생성 파일은 _old 폴더로 옮겨짐).\n정말 지우려면 순서 이름 ${PJ.seq.orig} 을(를) 그대로 입력하세요.`);
+    if (typed === null) return;
+    if (typed.trim() !== PJ.seq.orig) return toast("이름이 달라 삭제하지 않았습니다", "err");
     const r = await call("seq_delete", PJ.seq.orig); PJ.seq = null; await pjLoad(r); await refreshFiles();
   };
   $("#seqOpen").onclick = async () => {
@@ -1394,6 +1407,14 @@ function buildProj() {
     if (!confirm(`${PJ.seq.rid} 에서 '${PJ.seq.orig}' 를 실행합니다 (사전검증 후). 주변을 확인하세요.`)) return;
     act("seq_run", PJ.seq.rid, PJ.seq.orig);
   };
+}
+function seqProg(q) { const p = (q && st(q.rid).seq_prog) || {}; return p.seq === q.orig ? p : {}; }
+function seqProgKey(q) { const p = seqProg(q); return q ? `${q.orig}|${p.done || 0}|${(p.running || []).join("-")}` : ""; }
+function seqProgPoll() {   // 진행이 바뀌면 (실행 끝·중단) 순서 표 다시 그림
+  const q = PJ.seq; if (!q || !q.orig || !pjHas()) return;
+  const p = st(q.rid).seq_prog || {};
+  if (p.lost && p.seq === q.orig) toast(`${q.orig}: [여기까지] 실행이 중간에 멈춰 진행 표시를 지웠습니다 - 처음부터 다시 하세요`, "err");
+  if (seqProgKey(q) !== PJ.progKey) renderSeq();
 }
 function seqCopy(n) { const s = PJ.d.sequences[n]; return { orig: n, name: n, rid: s.rid, desc: s.desc || "", steps: JSON.parse(JSON.stringify(s.steps)) }; }
 function seqReadHead() { if (!PJ.seq) return; PJ.seq.name = $("#seqName").value.trim(); PJ.seq.rid = $("#seqRid").value; PJ.seq.desc = $("#seqDesc").value; }
@@ -1507,11 +1528,29 @@ function ptDragInit(list) {
     };
   });
 }
+function ptUseBadge(name) {
+  // 움직임 순서에서 이 점으로 가는 방법: 관절(movej, 교시 관절값) / 직선(movel, 작업좌표) / 혼합
+  const J = [], L = [];
+  Object.entries((PJ.d && PJ.d.sequences) || {}).forEach(([sn, q]) => {
+    if (q.rid !== S.rid) return;
+    (q.steps || []).forEach((s, i) => {
+      if (s.point !== name || (s.type !== "movej" && s.type !== "movel")) return;
+      const h = s.dz === null || s.dz === undefined ? "위 기본" : Number(s.dz) ? `위 ${s.dz}` : "점";
+      (s.type === "movej" ? J : L).push(`${sn} ${i + 1}번 (${h})`);
+    });
+  });
+  const tip = [...J.map(t => "관절 " + t), ...L.map(t => "직선 " + t)].join("\n");
+  const b = (txt, bg, fg = "#000") => `<span title="${esc(tip || "움직임 순서에서 안 씀")}" style="display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;font-weight:bold;background:${bg};color:${fg};white-space:nowrap">${txt}</span>`;
+  if (J.length && L.length) return b(`관절+직선 혼합 (${J.length}/${L.length})`, "var(--warn)");
+  if (J.length) return b(`관절 ${J.length}`, "var(--acc)");
+  if (L.length) return b(`직선 ${L.length}`, "var(--ok)");
+  return `<span class="dim small">안 씀</span>`;
+}
 function renderPts() {
   if (!pjHas()) return;
   $("#ptRid").textContent = `${S.rid} ${cfg().name} (위 로봇 선택 바로 바꿈)`;
   const list = (PJ.d.points || {})[S.rid] || [];
-  $("#ptTbl").innerHTML = list.length ? "<tr><th title='잡고 위아래로 끌어서 순서 바꾸기'></th><th>이름</th><th>설명</th><th>묶음</th><th title='이 점만 진입 높이 다르게 (빈칸 = 프로필 기본)'>진입</th><th title='켜면 이 점으로 들어가고 나올 때 안전 설정의 경유점을 거침 (예: Vision 거치대 피하기)'>경유</th><th>상태</th><th>X Y Z U V W</th><th></th></tr>" + list.map((x, i) => `<tr data-ptrow="${i}">
+  $("#ptTbl").innerHTML = list.length ? "<tr><th title='잡고 위아래로 끌어서 순서 바꾸기'></th><th>이름</th><th>설명</th><th>묶음</th><th title='이 점만 진입 높이 다르게 (빈칸 = 프로필 기본)'>진입</th><th title='켜면 이 점으로 들어가고 나올 때 안전 설정의 경유점을 거침 (예: Vision 거치대 피하기)'>경유</th><th>상태</th><th title='움직임 순서에서 이 점으로 가는 방법. 관절 = 교시 관절값(movej), 직선 = 작업좌표(movel). 둘 다 쓰면 혼합'>순서 이동</th><th>X Y Z U V W</th><th></th></tr>" + list.map((x, i) => `<tr data-ptrow="${i}">
     <td class="ptdrag" title="잡고 위아래로 끌어서 순서 바꾸기">≡</td>
     <td><b class="ptpick${S.ptSel === x.name ? " on" : ""}" data-pts="${esc(x.name)}" title="클릭 = 패드 Enter 로 교시할 점">${S.ptSel === x.name ? "▶ " : ""}${esc(x.name)}</b></td><td><input data-ptd="${i}" value="${esc(x.desc)}" style="width:100%;min-width:180px"></td>
     <td><input data-ptg="${i}" value="${esc(x.group || "")}" style="width:80px"></td>
@@ -1519,7 +1558,8 @@ function renderPts() {
       <select data-ptad="${i}" title="진입 방향: 수직 위 = 베이스 Z 위쪽 / 툴 Z = 그리퍼가 향한 방향 뒤쪽으로 빠진 지점에서 툴 방향으로 직선 진입 (비스듬히 꽂는 점)"><option value="base_z">↑ 수직</option><option value="tool_z" ${x.approach_dir === "tool_z" ? "selected" : ""}>툴 Z</option></select></td>
     <td><select data-ptv="${i}" title="이 점으로 들어가고 나올 때 거칠 경유점 (안전 설정 탭에서 등록)" style="max-width:130px">${viaOpts(x.via === true ? "@home" : (x.via || ""))}</select></td>
     <td class="small">${x.taught ? `<span style="color:var(--ok)">교시 ${esc(x.taught.slice(5, 16).replace("T", " "))}</span>` + (x.joint ? "" : " <span class='dim'>(관절값 없음)</span>") : "<span style='color:var(--warn)'>미교시</span>"}</td>
-    <td class="small">${x.task ? x.task.map(f2).join(" ") : "-"}</td>
+    <td>${ptUseBadge(x.name)}</td>
+    <td class="small" title="${x.joint ? "관절값 J1~J6: " + x.joint.map(f2).join(" ") : "관절값 없음"}">${x.task ? x.task.map(f2).join(" ") : "-"}${x.joint ? `<div class="dim" style="font-size:11px">J ${x.joint.map(f2).join(" ")}</div>` : ""}</td>
     <td style="white-space:nowrap" class="ptbtns"><button class="btn run" data-ptt="${i}" title="지금 로봇 위치를 이 점으로 저장">교시</button>
       <button class="btn run" data-ptsafe="${i}" ${x.joint && x.task ? "" : "disabled"} title="안전 이동: 지금 위치에서 올라감 → (경유점) → 목표 진입 지점까지 관절 이동 → 진입 방향으로 내려감"><b>▶ 안전 이동</b></button>
       <select class="btn" data-ptgo="${i}" title="다른 이동 방법" style="width:92px">
@@ -1611,11 +1651,22 @@ function renderSeq() {
       default: return "";
     }
   };
-  $("#seqTbl").innerHTML = "<tr><th>#</th><th>단계</th><th>내용</th><th></th></tr>" + q.steps.map((s, i) => `<tr data-si="${i}">
-    <td>${i + 1}</td><td style="white-space:nowrap">${STEP_NAMES[s.type] || s.type}${s.type === "movel" || s.type === "movej"
+  // [▶ 여기까지] 진행: 끝난 단계 버튼 = 초록 ✓, 다음 버튼은 그 다음 단계부터 이어서 실행
+  const sp = seqProg(q), done = sp.done || 0, runR = sp.running || null;
+  PJ.progKey = seqProgKey(q);
+  const uptoBtn = i => {
+    const n = i + 1;
+    if (runR && n === runR[1]) return `<button class="btn" disabled style="background:var(--warn);color:#000">▶ 실행 중 ${runR[0]}~${n}</button>`;
+    if (done && n === done) return `<button class="btn" data-supto="${i}" style="background:var(--ok);color:#000;font-weight:bold" title="여기까지 했음. 다시 누르면 처음부터 다시">✓ ${n}번까지 함</button>`;
+    if (done && n < done) return `<button class="btn" data-supto="${i}" style="opacity:.55" title="이미 지난 단계. 누르면 처음부터 1~${n}단계 다시">✓ 지남</button>`;
+    if (done && n > done) return `<button class="btn run" data-supto="${i}" title="지금 위치에서 ${done + 1}~${n}단계 이어서 실행하고 멈춤">▶ 이어서 ${done + 1}~${n}</button>`;
+    return `<button class="btn run" data-supto="${i}" title="HOME부터 이 단계까지만 실행하고 멈춤. 흡착은 켜진 그대로라 부품을 든 채 조그·교시할 수 있음">▶ 여기까지</button>`;
+  };
+  $("#seqTbl").innerHTML = `<tr><th>#</th><th>단계</th><th>내용</th><th>${done ? `<span class="small" style="color:var(--ok)">${done}단계까지 진행</span> <button class="btn small" data-supreset title="진행 표시를 지우고 다음엔 처음부터">진행 지우기</button>` : ""}</th></tr>` + q.steps.map((s, i) => `<tr data-si="${i}" ${done && i < done ? 'style="opacity:.75"' : ""}>
+    <td>${i + 1}</td><td style="white-space:nowrap${s.type === "movej" ? ";color:var(--acc);font-weight:bold" : s.type === "movel" ? ";color:var(--ok);font-weight:bold" : ""}">${STEP_NAMES[s.type] || s.type}${s.type === "movel" || s.type === "movej"
       ? ` <button class="btn small" data-swap="${i}" title="${s.type === "movel" ? "관절 이동(movej)으로 바꾸기: 공중 이동이 부드러워짐 (경로가 호를 그림)" : "직선 이동(movel)으로 바꾸기: 수직 진입·후퇴용"}">⇄ ${s.type === "movel" ? "관절" : "직선"}</button>` : ""}</td><td>${cell(s)}</td>
-    <td style="white-space:nowrap"><button class="btn" data-sm="${i}:-1">↑</button> <button class="btn" data-sm="${i}:1">↓</button>
-      <button class="btn" data-sc="${i}" title="복제">⧉</button> <button class="btn" data-sx="${i}">✕</button></td></tr>`).join("");
+    <td style="white-space:nowrap">${uptoBtn(i)}<span style="display:inline-block;width:28px"></span><button class="btn" data-sm="${i}:-1">↑</button> <button class="btn" data-sm="${i}:1">↓</button>
+      <button class="btn" data-sc="${i}" title="복제">⧉</button> <button class="btn" data-sx="${i}" title="이 단계 지우기 (저장 전까지는 순서를 다시 고르면 되돌아감)">✕</button></td></tr>`).join("");
   $$("#seqTbl [data-si]").forEach(tr => $$("[data-sk]", tr).forEach(el => el.onchange = () => {
     const s = q.steps[+tr.dataset.si], k = el.dataset.sk;
     s[k] = ["dz", "vel", "acc", "sec", "timeout", "value"].includes(k) ? (el.value === "" ? null : Number(el.value)) : el.value;
@@ -1630,6 +1681,19 @@ function renderSeq() {
   });
   $$("[data-sc]").forEach(b => b.onclick = () => { const i = +b.dataset.sc; q.steps.splice(i + 1, 0, JSON.parse(JSON.stringify(q.steps[i]))); renderSeq(); });
   $$("[data-sx]").forEach(b => b.onclick = () => { q.steps.splice(+b.dataset.sx, 1); renderSeq(); });
+  $$("[data-supto]").forEach(b => b.onclick = async () => {
+    const n = +b.dataset.supto + 1, saved = q.orig && PJ.d.sequences[q.orig];
+    if (!saved || JSON.stringify(saved.steps) !== JSON.stringify(q.steps)) return toast("순서를 먼저 저장하세요 (저장된 순서로 실행합니다)", "err");
+    const d0 = seqProg(q).done || 0, cont = d0 && n > d0;
+    const msg = cont
+      ? `${q.rid} '${q.orig}' ${d0 + 1}~${n}단계를 이어서 실행하고 멈춥니다 (사전검증 후).\n지금 로봇 위치에서 ${d0 + 1}번 단계로 바로 움직입니다 (HOME 안 거침). 흡착은 그대로입니다.\n주변을 확인하세요.`
+      : `${q.rid} 에서 '${q.orig}' 1~${n}단계만 실행하고 멈춥니다 (사전검증 후, HOME부터).${d0 ? `\n(${d0}단계까지 한 진행은 지우고 처음부터)` : ""}\n흡착·그리퍼는 그 상태 그대로 남습니다. 주변을 확인하세요.`;
+    if (!confirm(msg)) return;
+    if (d0 && !cont) await call("seq_progress_reset", q.rid);
+    const r = await act("seq_run", q.rid, q.orig, n, cont ? d0 + 1 : 1);
+    if (r.ok) renderSeq();
+  });
+  $$("[data-supreset]").forEach(b => b.onclick = async () => { await act("seq_progress_reset", q.rid); renderSeq(); });
   $("#seqRid").onchange = () => { q.rid = $("#seqRid").value; renderSeq(); };
 }
 

@@ -36,6 +36,21 @@ def _ang(d):
     return (d + 180.0) % 360.0 - 180.0
 
 
+def uvw_delta(uvw, ref):
+    """같은 자세를 나타내는 UVW 는 두 가지다: (u, v, w) 와 (u+180, 180-v, w+180).
+    컨트롤러는 경우에 따라 V 가 ±90 을 넘는 쪽(예: 툴 아래 = 0, -180, 0)으로 알려 주고,
+    rot_to_uvw 는 항상 |V|≤90 쪽(180, 0, 180)을 돌려준다. 둘을 그냥 빼면 같은 자세인데도 약 180° 씩
+    차이가 나서, 텔레옵 RELATIVE 로 보내면 로봇이 온몸을 비틀며 돌아간다 (안전 이동 뒤 패드 9/3 사고, 2026-12-10).
+    → 두 표현 중 ref 에 가까운 쪽으로 골라 차이를 구한다"""
+    u, v, w = uvw
+    best = None
+    for c in ((u, v, w), (u + 180.0, 180.0 - v, w + 180.0)):
+        d = [_ang(c[i] - ref[i]) for i in range(3)]
+        if best is None or sum(abs(x) for x in d) < sum(abs(x) for x in best):
+            best = d
+    return best
+
+
 def tool_to_base_rel(p0, a):
     """툴 좌표계 누적 이동 a(dx,dy,dz,du,dv,dw: 시작 자세의 툴 축 기준) → 베이스 기준 상대 이동 (텔레옵 RELATIVE 용).
     위치: R0·[dx,dy,dz], 자세: R0·R(du,dv,dw) 를 UVW 로 바꾼 뒤 시작 UVW 와의 차"""
@@ -43,7 +58,7 @@ def tool_to_base_rel(p0, a):
     d = [sum(R0[i][k] * a[k] for k in range(3)) for i in range(3)]
     if any(abs(x) > 1e-9 for x in a[3:6]):
         uvw = rot_to_uvw(_mm(R0, uvw_to_rot(*a[3:6])))
-        r = [_ang(uvw[i] - p0[3 + i]) for i in range(3)]
+        r = uvw_delta(uvw, p0[3:6])
     else:
         r = [0.0, 0.0, 0.0]
     return d + r
@@ -166,7 +181,7 @@ class JogController:
                 def frel(a):        # TCP 기준 상대 이동 → 플랜지 기준 상대 이동 (TCP 가 0 이면 그대로)
                     tgt = [origin_p[i] + a[i] for i in range(6)]
                     f = r.to_flange(tgt)
-                    return [f[i] - origin_pf[i] for i in range(3)] + [_ang(f[3 + i] - origin_pf[3 + i]) for i in range(3)]
+                    return [f[i] - origin_pf[i] for i in range(3)] + uvw_delta(f[3:6], origin_pf[3:6])
                 if msg:
                     if msg != self.block_msg:
                         LOG.warn(r.rid, f"조그 제한: {msg}")

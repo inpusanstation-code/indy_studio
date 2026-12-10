@@ -109,6 +109,7 @@ class Api:
             st = r.status()
             st["io"] = r.io_state() if r.connected else {"di": {}, "do": {}}
             st["run"] = dict(m.runners[rid].state)
+            st["seq_prog"] = m.seq_progress(rid)
             st["jog_block"] = m.jogs[rid].block_msg
             robots[rid] = st
         return {"ok": True, "robots": robots,
@@ -209,8 +210,8 @@ class Api:
 
     @_safe
     def validate(self, rid, commands):
-        from core.executor import resolve_ik
-        cmds = resolve_ik(self._m.robots[rid], normalize_all(commands))
+        from core.executor import resolve_ik, unwrap_joints
+        cmds = unwrap_joints(self._m.robots[rid], resolve_ik(self._m.robots[rid], normalize_all(commands)))
         rep = validate_program(self._m.robots[rid], cmds, self._m.plc.any_connected())
         return {"ok": True, "report": rep}
 
@@ -718,8 +719,12 @@ class Api:
         return self._proj({"msg": f"순서 {name} 삭제"})
 
     @_safe
-    def seq_run(self, rid, name):
-        return _res(self._m.run_sequence(rid, name))
+    def seq_run(self, rid, name, upto=None, start=None):
+        return _res(self._m.run_sequence(rid, name, upto, start))
+
+    @_safe
+    def seq_progress_reset(self, rid):
+        return _res(self._m.seq_progress_reset(rid))
 
     # ------------------------------------------------ 백업 저장/불러오기 · 내보내기/가져오기
     @_safe

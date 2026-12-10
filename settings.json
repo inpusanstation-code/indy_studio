@@ -187,12 +187,12 @@
       "home_via_enabled": true,
       "home_via": [
         [
-          49.2,
-          4.54,
-          -94.74,
-          -1.05,
-          -90.51,
-          50.25
+          32.54,
+          7.35,
+          -97.17,
+          -0.99,
+          -90.42,
+          33.3
         ]
       ],
       "home_via_vel": 20,
@@ -221,20 +221,20 @@
       ],
       "safety": {
         "joint_lower": [
-          -175,
-          -175,
-          -175,
-          -175,
-          -175,
-          -215
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -175.0,
+          -215.0
         ],
         "joint_upper": [
-          175,
-          175,
-          175,
-          175,
-          175,
-          215
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          175.0,
+          215.0
         ],
         "read_limits_from_controller": true,
         "joint_margin_deg": 5,
@@ -350,7 +350,7 @@
         "vsn_echo_check_id": "D1072",
         "vsn_echo_attempt": "D1073",
         "vsn_result": "D1074",
-        "check_mode": "manual"
+        "check_mode": "pass"
       }
     },
     {

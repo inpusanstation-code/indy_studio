@@ -74,6 +74,59 @@ def resolve_ik(robot: RobotController, cmds: List[dict]) -> List[dict]:
     return out
 
 
+def unwrap_joints(robot: RobotController, cmds: List[dict]) -> List[dict]:
+    """관절 이동 최소 회전: movej 목표의 각 관절을 ±360° 같은 자세 가운데 관절 한계(여유 포함) 안에서
+    바로 앞 자세에 가장 가까운 값으로 바꾼다 (예: J6 160° ↔ -200° 는 툴 자세가 같음).
+    앞 자세 = 시작 때 현재 자세 → 명령을 따라가며 갱신 (movel 끝 자세는 IK 로 추정, HOME = HOME 관절값)"""
+    v = robot.validator
+    c0 = v.cfg
+    try:
+        lo = [float(c0.joint_lower[i]) + float(c0.joint_margin_deg) for i in range(6)]
+        hi = [float(c0.joint_upper[i]) - float(c0.joint_margin_deg) for i in range(6)]
+    except Exception:
+        return cmds
+    kin = v.kin if robot.connected else None
+    cur = robot.current_q() if robot.connected else None
+    out = []
+    for i, c in enumerate(cmds):
+        t = c.get("type")
+        if t == "movej" and c.get("jpos") and not c.get("ik_tpos"):
+            q = [float(x) for x in c["jpos"]]
+            if cur is not None:
+                nq = []
+                for j in range(6):
+                    best = q[j]
+                    for k in (-2, -1, 0, 1, 2):
+                        x = q[j] + 360.0 * k
+                        if lo[j] - 1e-6 <= x <= hi[j] + 1e-6 and (
+                                not (lo[j] - 1e-6 <= best <= hi[j] + 1e-6) or abs(x - cur[j]) < abs(best - cur[j]) - 1e-6):
+                            best = x
+                    nq.append(best)
+                if any(abs(nq[j] - q[j]) > 1e-6 for j in range(6)):
+                    js = ", ".join(f"J{j + 1} {q[j]:.1f}→{nq[j]:.1f}" for j in range(6) if abs(nq[j] - q[j]) > 1e-6)
+                    lab = c.get("label") or ""
+                    LOG.info(robot.rid, f"{i + 1}번 {lab}: 같은 자세로 덜 도는 쪽 선택 ({js}°)")
+                    c = dict(c, jpos=[round(x, 4) for x in nq], label=f"{lab} [최소 회전 {js}]")
+                    q = nq
+            cur = q
+        elif t == "movel" and c.get("tpos"):
+            if kin is not None and cur is not None:
+                e = kin.ik(c["tpos"], cur)
+                cur = e if e is not None else None
+            else:
+                cur = None
+        elif t == "home":
+            cur = list(robot.cfg.home_jpos)
+        elif t == "via":
+            try:
+                vp = robot.via_plan(c.get("dir", "in"), cur, c.get("near"), c.get("set", "@home"))
+                cur = list(vp[-1]) if vp else cur
+            except Exception:
+                cur = None
+        out.append(c)
+    return out
+
+
 def ik_search(kin, tpos, seeds, min_z=None, step=10.0):
     """IK: 목표 높이에서 안 풀리면 시작값(교시 관절값·현재 자세·HOME)을 바꿔 보고,
     그래도 안 되면 min_z 까지 step mm 씩 낮춰 본다. → (관절값, 실제 Z) / (None, None)"""
@@ -205,6 +258,7 @@ class ProgramRunner:
             return False, f"로봇 상태 {OP_NAMES.get(op, op)} - Recover/HOME 먼저 실행하세요"
         try:
             cmds = resolve_ik(r, normalize_all(commands))     # '관절 이동 + 위로' → IK 로 관절값
+            cmds = unwrap_joints(r, cmds)                     # 관절 이동은 ±360° 중 덜 도는 쪽
         except ValueError as e:
             return False, str(e)
         if any(c.get("ik_tpos") for c in cmds):
