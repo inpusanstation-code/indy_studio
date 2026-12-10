@@ -201,7 +201,8 @@ class K2JobConfig:
     vsn_echo_check_id: str = ""
     vsn_echo_attempt: str = ""
     vsn_result: str = ""         # 0 NONE, 1 PASS, 2 NG, 3 ERROR
-    # 판정 방법: manual = 화면에서 PASS/NG/ERROR 선택, pass/ng = 시험용 자동 결과
+    # 판정 방법: manual = 화면에서 PASS/NG/ERROR 선택, vision = 카메라 판정(판정 불가면 화면 선택 대기),
+    #            pass/ng = 시험용 자동 결과
     check_mode: str = "manual"
 
 

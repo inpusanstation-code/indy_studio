@@ -1,0 +1,353 @@
+"""
+비전 시험 (가짜 카메라 + 가상 PLC, 실기·카메라 불필요)
+    python tests/test_vision.py
+"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)
+TMP = tempfile.mkdtemp(prefix="vistest_한글_")
+import core.config as config  # noqa: E402
+
+config.SETTINGS_PATH = os.path.join(TMP, "settings.json")
+config.LOG_DIR = TMP
+config.SettingsStore.__init__.__defaults__ = (config.SETTINGS_PATH,)
+config.PROGRAM_DIR = os.path.join(TMP, "programs")
+os.makedirs(config.PROGRAM_DIR, exist_ok=True)
+import core.project as project  # noqa: E402
+
+project.PROJECT_ROOT = os.path.join(TMP, "projects")
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from core import vision  # noqa: E402
+from core.manager import RobotManager  # noqa: E402
+
+PASS, FAIL = [], []
+
+
+def check(name, cond, info=""):
+    (PASS if cond else FAIL).append(name)
+    print(("  OK  " if cond else "  NG  ") + name + (f"  ({info})" if info and not cond else ""))
+
+
+def wait(cond, t=10.0):
+    end = time.time() + t
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+W, H = 1280, 720
+rng = np.random.default_rng(1)
+NOISE_BG = cv2.GaussianBlur(rng.integers(50, 110, (H, W, 3), dtype=np.uint8), (9, 9), 0)
+
+
+def scene(gear=True, pack=True, gear_dx=0, gain=1.0, seed=0):
+    """회색 판 위에 부품 2개: 변속기(무늬 있음), 냉각팩(민무늬 파랑)"""
+    img = NOISE_BG.copy()
+    if gear:
+        x = 300 + gear_dx
+        cv2.rectangle(img, (x, 200), (x + 200, 400), (150, 150, 150), -1)
+        cv2.circle(img, (x + 100, 300), 70, (40, 40, 40), 12)
+        cv2.circle(img, (x + 60, 250), 12, (200, 200, 200), -1)
+    if pack:
+        cv2.rectangle(img, (800, 250), (950, 400), (180, 90, 30), -1)
+    f = img.astype(np.float32) * gain + np.random.default_rng(seed).normal(0, 3, img.shape)
+    return np.clip(f, 0, 255).astype(np.uint8)
+
+
+ROIS = [{"name": "변속기", "rect": [290 / W, 190 / H, 220 / W, 220 / H]},
+        {"name": "냉각팩", "rect": [810 / W, 260 / H, 130 / W, 130 / H]}]
+
+
+class FakeCap:
+    img = scene()
+    alive = True
+    make = None          # 움직이는 화면 (시간 → 사진)
+
+    def read(self):
+        time.sleep(0.02)
+        if FakeCap.make and FakeCap.alive:
+            return True, FakeCap.make(time.time())
+        return (True, FakeCap.img.copy()) if FakeCap.alive else (False, None)
+
+    def get(self, p):
+        return 1.0
+
+    def set(self, p, v):
+        return p != cv2.CAP_PROP_EXPOSURE
+
+    def release(self):
+        pass
+
+
+def opener(i, w, h):
+    return (FakeCap(), "") if FakeCap.alive else (None, "카메라 없음")
+
+
+def rules():
+    print("1. 판정 규칙")
+    cfg = vision.norm_cfg({"rois": ROIS})
+    ref = scene()
+
+    def j(**k):
+        return vision.judge_images(ref, scene(seed=5, **k), cfg)
+    r = j()
+    check("정상 → PASS", r["result"] == 1, r)
+    for g in (0.75, 1.3):
+        r = j(gain=g)
+        check(f"밝기 x{g} 정상 → PASS", r["result"] == 1, r)
+    r = j(gear=False)
+    check("변속기 빠짐 → NG, 변속기만", r["result"] == 2 and [p["name"] for p in r["parts"] if not p["ok"]] == ["변속기"], r)
+    r = j(pack=False)
+    check("냉각팩(민무늬) 빠짐 → NG, 냉각팩만", r["result"] == 2 and [p["name"] for p in r["parts"] if not p["ok"]] == ["냉각팩"], r)
+    r = j(gear=False, gain=1.3)
+    check("밝아진 상태에서 빠짐 → NG", r["result"] == 2, r)
+    r = j(gear_dx=6)
+    check("6픽셀 밀림 (허용 안) → PASS", r["result"] == 1, r)
+    r = j(gear_dx=28)
+    check("28픽셀 밀림 → NG 위치 틀어짐", r["result"] == 2 and "위치 틀어짐" in r["msg"], r)
+    for adj in ({"adj_dark": 2.5}, {"adj_dark": 2.0, "adj_contrast": 1.4, "adj_bright": 20}, {"adj_bright": -30}):
+        c2 = vision.norm_cfg({"rois": ROIS, **adj})
+        rs = [vision.judge_images(ref, scene(seed=5, **k), c2)["result"] for k in ({}, {"gain": 1.3}, {"gear": False}, {"pack": False}, {"gear_dx": 28})]
+        check(f"화면 보정 {adj}: 정상 PASS, 빠짐·틀어짐 NG", rs == [1, 1, 2, 2, 2], rs)
+    white()
+    zc = vision.norm_cfg({"zoom": [200 / W, 120 / H, 800 / W, 400 / H],
+                          "rois": [{"name": r["name"], "rect": [(r["rect"][0] * W - 200) / 800, (r["rect"][1] * H - 120) / 400, r["rect"][2] * W / 800, r["rect"][3] * H / 400]} for r in ROIS]})
+    rs = [vision.judge_images(ref, scene(seed=5, **k), zc)["result"] for k in ({}, {"gain": 1.3}, {"gear": False}, {"pack": False}, {"gear_dx": 28})]
+    check("확대한 곳 안 네모: 정상 PASS, 빠짐·틀어짐 NG", rs == [1, 1, 2, 2, 2], rs)
+    check("확대 = 원본 해상도로 자름", vision.crop(ref, zc).shape[:2] == (400, 800) and vision.crop(ref, cfg) is ref)
+    check("보정 없음 → 원본 그대로", vision.correct(ref, cfg) is ref)
+    check("밝은 곳 어둡게 → 어두워짐", vision.correct(ref, vision.norm_cfg({"adj_dark": 2})).mean() < ref.mean())
+    check("기준 사진 없음 → 판정 불가", vision.judge_images(None, ref, cfg)["result"] == 3)
+    check("네모 없음 → 판정 불가", vision.judge_images(ref, ref, vision.norm_cfg({}))["result"] == 3)
+    check("화면 없음 → 판정 불가", vision.judge_images(ref, None, cfg)["result"] == 3)
+    check("해상도 다름 → 판정 불가", vision.judge_images(ref, ref[:480, :640], cfg)["result"] == 3)
+    check("캄캄함 → 판정 불가", vision.judge_images(ref, np.zeros_like(ref), cfg)["result"] == 3)
+    check("하얗게 날아감 → 판정 불가", vision.judge_images(ref, np.full_like(ref, 255), cfg)["result"] == 3)
+
+
+def white():
+    """실제 ST2 모양: 하얀 판 위 연한 하늘색 원통. 조명이 바뀌어도 있으면 PASS, 없으면 NG"""
+    def plate(part=True, dx=0, top=(250, 235, 200), side=(215, 175, 150), seed=3):
+        img = NOISE_BG.copy()
+        cv2.rectangle(img, (500, 240), (860, 600), (255, 248, 254), -1)
+        if part:
+            cv2.circle(img, (675 + dx, 425), 55, side, -1)
+            cv2.circle(img, (675 + dx, 395), 55, top, -1)
+        return np.clip(img + np.random.default_rng(seed).normal(0, 2, img.shape), 0, 255).astype(np.uint8)
+    rect = [610 / W, 330 / H, 130 / W, 160 / H]
+    bright = {"top": (255, 255, 222), "side": (235, 205, 185)}
+    for a, b in (({}, bright), (bright, {})):
+        for tol in vision.TOL:
+            for adj in ({}, {"adj_dark": 2.5, "adj_bright": -16, "adj_contrast": 0.9}):
+                c = vision.norm_cfg({"rois": [{"name": "원통", "rect": rect, "tol": tol}], **adj})
+                ref = plate(**a)
+                rs = [vision.judge_images(ref, x, c)["result"] for x in (plate(**a, seed=7), plate(**b, seed=7), plate(False, seed=7), plate(dx=32, **b, seed=7))]
+                check(f"하얀 판 {tol} 보정{len(adj)} 기준{'밝음' if a else '보통'}: 정상·조명 변화 PASS, 빠짐·밀림 NG", rs == [1, 1, 2, 2], rs)
+    c = vision.norm_cfg({"rois": [{"name": "흰", "rect": [560 / W, 290 / H, 30 / W, 30 / H]}]})
+    check("바탕과 같은 흰 네모 → PASS 대신 판정 불가", vision.judge_images(plate(), plate(), c)["result"] == 3)
+    check("옛 설정(min_score 0.5) → 새 기준 0.7", vision.norm_cfg({"min_score": 0.5})["min_match"] == 0.7)
+
+
+def camera():
+    print("2. 카메라·사진 저장 (한글 경로)")
+    v = vision.Vision(os.path.join(TMP, "비전"), opener)
+    check("기본은 꺼짐", not v.cam.running)
+    try:
+        v.capture("normal")
+        check("꺼진 채 촬영 거부", False)
+    except ValueError:
+        check("꺼진 채 촬영 거부", True)
+    v.start()
+    check("화면 들어옴", wait(lambda: v.cam.frame()[0] is not None) and bool(v.frame_jpg()["img"]))
+    for k in vision.LABELS:
+        v.capture(k)
+    check("정상/NG/판정불가 저장", v.counts() == {"normal": 1, "ng": 1, "undecidable": 1}, v.counts())
+    v.set_reference()
+    v.set_reference()
+    v.save({"rois": ROIS, "settle_s": 0})
+    check("이전 기준 사진 보관", any(n.startswith("reference_이전") for n in os.listdir(v.dir)))
+    samp = v.capture("normal")
+    old = v.ref
+    v.reference_from_file(samp)
+    check("저장된 사진을 기준으로, 네모 유지", v.ref is not old and np.array_equal(v.ref, vision._read_img(v.ref_path)) and len(v.cfg["rois"]) == 2)
+
+    def refused(path):
+        before = v.ref
+        try:
+            v.reference_from_file(path)
+            return False
+        except ValueError:
+            return v.ref is before
+    v.judge()
+    res = os.path.join(v.dir, "results")
+    check("네모 그려진 판정 사진은 거부", refused(os.path.join(res, os.listdir(res)[0])))
+    small = os.path.join(v.dir, "작은.png")
+    vision._write_img(small, scene()[:480, :640])
+    check("크기 다른 사진 거부", refused(small))
+    check("없는·사진 아닌 파일 거부", refused(os.path.join(v.dir, "x.png")) and refused(v.cfg_path))
+    real, sent = vision._recycle, []
+    vision._recycle = lambda paths: sent.extend(os.path.basename(p) for p in paths)      # 시험에서는 실제로 안 지움
+    try:
+        n = v.clear_photos("samples")
+        check("저장 사진 지우기: 사진만, 기준은 그대로", n == sum(v.counts().values()) > 0 and not any(x.startswith("reference") for x in sent) and v.ref is not None, sent)
+        sent.clear()
+        v.clear_photos("ref")
+        check("기준 사진 전부 지우기: 지금 + 이전만", "reference.png" in sent and len(sent) > 1 and all(x.startswith("reference") for x in sent), sent)
+        check("못 지웠으면 기준 유지", v.ref is not None)
+        keep_path, v.ref_path = v.ref_path, v.ref_path + ".없음"
+        keep_ref = v.ref
+        v.clear_photos("ref")
+        check("지워지면 기준 없음 → 판정 불가, 네모는 유지", v.ref is None and v.judge()["result"] == 3 and len(v.cfg["rois"]) == 2)
+        v.ref_path, v.ref = keep_path, keep_ref
+    finally:
+        vision._recycle = real
+    names = ["가상 카메라", "D435 RGB"]
+    opened = []
+    vn = vision.Vision(os.path.join(TMP, "이름"), lambda i, w, h: (opened.append(i), opener(i, w, h))[1], lambda: names)
+    vn.save({"index": 1})
+    vn.start()
+    check("켜지면 장치 이름 기억", wait(lambda: vn.cfg["cam_name"] == "D435 RGB") and vn.cfg["index"] == 1, vn.cfg)
+    vn.stop()
+    names[:] = ["D435 RGB", "D435 Depth", "가상 카메라"]       # 다시 켰더니 번호가 바뀜
+    opened.clear()
+    vn.start()
+    check("번호가 바뀌어도 이름으로 찾아 엶 (1 → 0)", wait(lambda: vn.cfg["index"] == 0) and opened[0] == 0 and vn.cam.name == "D435 RGB", (opened, vn.cfg))
+    vn.save({"index": 2})
+    check("사람이 번호를 바꾸면 그 장치를 새로 기억", wait(lambda: vn.cfg["cam_name"] == "가상 카메라") and vn.cfg["index"] == 2, vn.cfg)
+    vn.stop()
+    v2 = vision.Vision(v.dir, opener)
+    v.save({"zoom": [0.1, 0.1, 0.5, 0.5]})
+    check("확대를 바꾸면 네모 비움, 기준 사진은 그대로", v.cfg["rois"] == [] and v.ref is not None and v.frame_jpg()["view"] == [640, 360])
+    v.save({"zoom": [0, 0, 1, 1], "rois": ROIS})
+    check("설정·기준 사진 다시 읽음", v2.ref is not None and len(v2.cfg["rois"]) == 2)
+    check("지원 안 하는 항목 표시", v.props().get("exposure", {}).get("ok") is False and v.props()["gain"]["ok"])
+    FakeCap.alive = False
+    check("뽑히면 화면 없음", wait(lambda: v.cam.frame()[0] is None, 8))
+    r = v.judge()
+    check("뽑힌 채 판정 → 판정 불가", r["result"] == 3, r)
+    FakeCap.alive = True
+    check("다시 꽂으면 복구", wait(lambda: v.cam.frame()[0] is not None, 8))
+    v.stop()
+    check("끄기", not v.cam.running)
+
+
+def gateway():
+    print("3. CHECK 1 연결 (가상 PLC)")
+    m = RobotManager(virtual_plc=True)
+    check("기본 판정은 manual", config.K2_ST2_ADDR["check_mode"] == "manual")
+    rid, rc = "R2", m.settings.robot("R2")
+    rc.simulation, rc.enabled = True, True
+    k = rc.k2
+    for key, val in config.K2_ST2_ADDR.items():
+        setattr(k, key, val)
+    k.enabled, k.check_mode = True, "vision"
+    m.vision = v = vision.Vision(os.path.join(TMP, "비전"), opener)
+    m.connect(rid)
+    m.k2.refresh()
+    rd, w = m.plc.read, m.plc.write
+    chk = m.k2.ch[rid].chk
+    check("VSN_READY=1", wait(lambda: rd("D1069") == 1))
+
+    def request():
+        w("D1061", 7); w("D1063", 1); w("D1064", 1); w("D1060", 1)
+
+    def finish():
+        w("D1065", 1); w("D1060", 0); wait(lambda: rd("D1070") == 0); w("D1065", 0)
+        return wait(lambda: rd("D1069") == 1)
+    FakeCap.img = scene(seed=9)
+    request()
+    check("정상 → RESULT 1", wait(lambda: rd("D1070") == 1) and rd("D1074") == 1, v.last)
+    finish()
+    FakeCap.img = scene(pack=False, seed=9)
+    time.sleep(0.2)
+    request()
+    check("냉각팩 빠짐 → RESULT 2", wait(lambda: rd("D1070") == 1) and rd("D1074") == 2, v.last)
+    finish()
+
+    v.ref, keep = None, v.ref
+    old = v.last
+    request()
+    wait(lambda: v.last is not old)
+    time.sleep(0.3)
+    check("판정 불가 → 게시 안 하고 사람 기다림", chk.state == "JUDGING" and rd("D1070") == 0)
+    m.k2.check_result(rid, 1)
+    check("사람이 PASS → RESULT 1", wait(lambda: rd("D1070") == 1) and rd("D1074") == 1)
+    finish()
+    v.ref = keep
+
+    print("4. 제품이 멈출 때까지 기다림")
+    t0 = time.time()
+    FakeCap.make = lambda t: scene(gear_dx=max(0, int(200 - 200 * (t - t0))), seed=int(t * 50))   # 1초 동안 밀려와 멈춤
+    request()
+    check("1초 밀려와 멈춤 → PASS", wait(lambda: rd("D1070") == 1) and rd("D1074") == 1, v.last)
+    check("멈춘 뒤(1초 이후)에 판정", time.time() - t0 > 1.0, time.time() - t0)
+    finish()
+    t1 = time.time()
+    FakeCap.make = lambda t: scene(gear_dx=int(120 * abs((t - t1) % 2 - 1)), seed=int(t * 50))    # 계속 왔다갔다
+    request()
+    check("계속 움직임 → ERROR 3", wait(lambda: rd("D1070") == 1) and rd("D1074") == 3, v.last)
+    check("3초 안팎에서 끝남", 2.8 < time.time() - t1 < 4.5, time.time() - t1)
+    finish()
+    FakeCap.make = lambda t: scene(gain=1.0 + 0.04 * np.sin(t * 6), seed=int(t * 50))             # 자동 노출 흔들림
+    request()
+    check("밝기만 조금 흔들림 → PASS", wait(lambda: rd("D1070") == 1) and rd("D1074") == 1, v.last)
+    finish()
+    t2 = time.time()
+    FakeCap.make = lambda t: scene(gear_dx=int(25 * (t - t2)), seed=int(t * 50))                  # 아주 느린 이동
+    request()
+    check("천천히 움직여도 판정 안 함 → ERROR 3", wait(lambda: rd("D1070") == 1) and rd("D1074") == 3, v.last)
+    finish()
+    v.cfg["still_timeout_s"] = 0
+    t3 = time.time()
+    FakeCap.make = lambda t: scene(gear_dx=int(120 * abs((t - t3) % 2 - 1)), seed=int(t * 50))
+    request()
+    check("확인 끔(0) → 바로 판정", wait(lambda: rd("D1070") == 1, 2) and rd("D1074") in (1, 2), v.last)
+    finish()
+    v.cfg["still_timeout_s"] = 3.0
+    FakeCap.make = None
+
+    v.cfg["settle_s"] = 1.5
+    FakeCap.img = scene(seed=9)
+    request()
+    wait(lambda: chk.state == "JUDGING")
+    m.k2.check_result(rid, 2)
+    check("카메라보다 사람이 먼저 NG → RESULT 2", wait(lambda: rd("D1070") == 1, 1.2) and rd("D1074") == 2)
+    time.sleep(2.2)
+    check("늦은 카메라 결과가 덮어쓰지 않음", rd("D1074") == 2)
+    finish()
+
+    FakeCap.img = scene(gear=False, seed=9)
+    request()
+    wait(lambda: chk.state == "JUDGING")
+    w("D1060", 0)                                  # 취소 → 곧바로 수동 판정 검사
+    wait(lambda: rd("D1069") == 1)
+    k.check_mode = "manual"
+    request()
+    time.sleep(2.5)
+    check("취소된 검사의 늦은 결과가 다음 검사에 안 들어감", chk.state == "JUDGING" and rd("D1070") == 0)
+    m.k2.check_result(rid, 1)
+    wait(lambda: rd("D1070") == 1)
+    check("manual 은 예전과 같음", rd("D1074") == 1)
+    finish()
+    m.shutdown()
+    check("종료 시 카메라 꺼짐", not v.cam.running)
+
+
+if __name__ == "__main__":
+    try:
+        rules()
+        camera()
+        gateway()
+    finally:
+        shutil.rmtree(TMP, ignore_errors=True)
+    print(f"\n결과: {len(PASS)} 통과 / {len(FAIL)} 실패")
+    sys.exit(1 if FAIL else 0)

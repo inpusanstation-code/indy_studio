@@ -65,7 +65,7 @@ async function init() {
     (r.have_mc ? "" : "⚠ pymcprotocol 패키지 없음 → PLC 기능 비활성 (pip install pymcprotocol)<br>") +
     `프로그램 폴더: ${esc(r.program_dir)}`;
   buildNav(); buildRidSeg(); buildConn(); buildJog(); buildProg(); buildPallet();
-  buildIO(); buildSafety(); buildPlc(); buildK2(); buildProj(); buildProcLog(); buildHeader();
+  buildIO(); buildSafety(); buildPlc(); buildK2(); buildProj(); buildProcLog(); buildVision(); buildHeader();
   await refreshFiles();
   await pjLoad();
   refreshOverlaps();
@@ -101,10 +101,11 @@ function showTab(t) {
   S.tab = t;
   $$("#nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
-  $("#robotBar").classList.toggle("hidden", ["conn", "plc", "log"].includes(t));
+  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log"].includes(t));
   if (!PAD_TABS.includes(t)) jogStopAll();
   renderRobotTab();
   if (t === "log") plgLoad(!PLG.loaded);
+  if (t === "vision") visOpen();
 }
 function buildRidSeg() {
   $("#ridSeg").innerHTML = RIDS.map(r => `<button data-v="${r}">${r}</button>`).join("");
@@ -880,7 +881,7 @@ const K2_F = [["enabled", "K2 핸드셰이크 사용", "bool"], ["station", "스
   ["echo_job_code", "ECHO_JOB_CODE 워드 (→PLC)", "str"], ["robot_clear", "ROBOT_CLEAR 비트 (선택, HOME 정지)", "str"],
   ["heartbeat", "HEARTBEAT 비트 (선택, 1초 반전)", "str"], ["home_tol_deg", "HOME 판정 허용오차(deg)", "num"],
   ["echo_clear_on_idle", "REQ OFF 뒤 Echo 0 으로 지움", "bool"],
-  ["check_enabled", "CHECK(Camera 1) 채널 사용", "bool"], ["check_mode", "CHECK 판정", ["manual", "pass", "ng"]],
+  ["check_enabled", "CHECK(Camera 1) 채널 사용", "bool"], ["check_mode", "CHECK 판정", ["manual", "vision", "pass", "ng"]],
   ["vsn_req", "VSN_REQ (PLC→)", "str"], ["vsn_cycle_id", "VSN CYCLE_ID (PLC→)", "str"], ["vsn_recovery_seq", "RECOVERY_SEQ (PLC→, 선택)", "str"],
   ["vsn_check_id", "CHECK_ID (PLC→)", "str"], ["vsn_attempt", "ATTEMPT_NO (PLC→)", "str"], ["vsn_ack", "VSN_ACK (PLC→)", "str"],
   ["vsn_ready", "VSN_READY (→PLC)", "str"], ["vsn_done", "VSN_DONE (→PLC)", "str"], ["vsn_echo_cycle_id", "ECHO_CYCLE_ID (→PLC)", "str"],
@@ -960,7 +961,7 @@ function k2FormHtml(k) {
         ${chk("echo_clear_on_idle", "PLC 가 요청을 0 으로 내리면 Echo 도 0 으로 지움", "ST2 래더 규칙: REQ OFF 뒤 Echo 0")}</div></details>
     <details class="k2grp" open><summary>④ CHECK (Camera 1 중간 검사) <small>검사 요청 → 판정 → 결과·DONE 게시 → PLC 결과 받음(ACK) → DONE 0 → ACK 0 → 준비 1</small></summary>
       <div class="k2row">${chk("check_enabled", "<b>CHECK 채널 사용</b>", "켜면 Camera 1 검사 요청도 감시")}
-        <label title="판정을 누가 하나">판정 방식 ${sel("check_mode", [["manual", "manual - 화면에서 PASS/NG 선택"], ["pass", "pass - 시험용 자동 PASS"], ["ng", "ng - 시험용 자동 NG"]])}</label></div>
+        <label title="판정을 누가 하나">판정 방식 ${sel("check_mode", [["manual", "manual - 화면에서 PASS/NG 선택"], ["vision", "vision - 카메라 판정 (불가면 화면에서 선택)"], ["pass", "pass - 시험용 자동 PASS"], ["ng", "ng - 시험용 자동 NG"]])}</label></div>
       ${k2Cols(K2_IN_CHK, K2_OUT_CHK, k)}</details>`;
 }
 function fillK2(k) {
@@ -1013,7 +1014,7 @@ function renderK2Live() {
   $("#k2ChkBox").innerHTML = (kc.check_enabled && ck) ? `<h3>CHECK (Camera 1 중간 검사) <small>${esc(S.rid)} · 판정 ${esc(kc.check_mode || "manual")}</small></h3>
     <div class="row wrap"><b style="color:${ck.state === "JUDGING" ? "var(--warn)" : ck.state === "IDLE" ? "var(--ok)" : "var(--acc)"}">${esc(ck.state)}</b>
     <span class="mono">REQ ${ck.req} · ACK ${ck.ack} · CYCLE_ID ${ck.cycle_id || "-"} · CHECK_ID ${ck.check_id || "-"} · ATTEMPT ${ck.attempt || "-"} · 결과 ${ck.result ? ck.result + " " + esc(ck.result_name) : "-"}${ck.elapsed_s ? " · " + ck.elapsed_s + "s" : ""}</span>
-    ${ck.state === "JUDGING" && (kc.check_mode || "manual") === "manual" ? `<button class="btn run" data-chk="1">PASS</button><button class="btn" data-chk="2">NG</button><button class="btn" data-chk="3">ERROR (판정 불가)</button>` : ""}</div>` : "";
+    ${ck.state === "JUDGING" && ["manual", "vision"].includes(kc.check_mode || "manual") ? `${kc.check_mode === "vision" ? `<span class="small">${esc(ck.detail)}</span>` : ""}` + `<button class="btn run" data-chk="1">PASS</button><button class="btn" data-chk="2">NG</button><button class="btn" data-chk="3">ERROR (판정 불가)</button>` : ""}</div>` : "";
   $$("#k2ChkBox [data-chk]").forEach(b => b.onclick = async () => { const r = await call("k2_check_result", S.rid, Number(b.dataset.chk)); toast(r.msg, r.ok ? "ok" : "err"); });
   const h = cc.history || [];
   $("#k2Hist").innerHTML = "<tr><th>시각</th><th>이벤트</th><th>내용</th></tr>" + h.slice().reverse().map(e => `<tr><td>${e.t}</td><td>${e.ev}</td><td>${esc(e.msg)}</td></tr>`).join("");

@@ -22,7 +22,7 @@ JOB_RESET 이 없으면 오류는 PLC 가 JOB_REQ 를 내리는 것(현장 리�
 
 CHECK 채널 (check_enabled, ST2 Camera 1 중간 검사, ST2_Gateway_규칙_Python.md §4)
     VSN_READY=1 → PLC가 CYCLE_ID·CHECK_ID·ATTEMPT_NO 쓰고 VSN_REQ=1
-    → READY=0, 판정 (manual: 화면에서 PASS/NG/ERROR 선택, pass/ng: 시험용 자동)
+    → READY=0, 판정 (manual: 화면에서 PASS/NG/ERROR 선택, vision: 카메라, pass/ng: 시험용 자동)
     → Echo 3개 + RESULT + DONE=1 (연속 주소면 한 번에 일괄 쓰기)
     → PLC ACK=1, REQ=0 → DONE=0 → PLC ACK=0 → Echo·RESULT 0, READY=1
 
@@ -75,7 +75,7 @@ CHECK_REQUIRED = ("vsn_req", "vsn_cycle_id", "vsn_check_id", "vsn_attempt", "vsn
 CHECK_OPTIONAL = ("vsn_recovery_seq",)
 CHECK_OUT_BLOCK = ("vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                    "vsn_echo_attempt", "vsn_result")
-CHECK_MODES = ("manual", "pass", "ng")
+CHECK_MODES = ("manual", "vision", "pass", "ng")
 RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR"}
 
 
@@ -174,6 +174,7 @@ class _Check:
         self.pending = 0             # 화면에서 고른 결과 (manual)
         self.started = 0.0
         self.detail = ""
+        self.vis = None              # 이번 검사의 카메라 판정 표식. 검사마다 새 객체라 늦게 온 옛 결과는 버려짐
 
     def snapshot(self):
         return {"state": self.state, "req": self.req, "ack": self.ack, "cycle_id": self.cycle_id,
@@ -410,7 +411,9 @@ class K2JobGateway:
                 h.attempt = plc.read(k2.vsn_attempt) & 0xFFFF
                 h.recovery = (plc.read(k2.vsn_recovery_seq) & 0xFFFF) if k2.vsn_recovery_seq else 0
                 h.state, h.started, h.pending, h.result = "JUDGING", time.time(), 0, 0
-                h.detail = "화면에서 PASS/NG 선택" if k2.check_mode == "manual" else f"시험용 자동 {k2.check_mode.upper()}"
+                h.vis = None
+                h.detail = {"manual": "화면에서 PASS/NG 선택", "vision": "카메라 판정 중"}.get(
+                    k2.check_mode, f"시험용 자동 {k2.check_mode.upper()}")
                 self._w(c, k2.vsn_ready, 0)
                 self._clog(c, "REQ", f"CHECK {h.check_id} / CYCLE_ID {h.cycle_id} / ATTEMPT {h.attempt}"
                                      f"{' / RECOVERY ' + str(h.recovery) if h.recovery else ''}")
@@ -425,6 +428,9 @@ class K2JobGateway:
                 h.pending = 1
             elif k2.check_mode == "ng":
                 h.pending = 2
+            elif k2.check_mode == "vision" and h.vis is None and not h.pending:
+                h.vis = object()
+                threading.Thread(target=self._vision_judge, args=(c, h.vis), daemon=True).start()
             if h.pending:
                 h.result = h.pending
                 self._post_check(c, k2, plc)
@@ -450,6 +456,25 @@ class K2JobGateway:
             if h.req == 0 and h.ack == 0:
                 self._check_idle(c, k2)
 
+    def _vision_judge(self, c, token):
+        """카메라 판정 (별도 스레드). PASS·NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
+        h = c.chk
+        r = self.m.vision.judge(f"CHECK {h.check_id}")
+        mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
+        if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
+            return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
+        if r["result"] in (1, 2):
+            h.detail = r["msg"]
+            h.pending = r["result"]
+            self._clog(c, "VISION", f"카메라 판정 {r['text']} - {r['msg']}")
+        elif r.get("moving"):
+            h.detail = r["msg"]
+            h.pending = 3
+            self._clog(c, "VISION", f"판정 안 함 → ERROR - {r['msg']}", err=True)
+        else:
+            h.detail = f"카메라 판정 불가: {r['msg']} → 화면에서 PASS/NG 선택"
+            self._clog(c, "VISION", h.detail, err=True)
+
     def _post_check(self, c, k2, plc):
         h = c.chk
         vals = [0, 1, h.cycle_id, h.check_id, h.attempt, h.result]
@@ -469,7 +494,7 @@ class K2JobGateway:
         for key in ("vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id", "vsn_echo_attempt", "vsn_result"):
             self._w(c, getattr(k2, key), 0)
         self._w(c, k2.vsn_ready, 1)
-        h.state, h.pending, h.detail = "IDLE", 0, ""
+        h.state, h.pending, h.detail, h.vis = "IDLE", 0, "", None
 
     def _clog(self, c, ev, msg, err=False):
         self._log(c, "CHECK " + ev, "CHECK: " + msg, err=err)

@@ -3,3 +3,4 @@
 neuromeka>=3.4
 pywebview>=4.0
 pymcprotocol>=0.3
+opencv-python>=4.8

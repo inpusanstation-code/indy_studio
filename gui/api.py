@@ -451,6 +451,87 @@ class Api:
         ok, msg = self._m.k2.check_result(rid, result)
         return {"ok": ok, "msg": msg}
 
+    # ================================================================ 비전 카메라
+    @_safe
+    def vision_state(self):
+        return {"ok": True, **self._m.vision.state()}
+
+    @_safe
+    def vision_frame(self):
+        return self._m.vision.frame_jpg()
+
+    @_safe
+    def vision_ref(self):
+        return {"ok": True, "img": self._m.vision.ref_jpg()}
+
+    @_safe
+    def vision_power(self, on):
+        v = self._m.vision
+        if on:
+            v.start()
+        else:
+            v.stop()
+        return {"ok": True, "msg": "카메라 켜는 중" if on else "카메라 끔"}
+
+    @_safe
+    def vision_save(self, cfg):
+        self._m.vision.save(cfg)
+        return {"ok": True, "msg": "비전 설정 저장", **self._m.vision.state()}
+
+    @_safe
+    def vision_props(self):
+        return {"ok": True, "props": self._m.vision.props()}
+
+    @_safe
+    def vision_set_prop(self, name, value):
+        ok, now = self._m.vision.set_prop(name, value)
+        return {"ok": ok, "value": now, "msg": "" if ok else "이 카메라는 이 항목을 바꿀 수 없습니다"}
+
+    @_safe
+    def vision_capture(self, label):
+        path = self._m.vision.capture(label)
+        return {"ok": True, "msg": f"사진 저장: {os.path.basename(path)}", "counts": self._m.vision.counts()}
+
+    @_safe
+    def vision_set_ref(self):
+        self._m.vision.set_reference()
+        return {"ok": True, "msg": "기준 사진 저장", **self._m.vision.state()}
+
+    @_safe
+    def vision_pick_ref(self):
+        """저장된 사진을 골라 기준 사진으로"""
+        if self._window is None:
+            return {"ok": False, "msg": "Studio 창에서만 고를 수 있습니다"}
+        import webview
+        d = os.path.join(self._m.vision.dir, "samples")
+        os.makedirs(d, exist_ok=True)
+        dlg = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+        res = self._window.create_file_dialog(dlg, directory=d, allow_multiple=False,
+                                              file_types=("Image files (*.png;*.jpg;*.jpeg;*.bmp)",))
+        if not res:
+            return {"ok": False, "msg": "취소"}
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        self._m.vision.reference_from_file(path)
+        return {"ok": True, "msg": f"기준 사진: {os.path.basename(path)}", **self._m.vision.state()}
+
+    @_safe
+    def vision_clear(self, kind):
+        n = self._m.vision.clear_photos(kind)
+        return {"ok": True, "msg": f"사진 {n}장을 휴지통으로 보냈습니다" if n else "지울 사진이 없습니다", **self._m.vision.state()}
+
+    @_safe
+    def vision_judge(self):
+        """시험 판정: 결과를 화면에만 보여 줌 (PLC 에 보내지 않음)"""
+        return {"ok": True, "result": self._m.vision.judge("시험")}
+
+    @_safe
+    def vision_folder(self):
+        d = self._m.vision.dir
+        os.makedirs(d, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(d)
+        return {"ok": True, "msg": d}
+
     @_safe
     def export_standalone(self, rid):
         """지금 프로젝트(저장된 설정·교시점·JOB 프로그램)를 Studio 없이 도는 단독 실행 폴더로 내보냄"""

@@ -33,3 +33,6 @@ desktop.ini
 # 이 PC의 마지막 창 크기·위치 (PC마다 다름)
 window_state.json
 window_state.json.tmp
+
+# 비전 카메라 사진·설정 (PC마다 다름)
+vision_data/

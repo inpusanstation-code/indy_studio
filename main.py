@@ -57,6 +57,9 @@ def main():
             r.cfg.simulation = True
     api = Api(mgr)
     _install_close_handler(mgr)
+    if not args.sim:
+        from plc.hmi_relay import start as start_hmi_relay   # ST2 HMI(.36) 로 PLC30 값 보내기 (읽기 전용)
+        start_hmi_relay(mgr, BASE)
 
     try:
         if args.web:

@@ -39,6 +39,8 @@ class RobotManager:
         self.runners: Dict[str, ProgramRunner] = {}
         for rc in self.settings.data.robots:
             self._make(rc)
+        from .vision import Vision
+        self.vision = Vision()
         self.router = SignalRouter(self)
         self.k2 = K2JobGateway(self)
         if virtual_plc:
@@ -303,3 +305,4 @@ class RobotManager:
             self.runners[rid].stop()
             self.robots[rid].disconnect()
         self.plc.close_all()
+        self.vision.stop()

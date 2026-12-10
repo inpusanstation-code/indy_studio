@@ -10,7 +10,7 @@ Python 3.13 이상에서는 휠이 없어 소스 빌드를 시도하다 실패�
 import subprocess
 import sys
 
-COMMON = ["pywebview>=4.0", "pymcprotocol>=0.3"]
+COMMON = ["pywebview>=4.0", "pymcprotocol>=0.3", "opencv-python>=4.8"]
 PY313_RUNTIME = ["grpcio>=1.66", "protobuf>=4.24.4,<4.26", "numpy", "Pillow", "requests", "netifaces2"]
 
 

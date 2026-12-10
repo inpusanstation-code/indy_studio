@@ -89,7 +89,9 @@ def build_data(manager, rid: str) -> dict:
         pass
     return {"format": 1, "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "project": proj,
             "robot": json.loads(json.dumps(robot)), "plc": plc,
-            "k2": {k: getattr(k2, k) for k in K2_KEYS}, "jobs": jobs}
+            # 단독 실행에는 카메라 판정이 없음 → 사람이 고르는 방식으로
+            "k2": {k: ("manual" if k == "check_mode" and k2.check_mode == "vision" else getattr(k2, k)) for k in K2_KEYS},
+            "jobs": jobs}
 
 
 def _write(path, text):

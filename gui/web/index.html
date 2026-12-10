@@ -27,6 +27,7 @@
     <button data-tab="pallet">팔레타이징</button>
     <button data-tab="io">I/O · 신호</button>
     <button data-tab="safety">안전 설정</button>
+    <button data-tab="vision">비전</button>
     <button data-tab="plc">PLC</button>
     <button data-tab="log">로그</button>
   </nav>
@@ -370,6 +371,48 @@
     </section>
 
     <!-- PLC -->
+    <section class="tab" id="tab-vision">
+      <h2>비전 카메라 <small>ST2 Camera 1 · 부품 빠짐 / 위치 틀어짐 검사</small></h2>
+      <div class="vis-grid">
+        <div class="panel">
+          <div class="row wrap toolbar">
+            <button class="btn run" id="visPower">카메라 켜기</button>
+            <div class="seg small" id="visView"><button data-v="live" class="on">실시간</button><button data-v="ref">기준 사진</button></div>
+            <button class="btn" id="visZoom" title="화면에서 확대할 곳을 마우스로 끌어 고릅니다 (부품 네모는 다시 그려야 함)">확대할 곳 고르기</button><button class="btn" id="visZoomOff">전체 화면</button>
+            <span class="small mono" id="visInfo"></span>
+          </div>
+          <div class="vis-stage"><img id="visImg" alt="" draggable="false"><canvas id="visCv"></canvas><div id="visMsg" class="vis-msg">카메라가 꺼져 있습니다</div></div>
+          <div class="row wrap"><b class="small">사진 저장</b>
+            <button class="btn" data-cap="normal">정상</button><button class="btn" data-cap="ng">NG</button><button class="btn" data-cap="undecidable">판정불가</button>
+            <span class="small dim" id="visCounts"></span><div class="spacer"></div><button class="btn" id="visClearSamples">저장된 사진 전부 지우기</button><button class="btn" id="visFolder">사진 폴더 열기</button></div>
+        </div>
+        <div>
+          <div class="panel">
+            <h3>검사 준비</h3>
+            <p class="note">1. 정상 제품을 놓고 기준 사진 저장 → 2. 화면 위를 끌어 부품마다 네모 그리기 → 3. 시험 판정</p>
+            <div class="row wrap"><button class="btn" id="visSetRef">기준 사진으로 저장</button><button class="btn" id="visPickRef" title="저장해 둔 사진을 기준 사진으로 사용 (네모는 그대로)">저장된 사진에서 고르기</button><button class="btn" id="visClearRef">기준 사진 전부 지우기</button><button class="btn run" id="visJudge">시험 판정</button></div>
+            <p class="note">시험 판정은 화면에만 보여 주고 PLC 에 보내지 않습니다.</p>
+            <div id="visResult"></div>
+            <h3>부품 네모</h3>
+            <table class="list" id="visRois"></table>
+          </div>
+          <div class="panel" style="margin-top:12px">
+            <h3>카메라 조절</h3>
+            <div class="form" id="visCam"></div>
+            <h3>화면 보정 <small>보기용 · 판정에는 영향 없음</small></h3>
+            <div id="visAdj"></div>
+            <p class="note">새하얗게 날아간 곳은 보정으로 되살릴 수 없습니다. 위의 '하얗게 날아간 곳 %' 가 줄도록 조명을 낮추거나 빛 방향을 바꾸세요. 저장하는 사진은 원본입니다.</p>
+            <details><summary class="small">카메라 자체 설정 (지금 카메라에는 효과 없음)</summary><div id="visProps"></div></details>
+            <h3>판정 기준</h3>
+            <div class="form" id="visLim"></div>
+            <div class="row"><button class="btn run" id="visSave">저장</button></div>
+            <p class="note">제품이 멈춘 뒤에 판정합니다. 최대 기다림 안에 안 멈추면 CHECK 1 에는 ERROR(3)를 보냅니다.</p>
+            <p class="note">실제 CHECK 1 에 카메라 판정을 쓰려면 PLC 탭 → K2 → CHECK → 판정 방식을 'vision' 으로 바꿉니다. 기본은 사람이 고르는 'manual' 입니다.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="tab" id="tab-plc">
       <div class="grid2">
         <div class="panel">
@@ -556,6 +599,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<script src="vision.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
