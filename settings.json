@@ -141,6 +141,7 @@
         "echo_job_code": "D113",
         "robot_clear": "M154",
         "heartbeat": "M155",
+        "job_pause": "",
         "job_programs": {
           "101": ""
         },
@@ -327,6 +328,7 @@
         "echo_job_code": "D1048",
         "robot_clear": "",
         "heartbeat": "",
+        "job_pause": "M3003",
         "job_programs": {
           "201": "IndyProg_SEQ_ST2_JOB201.py",
           "202": "IndyProg_SEQ_ST2_JOB202.py"
@@ -494,6 +496,7 @@
         "echo_job_code": "D313",
         "robot_clear": "M354",
         "heartbeat": "M355",
+        "job_pause": "",
         "job_programs": {
           "301": "",
           "401": ""

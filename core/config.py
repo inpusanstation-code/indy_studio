@@ -178,6 +178,7 @@ class K2JobConfig:
     echo_job_code: str = ""      # word
     robot_clear: str = ""        # bit, 선택: 로봇이 HOME 자세에서 정지 (예: ST2 st2RobotClear)
     heartbeat: str = ""          # bit, 선택: 1초마다 반전 (Contract heartbeat_period_ms=1000)
+    job_pause: str = ""          # bit, 선택: ON 동안 JOB 일시정지(로봇 감속 정지), OFF 되면 같은 명령부터 이어감 (ST2: HMI 정지 M3003)
     # JOB_CODE → programs/ 안의 프로그램 파일
     job_programs: Dict[str, str] = field(default_factory=dict)
     # JOB_CODE → 제한시간(ms). 0 = 미측정(Contract TBD_MEASURE_DURING_SPIKE) → 앱 제한시간 없음
@@ -218,7 +219,7 @@ K2_ST2_ADDR = dict(
     job_req="D1040", cycle_id="D1041", cycle_id_words=1, job_code="D1042", job_reset="",
     job_ready="D1044", job_busy="D1045", job_done="D1046", job_error="",
     job_reason_code="", echo_cycle_id="D1047", echo_job_code="D1048",
-    robot_clear="", heartbeat="", echo_clear_on_idle=True,
+    robot_clear="", heartbeat="", echo_clear_on_idle=True, job_pause="M3003",
     check_enabled=True, vsn_req="D1060", vsn_cycle_id="D1061", vsn_recovery_seq="D1062",
     vsn_check_id="D1063", vsn_attempt="D1064", vsn_ack="D1065",
     vsn_ready="D1069", vsn_done="D1070", vsn_echo_cycle_id="D1071", vsn_echo_check_id="D1072",
@@ -299,7 +300,7 @@ class PlcConfig:
     note: str = ""              # 메모 (예: "MAIN 담당이 5011 포트 열어 줌")
 
 
-# ST2 PROCESS_STEP 번호표 초안 (Dan 검토용, 팀 합의 전). 0 = 미작업/초기
+# ST2 PROCESS_STEP 번호표 초안 (검토용, 팀 합의 전). 0 = 미작업/초기
 ST2_STEP_MAP = [
     {"code": 0, "name": "미작업/초기"},
     {"code": 2000, "name": "인수 대기"},
@@ -366,6 +367,8 @@ def _robot_from_dict(d: dict) -> RobotConfig:
         rc.k2 = default_k2(rc.rid)
     else:
         k2 = K2JobConfig(**_filter(K2JobConfig, k2raw))
+        if "job_pause" not in k2raw and k2.station == "ST2":   # 2026-12-10 추가 항목: 예전 settings.json 은 ST2 기본값(M3003)
+            k2.job_pause = K2_ST2_ADDR["job_pause"]
         k2.job_programs = {str(k): str(v or "") for k, v in (k2.job_programs or {}).items()}
         k2.job_timeouts_ms = {str(k): int(v or 0) for k, v in (k2.job_timeouts_ms or {}).items()}
         rc.k2 = k2

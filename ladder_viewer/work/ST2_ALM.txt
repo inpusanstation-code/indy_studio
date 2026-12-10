@@ -1,6 +1,7 @@
 ; ST2_ALM 작업본 — 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE "설명")
 ; ';' 뒤는 메모. 고친 뒤 뷰어의 [CSV 만들기]로 GX Works2용 CSV를 만든다
 ; 12/10 변경: 이동 감시를 15 s 한 개(T210)에서 구간별 감시(T211~T215, 시간은 D260~D264)로 나눔, 스텝 32(X12) 감시 추가, 상세 사유 D212
+; 12/10 f: 정지 M3003 → 진행 중이면 바로 98(멈춘 스텝 D206, M3180), [정지 풀기]·[계속]으로 이어감, [처음으로]가 정지도 풀어 줌
 NOTE "첫 스캔 초기값 (D252는 12/10부터 송출 후 ST3 확정 대기 상한)"
 LD SM402
 MOV K50 D251          ; 검사 위치 X100 연속 0.5 s (10 ms)
@@ -15,7 +16,7 @@ MOV K100 D263         ; 검사 위치 복귀: 역방향 시작부터 X100까지 
 MOV K100 D264         ; 송출: 스토퍼 Down 뒤 X102 이탈까지 10 s
 NOTE "인버터 알람"
 LD X103
-MOV K1 D1029
+MOV K1 D7029
 MOV K99 D200
 NOTE "[12/10] 스토퍼 감시 (스텝 5 Up X11, 스텝 32 Down X12)"
 LD= D200 K5
@@ -70,10 +71,10 @@ ANI T215
 MOV K0 D212           ; 경고 풀림
 NOTE "초기화 M3105 (팔레트 치운 뒤, 스텝 0)"
 LDP M3105
-MOV K0 D1027
-MOV K0 D1029
-FMOV K0 D1022 K2
-FMOV K0 D1024 K3
+MOV K0 D7027
+MOV K0 D7029
+FMOV K0 D7022 K2
+FMOV K0 D7024 K3
 MOV K0 D1040
 MOV K0 D1060
 MOV K0 D1065
@@ -98,15 +99,36 @@ RST Y20
 RST Y124
 MOV K0 D212           ; [12/10] 상세 사유
 MOV K0 D200
-NOTE "재시작 M3106 (98·99에서 이상 직전 스텝으로)"
+NOTE "[12/10 f] 처음으로 M3105는 정지 요청도 풀어 줌"
+LDP M3105
+RST M3003
+RST M3180
+NOTE "정지 M3003: 진행 중이면 바로 98에서 멈춤 (멈춘 스텝은 D206)"
+LD M3003
+AND> D200 K0
+AND< D200 K90             ; 0(대기)·90·98·99는 그대로
+MOV D200 D206
+SET M3180                 ; 정지 버튼으로 멈춤
+MOV K98 D200              ; 컨베이어는 스텝으로 켜지므로 바로 꺼짐, 스토퍼는 그대로
+NOTE "정지 풀기: 정지 버튼으로 멈췄으면 멈춘 스텝부터 이어감"
+LDF M3003
+AND M3180
+AND= D200 K98
+ANI X103
+MOV K0 D212
+MOV D206 D200
+RST M3180
+NOTE "계속 M3106 (98·99에서 멈춘 스텝으로, 정지도 풀림)"
 LDP M3106
 LD= D200 K98
 OR= D200 K99
 ANB
 ANI X103
-MOV K0 D1029
+MOV K0 D7029
 MOV K0 D212           ; [12/10] 상세 사유
 MOV D206 D200
+RST M3003
+RST M3180
 NOTE "알람 리셋 M3104 (인버터 RES 0.5 s)"
 LDP M3104
 SET M3103
@@ -125,11 +147,14 @@ OUT T206 K20
 LD= D200 K99
 AND M3102
 ANI X103
-MOV K0 D1029
+MOV K0 D7029
 MOV K98 D200
 LD T206
 OR<> D200 K99
 RST M3102
+LD M3180
+AND<> D200 K98
+RST M3180
 LD<> D200 K99
 AND<> D200 K90
 AND<> D200 K98

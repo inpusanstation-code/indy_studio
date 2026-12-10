@@ -68,7 +68,7 @@ BIT_OUT = ("job_ready", "job_busy", "job_done", "job_error", "robot_clear", "hea
 WORD_OUT = ("job_reason_code", "echo_job_code")
 REQUIRED = ("job_req", "cycle_id", "job_code", "job_ready", "job_busy",
             "job_done", "echo_cycle_id", "echo_job_code")
-OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat")
+OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat", "job_pause")
 CHECK_REQUIRED = ("vsn_req", "vsn_cycle_id", "vsn_check_id", "vsn_attempt", "vsn_ack",
                   "vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                   "vsn_echo_attempt", "vsn_result")
@@ -146,6 +146,9 @@ class _Channel:
         self.req = 0
         self.reset = 0
         self.plc_lost_busy = False
+        self.pause = 0               # PLC 정지 비트 (job_pause)
+        self.pend = False            # 정지 중에 들어온 JOB 요청 → 정지 풀리면 시작
+        self.paused_at = 0.0
         self.history: List[dict] = []
         self.chk = _Check()
 
@@ -155,7 +158,7 @@ class _Channel:
                 "detail": self.detail, "cycle_id": self.cycle_id, "job_code": self.job_code,
                 "job_name": K2_JOB_NAMES.get(str(self.job_code), ""),
                 "elapsed_s": round(time.time() - self.started, 1) if self.state == "BUSY" else 0,
-                "req": self.req, "reset": self.reset, "out": dict(self.out),
+                "req": self.req, "reset": self.reset, "pause": self.pause, "out": dict(self.out),
                 "history": self.history[-10:], "check": self.chk.snapshot()}
 
 
@@ -318,6 +321,7 @@ class K2JobGateway:
 
         c.req = 1 if plc.read(k2.job_req) else 0
         c.reset = (1 if plc.read(k2.job_reset) else 0) if k2.job_reset else 0
+        c.pause = (1 if plc.read(k2.job_pause) else 0) if getattr(k2, "job_pause", "") else 0
         first = c.prev_req is None
         req_rise = (c.prev_req == 0 and c.req == 1)
         reset_rise = (c.prev_reset == 0 and c.reset == 1)
@@ -345,7 +349,9 @@ class K2JobGateway:
                 runner.stop()
                 self._to_error(c, R_INVALID_SEQ, "DONE 전에 JOB_REQ 가 내려감 → 로봇 정지")
             else:
-                self._check_busy(c, k2, robot, runner)
+                self._pause_step(c, runner)
+                if not runner.paused:
+                    self._check_busy(c, k2, robot, runner)
         elif c.state == "DONE":
             if c.req == 0:
                 self._log(c, "CONSUMED", "PLC가 DONE 소비 (REQ OFF)")
@@ -365,8 +371,14 @@ class K2JobGateway:
         elif c.state == "IDLE":
             if reset_rise:
                 c.reason, c.detail = R_NONE, ""
-            if req_rise:
+            if req_rise and c.pause:
+                c.pend = True
+                self._log(c, "WAIT", "정지 중에 JOB 요청 → 정지가 풀리면 시작")
+            elif (req_rise or (c.pend and c.req == 1)) and not c.pause:
+                c.pend = False
                 self._start_job(c, k2, robot, runner)
+            if c.req == 0:
+                c.pend = False
 
         self._write_outputs(c, k2, robot, runner)
         if k2.check_enabled:
@@ -548,6 +560,19 @@ class K2JobGateway:
         tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
         if tmo <= 0:
             LOG.warn("K2", f"{c.rid} JOB {code} 제한시간 미설정 (Contract TBD) - 실측 후 job_timeouts_ms 에 입력")
+
+    def _pause_step(self, c, runner):
+        """PLC 정지 비트: 켜지면 로봇 감속 정지(일시정지), 꺼지면 이어서 실행. 멈춘 시간은 JOB 제한시간에서 뺌"""
+        if c.pause and runner.running and not runner.paused:
+            runner.pause()
+            c.paused_at = time.time()
+            self._log(c, "PAUSE", f"PLC 정지 → JOB {c.job_code} 일시정지 (로봇 감속 정지)")
+        elif not c.pause and runner.paused:
+            runner.resume()
+            if c.paused_at:
+                c.started += time.time() - c.paused_at
+                c.paused_at = 0.0
+            self._log(c, "RESUME", f"정지 풀림 → JOB {c.job_code} 이어서 실행")
 
     def _check_busy(self, c, k2, robot, runner):
         tmo = int((k2.job_timeouts_ms or {}).get(str(c.job_code), 0) or 0)

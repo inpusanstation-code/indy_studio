@@ -43,7 +43,7 @@ def load():
 a = load(); print("\n".join(x[:60] for x in a))
 d = {tuple(x.split()[:2]): [int(v) for v in x.split()[2:]] for x in a if x[:2] in ("D ", "X ", "Y ", "M ")}
 check("D212 읽음", d[("D", "200")][12] == 3)
-check("형식·블록 7개", a[0] == "ST2HMI1" and a[2] == "err " and "END" in a and len(d) == 7)
+check("형식·블록 8개", a[0] == "ST2HMI1" and a[2] == "err " and "END" in a and len(d) == 8 and ("D", "7000") in d)
 check("워드 값", d[("D", "200")][0] == 26 and d[("D", "1000")][21] == 2 and d[("D", "1000")][74] == 1)
 check("비트 값", d[("X", "16")][0] == 2 and d[("X", "256")][0] == 1 and d[("Y", "288")][0] == (1 << 4 | 1 << 6) and (d[("M", "2992")][(3110 - 2992) // 16] >> ((3110 - 2992) % 16)) & 1)
 check("PLC 에 쓴 것 없음", srv.writes == [])

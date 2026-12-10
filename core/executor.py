@@ -233,6 +233,7 @@ class ProgramRunner:
         self.plc_read = plc_read
         self.feedback = feedback or (lambda rid, state: None)
         self._abort = threading.Event()
+        self._pause = threading.Event()   # 일시정지 (PLC 정지 버튼 등): 움직임은 감속 정지, 풀리면 같은 명령부터 이어감
         self._thread: Optional[threading.Thread] = None
         self.state = {"running": False, "name": "", "index": -1, "total": 0, "loop": 0,
                       "msg": "", "error": ""}
@@ -271,6 +272,7 @@ class ProgramRunner:
             return False, (f"사전검증 실패 {rep['errors']}건 - {first['i']+1}번 "
                            f"[{describe(cmds[first['i']])}] {' / '.join(first['errors'])}")
         self._abort.clear()
+        self._pause.clear()
         self.state = {"running": True, "name": name, "index": -1, "total": len(cmds),
                       "loop": 0, "msg": "시작", "error": "", "section": ""}
         r.owner = "program"
@@ -280,6 +282,42 @@ class ProgramRunner:
 
     def stop(self):
         self._abort.set()
+
+    # 일시정지: 이동 중이면 감속 정지 → 풀리면 같은 목표로 다시 이동, 대기·DI 대기는 시간을 멈춤
+    @property
+    def paused(self):
+        return self._pause.is_set()
+
+    def pause(self):
+        if self.running and not self._pause.is_set():
+            self._pause.set()
+            LOG.warn(self.robot.rid, "프로그램 일시정지")
+
+    def resume(self):
+        if self._pause.is_set():
+            self._pause.clear()
+            LOG.info(self.robot.rid, "프로그램 이어서 실행")
+
+    def _hold(self):
+        """일시정지가 풀릴 때까지 대기 (중단되면 _Stop). 멈춘 시간(초)을 돌려줌"""
+        if not self._pause.is_set():
+            return 0.0
+        t0, msg = time.time(), self.state.get("msg", "")
+        self.state["msg"] = "일시정지 - " + msg
+        while self._pause.is_set():
+            if self._abort.is_set():
+                raise _Stop()
+            time.sleep(0.05)
+        self.state["msg"] = msg
+        return time.time() - t0
+
+    def _move(self, fn):
+        """이동 명령: 일시정지로 끊기면 풀린 뒤 같은 명령을 다시 보냄 (목표는 절대 위치)"""
+        while True:
+            ok, msg = fn(_Trip(self._abort, self._pause))
+            if ok or self._abort.is_set() or not self._pause.is_set():
+                return ok, msg
+            self._hold()
 
     # ---------------------------------------------------------------
     def _run(self, name, cmds, loop):
@@ -293,6 +331,7 @@ class ProgramRunner:
                 for i, c in enumerate(cmds):
                     if self._abort.is_set():
                         raise _Stop()
+                    self._hold()
                     self.state["index"] = i
                     self.state["msg"] = describe(c)
                     if c.get("type") == "comment":      # 시퀀스 구간 (예: "4) 끝 센서 도착 확인") → 공정 로그
@@ -327,13 +366,13 @@ class ProgramRunner:
     def _exec(self, c):
         r, t = self.robot, c["type"]
         if t == "movej":
-            return r.movej(c["jpos"], c.get("vel"), c.get("acc"), self._abort)
+            return self._move(lambda ab: r.movej(c["jpos"], c.get("vel"), c.get("acc"), ab))
         if t == "movel":
-            return r.movel(c["tpos"], c.get("vel"), c.get("acc"), self._abort)
+            return self._move(lambda ab: r.movel(c["tpos"], c.get("vel"), c.get("acc"), ab))
         if t == "home":
-            return r.go_home(self._abort)          # 경유점 설정 시 거쳐서 HOME
+            return self._move(lambda ab: r.go_home(ab))          # 경유점 설정 시 거쳐서 HOME
         if t == "via":
-            return r.via_move(c.get("dir", "in"), c.get("near"), self._abort, c.get("set", "@home"))
+            return self._move(lambda ab: r.via_move(c.get("dir", "in"), c.get("near"), ab, c.get("set", "@home")))
         if t == "do":
             return r.set_do(c["addr"], c["state"]), "DO 설정"
         if t == "gripper":
@@ -363,6 +402,7 @@ class ProgramRunner:
         while time.time() < end:
             if self._abort.is_set():
                 raise _Stop()
+            end += self._hold()
             time.sleep(min(0.05, max(0, end - time.time())))
         return True, ""
 
@@ -371,6 +411,7 @@ class ProgramRunner:
         while time.time() < end:
             if self._abort.is_set():
                 raise _Stop()
+            end += self._hold()
             try:
                 if cond():
                     return True, ""
@@ -382,3 +423,12 @@ class ProgramRunner:
 
 class _Stop(Exception):
     pass
+
+
+class _Trip:
+    """이동 대기(wait_done)용: 중단 또는 일시정지면 켜짐"""
+    def __init__(self, *evs):
+        self.evs = evs
+
+    def is_set(self):
+        return any(e.is_set() for e in self.evs)

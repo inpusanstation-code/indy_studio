@@ -30,13 +30,13 @@ STEPS = {
     "D330": {0: "Mock CHECK 대기", 1: "Mock 촬영 중", 2: "ACK 기다림", 3: "READY 복귀"},
 }
 ENUMS = {
-    "D1027": ("R_PHASE", {0: "IDLE", 1: "ACCEPTED 수락", 2: "OBSERVED 확인", 3: "COMMITTED 확정", 4: "REFUSED 거절"}),
-    "D1021": ("ST_STATE", {0: "EMPTY_READY 빈 대기", 1: "LOADED 적재", 2: "WORKING 작업 중", 3: "COMPLETE_WAIT_TRANSFER 송출 대기",
+    "D7027": ("R_PHASE", {0: "IDLE", 1: "ACCEPTED 수락", 2: "OBSERVED 확인", 3: "COMMITTED 확정", 4: "REFUSED 거절"}),
+    "D7021": ("ST_STATE", {0: "EMPTY_READY 빈 대기", 1: "LOADED 적재", 2: "WORKING 작업 중", 3: "COMPLETE_WAIT_TRANSFER 송출 대기",
                            4: "HOLD 보류", 5: "ERROR 이상"}),
-    "D1029": ("FAULT_REASON", {0: "없음", 1: "인버터 알람", 2: "검사 NG·오류", 3: "이동·스토퍼 시간초과", 4: "인수 위치 점유"}),
-    "D1005": ("OP", {0: "NONE", 1: "RUN 작업", 2: "SEND 송출", 3: "RECEIVE 인수"}),
-    "D1006": ("PHASE", {0: "없음", 1: "EXECUTE", 2: "PREPARE 준비", 3: "GO 이송", 4: "COMMIT 확정"}),
-    "D1020": ("MODE", {1: "REMOTE 원격", 2: "LOCAL 현장"}),
+    "D7029": ("FAULT_REASON", {0: "없음", 1: "인버터 알람", 2: "검사 NG·오류", 3: "이동·스토퍼 시간초과", 4: "인수 위치 점유"}),
+    "D7005": ("OP", {0: "NONE", 1: "RUN 작업", 2: "SEND 송출", 3: "RECEIVE 인수"}),
+    "D7006": ("PHASE", {0: "없음", 1: "EXECUTE", 2: "PREPARE 준비", 3: "GO 이송", 4: "COMMIT 확정"}),
+    "D7020": ("MODE", {1: "REMOTE 원격", 2: "LOCAL 현장"}),
     "D205": ("검사 결과", {0: "미판정", 1: "PASS", 2: "NG", 3: "ERROR", 4: "관리자 개입"}),
     "D1074": ("검사 결과", {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR", 4: "관리자 개입"}),
     "D311": ("Mock 검사 결과", {1: "PASS", 2: "NG", 3: "ERROR", 4: "관리자 개입"}),
@@ -117,11 +117,11 @@ def _ro(n: int) -> str:
 
 # 자주 나오는 명령은 뜻으로 쓴다 (명령 글 → 문장)
 PHRASE = {
-    "BMOV D1002 D1024 K3": "받은 거래 키(SESSION·TX_ID·CYCLE_ID)를 Echo로 돌려줌",
-    "FMOV K0 D1024 K3": "Echo 3개 비움",
-    "FMOV K0 D1000 K7": "MAIN 명령 블록(D1000~D1006) 비움",
-    "FMOV K0 D1022 K2": "OCCUPANCY·ACTIVE_CYCLE 비움 (ST2 빈 구간)",
-    "MOV D1004 D1023": "지금 제품 번호(CYCLE_ID)를 ACTIVE_CYCLE에 등록",
+    "BMOV D7002 D7024 K3": "받은 거래 키(SESSION·TX_ID·CYCLE_ID)를 Echo로 돌려줌",
+    "FMOV K0 D7024 K3": "Echo 3개 비움",
+    "FMOV K0 D7000 K7": "MAIN 명령 블록(D7000~D7006) 비움",
+    "FMOV K0 D7022 K2": "OCCUPANCY·ACTIVE_CYCLE 비움 (ST2 빈 구간)",
+    "MOV D7004 D7023": "지금 제품 번호(CYCLE_ID)를 ACTIVE_CYCLE에 등록",
     "MOV D206 D200": "이상 직전 스텝으로 되돌아감",
     "MOV D200 D206": "지금 스텝을 '이상 직전 스텝'(D206)에 기록",
     "MOV D200 D203": "지금 스텝을 직전 스텝(D203)에 기억",
@@ -196,9 +196,9 @@ def action(ins, nm: Namer) -> str:
             n = _k(ops[0])
             nme = STEPS[dst].get(n)
             return f"{who} {n}{_ro(n)} 넘어감" + (f" ({nme})" if nme else "")
-        if dst == "D1027" and _k(ops[0]) is not None:
+        if dst == "D7027" and _k(ops[0]) is not None:
             return f"MAIN에 R_PHASE = {nm.val(dst, ops[0])} 알림"
-        if dst == "D1029" and _k(ops[0]) is not None:
+        if dst == "D7029" and _k(ops[0]) is not None:
             return "이상 사유 없음(0)" if _k(ops[0]) == 0 else f"이상 사유 = {nm.val(dst, ops[0])}"
         if _k(ops[0]) is not None:
             return f"{nm.dev(ops[1])} = {nm.val(dst, ops[0])}"

@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 
 from .project import seq_filename
 
-K2_INPUTS = ("job_req", "job_reset", "cycle_id", "job_code", "vsn_req", "vsn_cycle_id", "vsn_recovery_seq",
+K2_INPUTS = ("job_req", "job_reset", "job_pause", "cycle_id", "job_code", "vsn_req", "vsn_cycle_id", "vsn_recovery_seq",
              "vsn_check_id", "vsn_attempt", "vsn_ack")
 
 

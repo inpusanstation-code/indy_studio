@@ -328,7 +328,7 @@ async function pollValues() {
     const n = Object.keys(VALUES).length;
     $('#vdot').className = 'dot ' + (r.error ? (ST.cfg.values === 'off' ? '' : 'bad') : 'ok');
     $('#vtxt').textContent = r.error ? r.error : `PLC 값 ${r.at} (${n}/${DATA.devices.length}개)`;
-    $('#vtxt').title = r.error ? '' : '값이 없는 디바이스는 회색입니다 (Studio 중계에는 D200~206, D1000~1074, X10~1F, X100~10F, Y20~2F, Y120~12F, M2992~3135만 들어 있음)';
+    $('#vtxt').title = r.error ? '' : '값이 없는 디바이스는 회색입니다 (Studio 중계에는 D200~206, D1000~1074, D7000~7029, X10~1F, X100~10F, Y20~2F, Y120~12F, M2992~3135만 들어 있음)';
     if (changed) render();
   } catch (e) { $('#vdot').className = 'dot bad'; $('#vtxt').textContent = '앱 서버에 연결 안 됨'; }
   polling = false;
