@@ -47,3 +47,6 @@ line_hmi/logs/
 
 # 래더 작업본 백업
 ladder_viewer/work/_backup/
+
+# YOLO 기본 가중치 (학습 때 내려받음)
+*.pt

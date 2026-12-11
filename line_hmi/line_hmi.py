@@ -95,17 +95,61 @@ def _st3(j):
 PARSE = {"st1": _st1, "st2": _st2, "st3": _st3}
 
 
+ACTIVE = {}          # 역 → 지금 쓰는 주소 (bases 가 있는 역: 응답하는 PC 로 자동 전환)
+
+
+def _set_base(s, base):
+    """bases 가 있는 역의 주소를 base 로 바꿈: 패널 url·state, 시나리오 실행기 주소까지"""
+    if ACTIVE.get(s["key"]) == base:
+        return
+    old = ACTIVE.get(s["key"])
+    ACTIVE[s["key"]] = base
+    s["url"] = base + s.get("url_path", "")
+    s["state"] = base + s.get("state_path", "")
+    for urls in (getattr(WEB, "live_line", None) and WEB.live_line.urls, _SCN_URLS):
+        if isinstance(urls, dict) and s["key"] in urls:
+            urls[s["key"]] = base
+    if old:
+        LOG.add(s["key"], "통합 서버", "%s 주소 바뀜: %s → %s" % (s.get("name", s["key"]), old, base), level="warn")
+
+
+def _get_station(s):
+    """state 읽기. bases 가 있으면 지금 주소 → 안 되면 다른 주소 순서로. 30초마다 맨 앞(우선) 주소로 돌아갈 수 있는지 봄"""
+    bases = s.get("bases") or []
+    if not bases:
+        return _get(s["state"])
+    cur = ACTIVE.get(s["key"]) or bases[0]
+    order = [cur] + [b for b in bases if b != cur]
+    if cur != bases[0] and time.time() - s.get("_pref_t", 0) > 30:
+        s["_pref_t"] = time.time()
+        order = [bases[0]] + [b for b in order if b != bases[0]]
+    err = None
+    for b in order:
+        try:
+            j = _get(b + s.get("state_path", ""))
+            _set_base(s, b)
+            return j
+        except Exception as e:  # noqa: BLE001
+            err = err or e
+    raise err
+
+
+_SCN_URLS = {}
+
+
 def poller():
     while True:
         for s in CFG["stations"]:
-            if not s.get("state"):
+            if not s.get("state") and not s.get("bases"):
                 continue
             t0 = time.time()
             try:
-                j = _get(s["state"])
+                j = _get_station(s)
                 fn = PARSE.get(s["key"])
                 info = fn(j) if fn else {}
                 info.update(ok=True, err="", ms=int((time.time() - t0) * 1000))
+                if s.get("bases"):
+                    info["base"] = ACTIVE.get(s["key"], "")
                 with _lock:
                     _raw[s["key"]] = {"ok": True, "t": time.time(), "data": j}
                 LOG.from_raw(s["key"], j)
@@ -178,6 +222,9 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p == "/api/config":
             pub = [{k: s.get(k, "") for k in ("key", "name", "url", "w", "h", "overview")} for s in CFG["stations"]]
+            for s, q in zip(CFG["stations"], pub):
+                if s.get("bases"):
+                    q.update(url="/go/" + s["key"], bases=s["bases"], base=ACTIVE.get(s["key"], ""))
             return self._send(200, json.dumps(pub, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
         if p == "/api/summary":
             with _lock:
@@ -236,6 +283,16 @@ class H(BaseHTTPRequestHandler):
             except SR.Refused as e:
                 out = {"ok": False, "msg": str(e)}
             return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p.startswith("/go/"):           # 주소가 바뀌는 역 화면: 지금 응답하는 PC 로 보냄
+            s = next((x for x in CFG["stations"] if x["key"] == p[4:]), None)
+            if not s or not s.get("url"):
+                return self._send(404, "없음".encode("utf-8"), "text/plain; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Location", s["url"])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if p.startswith("/vision/"):       # Studio 비전 화면 중계 (ST2 웹 HMI 의 [비전] 칸)
             return self._vision(p)
         if p.startswith("/api/raw/"):
@@ -366,6 +423,11 @@ def main():
     ST1 = St1Plc(CFG.get("st1_plc"))
     global RUN, WEB
     urls = dict((CFG.get("scenario") or {}).get("urls") or {})
+    for s in CFG["stations"]:
+        if s.get("bases"):
+            urls.setdefault(s["key"] + "_alts", list(s["bases"]))
+            _set_base(s, s["bases"][0])        # 처음엔 맨 앞 주소, 읽어 보고 바뀜
+    _SCN_URLS.update(urls)
     urls.setdefault("st1", "http://127.0.0.1:%d" % port)   # ST1 버튼은 이 서버의 PLC10 연결로
     RUN = SR.Runner(SR.Line(urls), ask=None, echo=False)
     RUN.on_log = lambda lv, text: LOG.add("line", "시나리오", text,

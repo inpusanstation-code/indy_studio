@@ -101,6 +101,8 @@ class SafetyConfig:
     singular_j5_deg: float = 4.0           # |J5| < 값 → 손목 특이점 (movel 경로)
     singular_j3_deg: float = 4.0           # |J3| < 값 → 팔꿈치 완전 펴짐 (movel 경로)
     move_timeout_s: float = 60.0           # 한 동작 최대 대기시간
+    # 직선(작업좌표) 이동 허용. False = movel·작업좌표 조그 거부, 관절 이동만 (ST3: 12/02 충돌 뒤 팀 규칙)
+    task_motion_enabled: bool = True
 
 
 # ------------------------------------------------------------------ 툴 IO
@@ -286,6 +288,41 @@ class RobotConfig:
     signals: List[SignalRule] = field(default_factory=list)
     feedback: PlcFeedback = field(default_factory=PlcFeedback)
     k2: K2JobConfig = field(default_factory=K2JobConfig)
+    # 다른 곳(팀 Gateway·Conty)과 같이 쓰는 로봇 (ST3). True 면
+    #   연결 = Studio가 제어권을 가져옴: 로봇이 쉬고 있고(gateway_url 이 있으면 Gateway도 쉬는지) 확인한 뒤에만 연결
+    #   연결 중 Gateway·Conty가 로봇을 쓰기 시작하면 Studio 동작을 멈추고 연결을 놓음
+    #   해제 = Studio가 시작한 조그·프로그램만 멈추고 연결을 닫음 (로봇·Gateway 설정은 읽기만, 아무것도 쓰지 않음)
+    #   자동 연결·K2 JOB·신호 매핑·[전체 HOME]은 이 로봇에 쓰지 않음
+    shared: bool = False
+    gateway_url: str = ""       # 예 http://192.168.3.181:8080 (GET /api/state 만 읽음)
+
+
+# 예전 settings.json(이 기능 전)의 로봇 슬롯 정리: R1=ST1(.2), R3=ST3(.4, 팀 Gateway와 같이 씀)
+ST3_ROBOT_DEFAULTS = dict(
+    name="ST3 로봇 (Indy7)", ip="192.168.3.4", enabled=True, auto_connect=False, simulation=False,
+    shared=True, gateway_url="http://192.168.3.181:8080")
+
+
+def migrate_robot_slots(raw_robots: list) -> list:
+    """'shared' 항목이 없는 예전 설정만 한 번 고침 (Studio 자신의 설정 파일만 바꿈)"""
+    rs = [dict(r) for r in (raw_robots or []) if isinstance(r, dict)]
+    if not rs or any("shared" in r for r in rs):
+        return rs
+    by = {r.get("rid"): r for r in rs}
+    r1, r3 = by.get("R1"), by.get("R3")
+    if r1 and r1.get("ip") == "192.168.3.4":
+        r1["ip"], r1["enabled"], r1["auto_connect"] = "192.168.3.2", False, False
+        if str(r1.get("name", "")).startswith("Robot"):
+            r1["name"] = "ST1 로봇"
+    if r3 and r3.get("ip") in ("192.168.3.6", "192.168.3.4", "", None):
+        r3.update(ST3_ROBOT_DEFAULTS)
+        sf = dict(r3.get("safety") or {})
+        sf.update(task_motion_enabled=False, vel_max=10, default_vel=10, acc_max=30, default_acc=30)
+        r3["safety"] = sf
+        k2 = dict(r3.get("k2") or {})
+        k2["enabled"] = False
+        r3["k2"] = k2
+    return rs
 
 
 @dataclass
@@ -364,6 +401,9 @@ def _robot_from_dict(d: dict) -> RobotConfig:
     k2raw = d.pop("k2", None)
     rc = RobotConfig(**_filter(RobotConfig, d))
     rc.safety, rc.tool, rc.signals, rc.feedback = safety, tool, signals, fb
+    rc.gateway_url = str(rc.gateway_url or "").strip().rstrip("/")
+    if rc.shared:
+        rc.auto_connect = False              # 같이 쓰는 로봇: 연결(=제어권 가져오기)은 사람이 버튼으로만
     if k2raw is None:            # 예전 settings.json → ST별 임시 기본값
         rc.k2 = default_k2(rc.rid)
     else:
@@ -469,7 +509,7 @@ class SettingsStore:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-            robots = [_robot_from_dict(r) for r in raw.get("robots", [])]
+            robots = [_robot_from_dict(r) for r in migrate_robot_slots(raw.get("robots", []))]
             # 항상 R1~R3 슬롯 유지
             have = {r.rid for r in robots}
             for i, rid in enumerate(ROBOT_IDS):
@@ -530,7 +570,7 @@ class SettingsStore:
     def replace_all(self, raw: dict):
         """프로젝트 프로필 전환: settings 통째로 교체 (R1~R3 슬롯 유지)"""
         with self._lock:
-            robots = {r.get("rid"): _robot_from_dict(r) for r in raw.get("robots", [])}
+            robots = {r.get("rid"): _robot_from_dict(r) for r in migrate_robot_slots(raw.get("robots", []))}
             for i, rc in enumerate(self.data.robots):
                 if rc.rid in robots:
                     self.data.robots[i] = robots[rc.rid]

@@ -22,6 +22,9 @@ from typing import Callable, List, Optional
 from .config import SafetyConfig
 
 
+TASK_MOTION_OFF_MSG = "이 로봇은 직선(작업좌표) 이동을 쓰지 않습니다 - 관절 이동만 (안전 설정 '직선 이동 허용' 꺼짐)"
+
+
 @dataclass
 class Check:
     ok: bool = True
@@ -191,6 +194,9 @@ class SafetyValidator:
     def check_movel(self, q_from, p_to, vel=None, acc=None) -> Check:
         chk = Check()
         self.clamp_speed(vel, acc, chk)
+        if not getattr(self.cfg, "task_motion_enabled", True):
+            chk.err(TASK_MOTION_OFF_MSG)
+            return chk
         if p_to is None or len(p_to) != 6:
             chk.err(f"목표 좌표 형식 오류: {p_to}")
             return chk
@@ -259,6 +265,8 @@ class SafetyValidator:
 
     # -------------------------------------------------------- 텔레옵(조그) 한 스텝
     def check_jog_task(self, q_now, p_next) -> Optional[str]:
+        if not getattr(self.cfg, "task_motion_enabled", True):
+            return TASK_MOTION_OFF_MSG
         c = Check()
         if not self.workspace_ok(p_next, c):
             return c.errors[0]

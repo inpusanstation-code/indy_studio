@@ -2,9 +2,9 @@
   "robots": [
     {
       "rid": "R1",
-      "name": "Robot 1",
+      "name": "ST1 로봇",
       "enabled": false,
-      "ip": "192.168.3.4",
+      "ip": "192.168.3.2",
       "index": 0,
       "simulation": false,
       "auto_connect": false,
@@ -71,7 +71,8 @@
         "ik_jump_deg": 25.0,
         "singular_j5_deg": 4.0,
         "singular_j3_deg": 4.0,
-        "move_timeout_s": 60.0
+        "move_timeout_s": 60.0,
+        "task_motion_enabled": true
       },
       "tool": {
         "gripper_close_do": 0,
@@ -165,7 +166,9 @@
         "vsn_echo_attempt": "",
         "vsn_result": "",
         "check_mode": "manual"
-      }
+      },
+      "shared": false,
+      "gateway_url": ""
     },
     {
       "rid": "R2",
@@ -259,7 +262,8 @@
         "ik_jump_deg": 25,
         "singular_j5_deg": 4,
         "singular_j3_deg": 4,
-        "move_timeout_s": 60
+        "move_timeout_s": 60,
+        "task_motion_enabled": true
       },
       "tool": {
         "gripper_close_do": 0,
@@ -354,14 +358,16 @@
         "vsn_echo_check_id": "D1072",
         "vsn_echo_attempt": "D1073",
         "vsn_result": "D1074",
-        "check_mode": "vision"
-      }
+        "check_mode": "pass"
+      },
+      "shared": false,
+      "gateway_url": ""
     },
     {
       "rid": "R3",
-      "name": "Robot 3",
-      "enabled": false,
-      "ip": "192.168.3.6",
+      "name": "ST3 로봇 (Indy7)",
+      "enabled": true,
+      "ip": "192.168.3.4",
       "index": 0,
       "simulation": false,
       "auto_connect": false,
@@ -418,9 +424,9 @@
         "z_max": 1300.0,
         "reach_max_mm": 800.0,
         "reach_min_mm": 120.0,
-        "vel_max": 60,
-        "acc_max": 100,
-        "default_vel": 30,
+        "vel_max": 10,
+        "acc_max": 30,
+        "default_vel": 10,
         "default_acc": 30,
         "warn_joint_step_deg": 120.0,
         "max_joint_step_deg": 300.0,
@@ -428,7 +434,8 @@
         "ik_jump_deg": 25.0,
         "singular_j5_deg": 4.0,
         "singular_j3_deg": 4.0,
-        "move_timeout_s": 60.0
+        "move_timeout_s": 60.0,
+        "task_motion_enabled": false
       },
       "tool": {
         "gripper_close_do": 0,
@@ -524,7 +531,9 @@
         "vsn_echo_attempt": "",
         "vsn_result": "",
         "check_mode": "manual"
-      }
+      },
+      "shared": true,
+      "gateway_url": "http://192.168.3.181:8080"
     }
   ],
   "plc": {

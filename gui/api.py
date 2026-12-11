@@ -93,8 +93,8 @@ class Api:
 
     # ================================================================ 연결/상태
     @_safe
-    def connect(self, rid):
-        return _res(self._m.connect(rid))
+    def connect(self, rid, force=False):
+        return _res(self._m.connect(rid, bool(force)))
 
     @_safe
     def disconnect(self, rid):
@@ -111,6 +111,7 @@ class Api:
             st["run"] = dict(m.runners[rid].state)
             st["seq_prog"] = m.seq_progress(rid)
             st["jog_block"] = m.jogs[rid].block_msg
+            st["shared"] = m.shared_status(rid)
             robots[rid] = st
         return {"ok": True, "robots": robots,
                 "plc": {**m.plc.state(), "enabled": m.settings.data.plc.enabled,
@@ -466,6 +467,14 @@ class Api:
         return {"ok": True, "img": self._m.vision.ref_jpg()}
 
     @_safe
+    def vision_refs(self):
+        return {"ok": True, "refs": self._m.vision.ref_list()}
+
+    @_safe
+    def vision_ref_view(self, rid):
+        return {"ok": True, "img": self._m.vision.ref_view(rid)}
+
+    @_safe
     def vision_power(self, on):
         v = self._m.vision
         if on:
@@ -499,6 +508,11 @@ class Api:
         return {"ok": True, "msg": "기준 사진 저장", **self._m.vision.state()}
 
     @_safe
+    def vision_add_ref(self):
+        n = self._m.vision.add_alt_reference()
+        return {"ok": True, "msg": f"추가 기준 사진 저장 (모두 {n}장)", **self._m.vision.state()}
+
+    @_safe
     def vision_pick_ref(self):
         """저장된 사진을 골라 기준 사진으로"""
         if self._window is None:
@@ -519,6 +533,30 @@ class Api:
     def vision_clear(self, kind):
         n = self._m.vision.clear_photos(kind)
         return {"ok": True, "msg": f"사진 {n}장을 휴지통으로 보냈습니다" if n else "지울 사진이 없습니다", **self._m.vision.state()}
+
+    @_safe
+    def vision_label(self, stamp, index, state):
+        self._m.vision.label(stamp, index, state)
+        return {"ok": True}
+
+    @_safe
+    def vision_label_ok(self, stamp):
+        self._m.vision.label_ok(stamp)
+        return {"ok": True, "msg": "라벨 확인"}
+
+    @_safe
+    def vision_yolo_state(self):
+        return {"ok": True, **self._m.vision.yolo_state()}
+
+    @_safe
+    def vision_train(self, epochs, only_reviewed):
+        self._m.vision.train(int(epochs), bool(only_reviewed))
+        return {"ok": True, "msg": "학습 시작 (끝나면 다음 판정부터 새 모델)"}
+
+    @_safe
+    def vision_train_stop(self):
+        self._m.vision.trainer.stop()
+        return {"ok": True, "msg": "학습 멈춤"}
 
     @_safe
     def vision_judge(self):

@@ -90,6 +90,8 @@ class JogController:
             return f"{r.owner} 실행 중 - 조그 불가"
         if r.motion_block_reason():
             return "컨트롤러가 Indy 시뮬레이션 모드(파란불) - 실기 조그 불가"
+        if mode == "task" and not getattr(r.cfg.safety, "task_motion_enabled", True):
+            return "이 로봇은 작업좌표(직선) 조그를 쓰지 않습니다 - 관절 조그만"
         frame = "tool" if frame == "tool" else "base"
         with self._lock:
             if mode != self._mode or frame != self._frame:
@@ -167,6 +169,8 @@ class JogController:
                     dt = INTERVAL
 
                 lin, rot, vr, ar = RATES[(mode, fine)]
+                if getattr(r.cfg, "shared", False):   # 같이 쓰는 로봇(ST3): 안전 설정 속도 상한 (10%)
+                    vr = min(vr, max(0.01, r.cfg.safety.vel_max / 100.0))
                 step = [0.0] * 6
                 for ax, d in active.items():
                     rate = (lin if ax < 3 else rot) if mode == "task" else lin

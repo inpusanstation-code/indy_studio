@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Dict, Tuple
 
 from plc.k2_gateway import K2JobGateway
@@ -38,6 +39,8 @@ class RobotManager:
         self.jogs: Dict[str, JogController] = {}
         self.runners: Dict[str, ProgramRunner] = {}
         self.seq_prog: Dict[str, dict] = {}         # [▶ 여기까지] 진행: rid → {seq, sig, done, run, upto}
+        self.shared_watch: Dict[str, object] = {}   # 같이 쓰는 로봇(ST3)을 Studio가 잡고 있는 동안의 감시
+        self.shared_release_reason: Dict[str, str] = {}
         for rc in self.settings.data.robots:
             self._make(rc)
         from .vision import Vision
@@ -86,6 +89,8 @@ class RobotManager:
             return False, "동작 중에는 설정을 바꿀 수 없습니다"
         if self.k2.ch[rid].state == "BUSY":
             return False, "K2 JOB 실행 중에는 설정을 바꿀 수 없습니다"
+        if rid in self.shared_watch:
+            return False, "Studio가 이 로봇을 제어하는 중입니다 - 먼저 [연결 해제] 후 설정을 바꾸세요"
         was = r.connected
         new = self.settings.update_robot(rid, d)
         if not new.enabled:                      # 제어 끔 → 즉시 연결 해제, 다시 붙지 않음
@@ -116,33 +121,90 @@ class RobotManager:
     def controlled(self, rid) -> bool:
         return bool(self.robots[rid].cfg.enabled)
 
-    def connect(self, rid) -> Tuple[bool, str]:
+    def connect(self, rid, force: bool = False) -> Tuple[bool, str]:
         r = self.robots[rid]
         if not r.cfg.enabled:
             return False, "이 PC에서 제어하지 않는 로봇입니다 (연결 탭 '이 PC에서 제어' 꺼짐 - 다른 팀 담당)"
+        if r.connected and r.cfg.shared and rid in self.shared_watch:
+            return True, "이미 Studio가 제어 중"
         ok, msg = r.connect()
+        if ok and r.cfg.shared and not r.cfg.simulation:
+            # 같이 쓰는 로봇(ST3): 아무 명령도 보내기 전에 남이 쓰는지 확인. 쓰고 있으면 바로 연결을 놓는다
+            from .shared_robot import takeover_check
+            why = takeover_check(r, force_no_gateway=force)
+            if why:
+                r.disconnect()
+                LOG.warn(rid, f"제어권 가져오기 거부: {why}")
+                return False, why
+        if ok and r.cfg.shared:
+            from .shared_robot import SharedWatch
+            self.shared_watch[rid] = SharedWatch(self, rid)
+            self.shared_release_reason.pop(rid, None)
+            LOG.info(rid, f"Studio가 {r.cfg.name} 제어 중 - 연결을 끊으면 Gateway·Conty가 다시 씁니다")
+            msg = f"Studio가 {r.cfg.name} 제어 중"
         if ok and r.cfg.safety.read_limits_from_controller:
-            self.settings.save()  # 컨트롤러에서 읽은 관절한계 저장
+            self.settings.save()  # 컨트롤러에서 읽은 관절한계 저장 (Studio 자신의 설정 파일만)
         if not ok:
             LOG.error(rid, msg)
         return ok, msg
 
     def auto_connect_all(self) -> list:
         """앱 시작 때 '자동 연결'이 켜진 로봇에 연결만 한다. 이동·HOME·프로그램은 하지 않는다.
-        K2 JOB 요청은 원래대로 엣지로만 받으므로, 시작 때 이미 켜져 있던 요청은 실행되지 않는다."""
+        K2 JOB 요청은 원래대로 엣지로만 받으므로, 시작 때 이미 켜져 있던 요청은 실행되지 않는다.
+        같이 쓰는 로봇(ST3)은 자동 연결하지 않는다 (연결 = 제어권 가져오기 → 사람이 버튼으로만)"""
         out = []
         for rid, r in self.robots.items():
-            if r.cfg.enabled and getattr(r.cfg, "auto_connect", False) and not r.connected:
+            if r.cfg.enabled and getattr(r.cfg, "auto_connect", False) and not r.cfg.shared and not r.connected:
                 ok, msg = self.connect(rid)
                 LOG.info(rid, f"앱 시작 자동 연결: {'성공' if ok else '실패 - ' + msg}")
                 out.append((rid, ok, msg))
         return out
 
-    def disconnect(self, rid):
+    def _release_own(self, rid):
+        """Studio 가 시작한 조그·프로그램·HOME 만 멈춤 (로봇 설정·DO 는 건드리지 않음)"""
+        r = self.robots[rid]
+        jog_on = r.owner == "jog"
+        busy = bool(r.owner) or self.runners[rid].running
         self.jogs[rid].stop()
         self.runners[rid].stop()
+        if r.connected and r.indy is not None:
+            if busy:
+                r.stop()                         # Studio 동작 감속 정지 (CAT2)
+            if jog_on:
+                try:
+                    r.indy.stop_teleop()
+                except Exception:
+                    pass
+            t0 = time.time()
+            while (r.owner or self.runners[rid].running) and time.time() - t0 < 1.5:
+                time.sleep(0.05)
+
+    def release_shared(self, rid, reason: str = ""):
+        w = self.shared_watch.pop(rid, None)
+        if w:
+            w.stop()
+        self._release_own(rid)
+        self.robots[rid].disconnect()
+        if reason:
+            self.shared_release_reason[rid] = f"{time.strftime('%H:%M:%S')} {reason}"
+        LOG.info(rid, "Studio 제어 해제 - Gateway·Conty가 로봇을 쓸 수 있음")
+
+    def disconnect(self, rid):
+        if self.robots[rid].cfg.shared:
+            self.release_shared(rid)
+            return True, "해제 - 다른 곳(Gateway·Conty)에서 조작 가능"
+        self._release_own(rid)
         self.robots[rid].disconnect()
         return True, "해제"
+
+    def shared_status(self, rid) -> dict:
+        r = self.robots[rid]
+        if not r.cfg.shared:
+            return {}
+        w = self.shared_watch.get(rid)
+        return {"shared": True, "controlling": bool(r.connected and w),
+                "since": w.since if w else 0, "note": w.note if w else "",
+                "released": self.shared_release_reason.get(rid, ""), "gateway_url": r.cfg.gateway_url}
 
     # ------------------------------------------------------------ 안전 동작
     def home(self, rid) -> Tuple[bool, str]:
@@ -162,7 +224,7 @@ class RobotManager:
         res = {}
         ths = []
         for rid, r in self.robots.items():
-            if r.connected and r.cfg.enabled:
+            if r.connected and r.cfg.enabled and not r.cfg.shared:   # 같이 쓰는 로봇(ST3)은 개별 HOME 으로만
                 def job(rid=rid):
                     res[rid] = self.home(rid)
                 t = threading.Thread(target=job, daemon=True)

@@ -199,6 +199,16 @@ async function poll() {
     c.querySelector(".det").textContent = v.ok ? (v.detail || "") : (v.err || "");
     c.querySelector(".al").textContent = v.alarm || "";
     c.title = `읽은 시각 ${v.at} · 응답 ${v.ms || "-"} ms`;
+    if (v.base !== undefined) {                       // 주소가 바뀌는 역(ST3 .181/.41): 지금 쓰는 PC 표시, 바뀌면 화면 다시 불러옴
+      const host = (v.base || "").replace(/^https?:\/\//, "");
+      if (v.ok) c.querySelector(".det").textContent = (v.detail ? v.detail + " · " : "") + "Gateway " + host;
+      const b = document.querySelector(`#tabs button[data-k="${s.key}"]`); if (b) b.title = "지금 주소 " + host;
+      const cell = frames[s.key];
+      if (cell && v.base && cell.dataset.base !== v.base) {
+        if (cell.dataset.base) cell.querySelector("iframe").src = "/go/" + s.key + "?t=" + Date.now();
+        cell.dataset.base = v.base; cell.querySelector(".cap").textContent = s.name + " · " + host;
+      }
+    }
   }
   $("#foot").textContent = "각 역 화면은 원래 HMI 주소를 그대로 띄웁니다. 요약은 이 PC의 통합 서버가 1초마다 읽기만 합니다. 마지막 갱신 " + new Date().toLocaleTimeString("ko-KR", {hour12:false});
 }

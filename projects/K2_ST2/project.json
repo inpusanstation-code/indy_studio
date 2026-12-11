@@ -6,9 +6,9 @@
     "robots": [
       {
         "rid": "R1",
-        "name": "Robot 1",
+        "name": "ST1 로봇",
         "enabled": false,
-        "ip": "192.168.3.4",
+        "ip": "192.168.3.2",
         "index": 0,
         "simulation": false,
         "auto_connect": false,
@@ -75,7 +75,8 @@
           "ik_jump_deg": 25.0,
           "singular_j5_deg": 4.0,
           "singular_j3_deg": 4.0,
-          "move_timeout_s": 60.0
+          "move_timeout_s": 60.0,
+          "task_motion_enabled": true
         },
         "tool": {
           "gripper_close_do": 0,
@@ -169,7 +170,9 @@
           "vsn_echo_attempt": "",
           "vsn_result": "",
           "check_mode": "manual"
-        }
+        },
+        "shared": false,
+        "gateway_url": ""
       },
       {
         "rid": "R2",
@@ -263,7 +266,8 @@
           "ik_jump_deg": 25,
           "singular_j5_deg": 4,
           "singular_j3_deg": 4,
-          "move_timeout_s": 60
+          "move_timeout_s": 60,
+          "task_motion_enabled": true
         },
         "tool": {
           "gripper_close_do": 0,
@@ -358,14 +362,16 @@
           "vsn_echo_check_id": "D1072",
           "vsn_echo_attempt": "D1073",
           "vsn_result": "D1074",
-          "check_mode": "vision"
-        }
+          "check_mode": "pass"
+        },
+        "shared": false,
+        "gateway_url": ""
       },
       {
         "rid": "R3",
-        "name": "Robot 3",
-        "enabled": false,
-        "ip": "192.168.3.6",
+        "name": "ST3 로봇 (Indy7)",
+        "enabled": true,
+        "ip": "192.168.3.4",
         "index": 0,
         "simulation": false,
         "auto_connect": false,
@@ -422,9 +428,9 @@
           "z_max": 1300.0,
           "reach_max_mm": 800.0,
           "reach_min_mm": 120.0,
-          "vel_max": 60,
-          "acc_max": 100,
-          "default_vel": 30,
+          "vel_max": 10,
+          "acc_max": 30,
+          "default_vel": 10,
           "default_acc": 30,
           "warn_joint_step_deg": 120.0,
           "max_joint_step_deg": 300.0,
@@ -432,7 +438,8 @@
           "ik_jump_deg": 25.0,
           "singular_j5_deg": 4.0,
           "singular_j3_deg": 4.0,
-          "move_timeout_s": 60.0
+          "move_timeout_s": 60.0,
+          "task_motion_enabled": false
         },
         "tool": {
           "gripper_close_do": 0,
@@ -528,7 +535,9 @@
           "vsn_echo_attempt": "",
           "vsn_result": "",
           "check_mode": "manual"
-        }
+        },
+        "shared": true,
+        "gateway_url": "http://192.168.3.181:8080"
       }
     ],
     "plc": {
@@ -1871,22 +1880,22 @@
         "name": "SLIDE_END_PICK",
         "desc": "슬라이드 끝 집기: 툴 축을 슬라이드 바닥에 수직으로 기울인 자세",
         "joint": [
-          69.73,
-          -34.624,
-          -61.237,
-          22.082,
-          -86.779,
-          65.351
+          69.573,
+          -33.861,
+          -62.413,
+          22.15,
+          -85.134,
+          64.63
         ],
         "task": [
-          207.955,
-          541.288,
-          157.719,
-          173.204,
-          -21.15,
-          -176.121
+          210.624,
+          544.538,
+          158.21,
+          171.847,
+          -20.598,
+          -175.75
         ],
-        "taught": "2026-12-10T12:07:17",
+        "taught": "2026-12-11T17:40:01",
         "group": "JOB201",
         "approach_dir": "tool_z",
         "history": [
@@ -1909,6 +1918,26 @@
             ],
             "taught": "2026-12-02T11:38:12",
             "at": "2026-12-10T12:07:17"
+          },
+          {
+            "joint": [
+              69.73,
+              -34.624,
+              -61.237,
+              22.082,
+              -86.779,
+              65.351
+            ],
+            "task": [
+              207.955,
+              541.288,
+              157.719,
+              173.204,
+              -21.15,
+              -176.121
+            ],
+            "taught": "2026-12-10T12:07:17",
+            "at": "2026-12-11T17:40:01"
           }
         ]
       },
@@ -1916,22 +1945,22 @@
         "name": "TANK_INSERT",
         "desc": "탱크 삽입: ST2 정지 팔레트, 선체 후방 개구부 안 트레이 바닥 (정지 위치 확정 후 교시)",
         "joint": [
-          51.859,
-          -37.024,
-          -66.17,
-          -1.264,
-          -74.922,
-          52.652
+          53.101,
+          -36.316,
+          -66.922,
+          -1.756,
+          -74.042,
+          139.849
         ],
         "task": [
-          541.372,
-          372.305,
-          142.655,
-          179.252,
-          2.119,
-          179.502
+          537.395,
+          383.661,
+          147.592,
+          176.944,
+          -0.971,
+          93.721
         ],
-        "taught": "2026-12-11T16:04:00",
+        "taught": "2026-12-11T18:23:51",
         "group": "JOB201",
         "via": "tank",
         "approach_dir": "tool_z",
@@ -1975,6 +2004,66 @@
             ],
             "taught": "2026-12-04T12:22:52",
             "at": "2026-12-11T16:04:00"
+          },
+          {
+            "joint": [
+              51.859,
+              -37.024,
+              -66.17,
+              -1.264,
+              -74.922,
+              52.652
+            ],
+            "task": [
+              541.372,
+              372.305,
+              142.655,
+              179.252,
+              2.119,
+              179.502
+            ],
+            "taught": "2026-12-11T16:04:00",
+            "at": "2026-12-11T17:20:45"
+          },
+          {
+            "joint": [
+              52.514,
+              -36.85,
+              -66.068,
+              -1.262,
+              -75.035,
+              53.304
+            ],
+            "task": [
+              537.389,
+              378.887,
+              145.156,
+              179.096,
+              2.207,
+              179.496
+            ],
+            "taught": "2026-12-11T17:20:45",
+            "at": "2026-12-11T18:17:07"
+          },
+          {
+            "joint": [
+              52.834,
+              -35.789,
+              -67.555,
+              -1.757,
+              -74.02,
+              139.625
+            ],
+            "task": [
+              536.696,
+              377.849,
+              149.373,
+              176.993,
+              -0.895,
+              93.677
+            ],
+            "taught": "2026-12-11T18:17:07",
+            "at": "2026-12-11T18:23:51"
           }
         ]
       },
@@ -2402,7 +2491,7 @@
       ]
     }
   },
-  "modified": "2026-12-11T16:33:05",
+  "modified": "2026-12-11T20:57:37",
   "approach_mm": 100.0,
   "tcp": {
     "R2": [

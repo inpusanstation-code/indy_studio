@@ -247,6 +247,33 @@ html{color-scheme:dark}
 .vis-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 .vis-stage.zoompick canvas { cursor: zoom-in; }
 .vis-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); pointer-events: none; text-align: center; padding: 20px; }
+.vis-refs-wrap { margin: 8px 0; }
+.vis-refs { display: flex; gap: 8px; overflow-x: auto; padding: 6px 0; }
+.vis-refs figure { margin: 0; flex: none; cursor: zoom-in; border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--panel2); }
+.vis-refs figure:hover { border-color: var(--acc); }
+.vis-refs img { display: block; height: 110px; border-radius: 4px; }
+.vis-refs figcaption { font-size: 12px; text-align: center; margin-top: 3px; }
+.vis-modal { position: fixed; inset: 0; background: rgba(0,0,0,.75); z-index: 1000; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+.vis-modal[hidden] { display: none; }
+.vis-modal-box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-width: 94vw; max-height: 94vh; cursor: default; }
+.vis-modal-box img { display: block; max-width: 92vw; max-height: 84vh; margin-top: 8px; border-radius: 4px; }
+.vis-now { border: 2px solid var(--acc); border-radius: 8px; padding: 10px 12px; margin: 6px 0 10px; font-size: 15px; }
+.vis-now b { color: var(--acc); }
+.vis-now.done { border-color: var(--ok); }
+.vis-now.done b { color: var(--ok); }
+.vis-step { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+.vis-step .vs-head { display: flex; align-items: center; gap: 8px; }
+.vis-step .vs-mark { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; flex: none; }
+.vis-step .vs-state { margin-left: auto; font-size: 12px; color: var(--dim); }
+.vis-step.done .vs-mark { border-color: var(--ok); background: var(--ok); color: #000; }
+.vis-step.done .vs-mark::after { content: "✓"; }
+.vis-step.done .vs-state { color: var(--ok); }
+.vis-step.cur { border: 2px solid var(--acc); background: var(--panel2); }
+.vis-step.cur .vs-mark { border-color: var(--acc); }
+.vis-step.cur .vs-state { color: var(--acc); font-weight: 600; }
+.vis-step:not(.cur) .vs-body { opacity: .7; }
+.vis-step.done:not(.cur) .vs-body .note { display: none; }
+.vis-step.cur [data-main] { border-color: var(--acc); background: var(--acc); color: #000; font-weight: 600; }
 .vis-res { border: 2px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 .vis-res b { font-size: 18px; }
 .vis-res.r1 { border-color: var(--ok); } .vis-res.r1 b { color: var(--ok); }

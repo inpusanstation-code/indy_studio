@@ -40,12 +40,14 @@ PROPS = {"exposure": "CAP_PROP_EXPOSURE", "focus": "CAP_PROP_FOCUS", "brightness
          "contrast": "CAP_PROP_CONTRAST", "saturation": "CAP_PROP_SATURATION", "gain": "CAP_PROP_GAIN",
          "sharpness": "CAP_PROP_SHARPNESS"}
 STALE_S = 2.0
-KEEP_RESULTS = 300          # 판정 사진 보관 장수 (오래된 것부터 지움)
+KEEP_RESULTS = 300
+YOLO_BASES = ["yolo26n.pt", "yolo11n.pt", "yolov8n.pt"]          # 판정 사진 보관 장수 (오래된 것부터 지움)
 
 DEFAULTS = {"index": 0, "cam_name": "", "width": 1280, "height": 720, "autostart": False, "settle_s": 0.5,
             "still_s": 0.5, "still_timeout_s": 3.0, "still_pct": 1.0,      # 제품이 멈췄는지 확인 (timeout 0 = 끔)
             "pixel_diff": 40, "max_diff_pct": 25.0, "max_shift_px": 15, "search_px": 40, "min_match": 0.7,
             "adj_dark": 1.0, "adj_bright": 0, "adj_contrast": 1.0,        # 화면 보정 (볼 때만. 저장·판정은 원본)
+            "method": "opencv", "yolo_base": "yolo26n.pt",     # 판정 방식: opencv 규칙 / yolo (모델 없으면 opencv)
             "zoom": [0.0, 0.0, 1.0, 1.0],    # 확대해서 볼 곳 (전체 화면에 대한 비율). 부품 네모는 이 안에서의 비율
             "rois": []}
 _RANGE = {"index": (0, 9), "settle_s": (0, 5), "still_s": (0.2, 5), "still_timeout_s": (0, 30), "still_pct": (0.1, 50),
@@ -85,6 +87,8 @@ def norm_cfg(d: dict) -> dict:
         c["width"], c["height"] = DEFAULTS["width"], DEFAULTS["height"]
     c["autostart"] = bool(c["autostart"])
     c["cam_name"] = str(c["cam_name"] or "")[:120]
+    c["method"] = c["method"] if c["method"] in ("opencv", "yolo") else "opencv"
+    c["yolo_base"] = c["yolo_base"] if c["yolo_base"] in YOLO_BASES else DEFAULTS["yolo_base"]
     c["rois"] = norm_rois(c["rois"])
     c["zoom"] = norm_zoom(c["zoom"])
     return c
@@ -210,6 +214,28 @@ def judge_images(ref, cur, cfg) -> dict:
     bad = [p for p in parts if not p["ok"]]
     if not bad:
         return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상", "parts": parts}
+    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts}
+
+
+def judge_multi(ref, alts, cur, cfg) -> dict:
+    """기준 사진 + 추가 기준 사진(색이 다른 정상 부품 등). 부품마다 어느 한 장과 맞으면 정상"""
+    r = judge_images(ref, cur, cfg)
+    if r["result"] != NG or not alts:
+        return r
+    parts = [dict(p) for p in r["parts"]]
+    for n, alt in enumerate(alts, 1):
+        if all(p["ok"] for p in parts):
+            break
+        r2 = judge_images(alt, cur, cfg)
+        if len(r2["parts"]) != len(parts):
+            continue
+        for i, p2 in enumerate(r2["parts"]):
+            if not parts[i]["ok"] and p2["ok"]:
+                parts[i] = {**p2, "ref": n}            # 몇 번째 추가 기준과 맞았나
+    bad = [p for p in parts if not p["ok"]]
+    if not bad:
+        used = sorted({p["ref"] for p in parts if "ref" in p})
+        return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상 (추가 기준 {', '.join(map(str, used))}번과 맞음)", "parts": parts}
     return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts}
 
 
@@ -543,10 +569,17 @@ class Vision:
         self.dir = folder or os.path.join(os.path.dirname(_config.SETTINGS_PATH), "vision_data")
         self.cfg_path = os.path.join(self.dir, "vision.json")
         self.ref_path = os.path.join(self.dir, "reference.png")
+        self.alt_dir = os.path.join(self.dir, "ref_extra")        # 추가 기준 사진 (색이 다른 정상 부품 등)
+        self.alts, self.alt_names = [], []
         self._lock = threading.RLock()
         self._jlock = threading.Lock()
         self.cam = Camera(opener, names)
         self.cam.on_open = self._remember
+        from . import vision_yolo
+        self.yolo = vision_yolo
+        self.data = vision_yolo.Dataset(os.path.join(self.dir, "dataset"))
+        self.model = vision_yolo.Model(self.dir)
+        self.trainer = vision_yolo.Trainer(self.dir)
         self.last = None
         self.ref = None
         self.cfg = norm_cfg({})
@@ -556,10 +589,49 @@ class Vision:
                     self.cfg = norm_cfg(json.load(f))
             if HAVE_CV:
                 self.ref = _read_img(self.ref_path)
+                self._load_alts()
         except Exception as e:
             LOG.error("VISION", f"비전 설정 읽기 실패: {e}")
         if HAVE_CV and self.cfg["autostart"]:
             self.cam.start(self.cfg)
+
+    def _alt_paths(self):
+        try:
+            return [os.path.join(self.alt_dir, n) for n in sorted(os.listdir(self.alt_dir)) if n.endswith(".png")]
+        except OSError:
+            return []
+
+    def _load_alts(self):
+        pairs = [(os.path.basename(p), _read_img(p)) for p in self._alt_paths()]
+        pairs = [(n, x) for n, x in pairs if x is not None]
+        self.alt_names = [n for n, _ in pairs]
+        self.alts = [x for _, x in pairs]
+
+    def _ref_items(self):
+        items = [("main", "기준 사진", self.ref)] if self.ref is not None else []
+        return items + [(n, f"다른 색 {i}", x) for i, (n, x) in enumerate(zip(self.alt_names, self.alts), 1)]
+
+    def ref_list(self) -> list:
+        """기준 사진 + 다른 색 기준 작은 사진 (확대한 곳만, 보기 보정 적용)"""
+        return [{"id": k, "label": t, "img": _jpg(correct(crop(x, self.cfg), self.cfg), 320, 75)} for k, t, x in self._ref_items()]
+
+    def ref_view(self, rid) -> str:
+        for k, _, x in self._ref_items():
+            if k == rid:
+                return _jpg(correct(crop(x, self.cfg), self.cfg), 1600, 88)
+        return ""
+
+    def add_alt_reference(self) -> int:
+        """지금 화면을 추가 기준 사진으로 (기준 사진과 같이 씀). 기준 사진이 먼저 있어야 함"""
+        if self.ref is None:
+            raise ValueError("기준 사진을 먼저 저장하세요")
+        f = self._grab(5)
+        if f.shape != self.ref.shape:
+            raise ValueError("해상도가 기준 사진과 다릅니다")
+        os.makedirs(self.alt_dir, exist_ok=True)
+        _write_img(os.path.join(self.alt_dir, f"추가기준_{_stamp()}.png"), f)
+        self._load_alts()
+        return len(self.alts)
 
     def _need_cv(self):
         if not HAVE_CV:
@@ -599,7 +671,7 @@ class Vision:
 
     def state(self) -> dict:
         return {"have_cv": HAVE_CV, "running": self.cam.running, "error": self.cam.error, "cfg": self.cfg,
-                "resolutions": RESOLUTIONS, "has_ref": self.ref is not None, "last": self.last,
+                "resolutions": RESOLUTIONS, "has_ref": self.ref is not None, "alt_refs": len(self.alts), "last": self.last,
                 "counts": self.counts()}
 
     def counts(self):
@@ -687,7 +759,7 @@ class Vision:
         """ref: 기준 사진 전부(지금 것 + 이전 것), samples: 저장한 정상/NG/판정불가 사진 전부. 휴지통으로. 부품 네모는 그대로"""
         if kind == "ref":
             paths = [os.path.join(self.dir, n) for n in (os.listdir(self.dir) if os.path.isdir(self.dir) else [])
-                     if n == "reference.png" or n.startswith("reference_이전_") and n.endswith(".png")]
+                     if n == "reference.png" or n.startswith("reference_이전_") and n.endswith(".png")] + self._alt_paths()
         elif kind == "samples":
             dirs = [os.path.join(self.dir, "samples", k) for k in LABELS]
             paths = [os.path.join(d, n) for d in dirs if os.path.isdir(d) for n in os.listdir(d) if n.endswith(".png")]
@@ -702,6 +774,7 @@ class Vision:
             finally:
                 if not os.path.exists(self.ref_path):
                     self.ref = None
+                self._load_alts()
             LOG.info("VISION", f"사진 {len(paths)}장 휴지통으로 ({kind})")
         return len(paths)
 
@@ -718,7 +791,7 @@ class Vision:
             f = None
             try:
                 self._need_cv()
-                cfg, ref = self.cfg, self.ref
+                cfg, ref, alts = self.cfg, self.ref, list(self.alts)
                 if not self.cam.running:
                     self.cam.start(cfg)
                     time.sleep(1.5)            # 켠 직후 자동 노출이 맞을 때까지
@@ -731,7 +804,9 @@ class Vision:
                     r = {"result": UNDECIDED, "parts": [], "moving": True,
                          "msg": f"제품이 {cfg['still_timeout_s']:g}초 안에 멈추지 않았습니다 (마지막 변화 {pct:.1f}%)"}
                 else:
-                    r = judge_images(ref, f, cfg)
+                    r = judge_multi(ref, alts, f, cfg)
+                    if cfg["method"] == "yolo" and f is not None:
+                        r = self._judge_yolo(f, cfg, r)
                 r["still_s"] = round(sec, 1)
                 if f is None and self.cam.error:
                     r["msg"] = self.cam.error
@@ -747,10 +822,56 @@ class Vision:
             LOG.info("VISION", f"판정({source}) {r['text']}: {r['msg']}")
             return r
 
+    def _judge_yolo(self, f, cfg, r_cv):
+        """YOLO 판정. 모델이 없거나 못 쓰면 OpenCV 결과를 그대로 쓰고 이유를 붙임"""
+        if not self.model.load():
+            r_cv["msg"] += f" · {self.model.error} → OpenCV 판정"
+            return r_cv
+        try:
+            r = self.yolo.judge_yolo(self.model, crop(f, cfg), cfg)
+        except Exception as e:
+            r_cv["msg"] += f" · YOLO 오류({e}) → OpenCV 판정"
+            return r_cv
+        r["opencv"] = RESULT_TEXT[r_cv["result"]]       # 비교용
+        return r
+
+    def label(self, stamp, index, state):
+        m = self.data.set_label(stamp, index, state)
+        if self.last and self.last.get("sample") == stamp:
+            self.last["labels"] = [p["state"] for p in m["parts"]]
+            self.last["reviewed"] = True
+        return m
+
+    def label_ok(self, stamp):
+        m = self.data.confirm(stamp)
+        if self.last and self.last.get("sample") == stamp:
+            self.last["reviewed"] = True
+        return m
+
+    def yolo_state(self) -> dict:
+        self.model.load()
+        return {"stats": self.data.stats(self.cfg["rois"]), "classes": self.yolo.class_names(self.cfg["rois"]),
+                "model": self.model.info if self.model.net is not None else None, "model_error": self.model.error,
+                "env_ok": self.trainer.env_ok(), "env": self.yolo.VENV_PY, "training": self.trainer.running(),
+                "log": self.trainer.tail(), "bases": YOLO_BASES}
+
+    def train(self, epochs=60, only_reviewed=False):
+        if not self.cfg["rois"]:
+            raise ValueError("부품 네모가 없습니다")
+        self.trainer.start(self.data.root, self.cfg["rois"], epochs, only_reviewed, self.cfg["yolo_base"])
+
     def _save_result(self, f, r):
         d = os.path.join(self.dir, "results")
         os.makedirs(d, exist_ok=True)
         tag = {PASS: "PASS", NG: "NG", UNDECIDED: "UNDECIDED"}[r["result"]]
-        _write_img(os.path.join(d, f"{_stamp()}_{tag}.jpg"), annotate(correct(crop(f, self.cfg), self.cfg), self.cfg, r))
+        stamp = _stamp()
+        try:                                     # 학습용: 확대한 곳 원본 + 미리 채운 라벨
+            self.data.add(stamp, crop(f, self.cfg), self.cfg, r, _write_img)
+            r["sample"] = stamp
+            r["labels"] = [self.yolo.auto_state(p) for p in r.get("parts", [])]
+            r["reviewed"] = False
+        except Exception as e:
+            LOG.warn("VISION", f"학습 사진 저장 실패: {e}")
+        _write_img(os.path.join(d, f"{stamp}_{tag}.jpg"), annotate(correct(crop(f, self.cfg), self.cfg), self.cfg, r))
         for old in sorted(n for n in os.listdir(d) if n.endswith(".jpg"))[:-KEEP_RESULTS]:
             os.remove(os.path.join(d, old))

@@ -200,7 +200,7 @@ class K2JobGateway:
     def _on(self, rid) -> bool:
         """이 PC에서 제어하는 로봇이고 K2 사용 체크됨"""
         r = self.m.robots[rid]
-        return bool(r.cfg.enabled and r.cfg.k2.enabled)
+        return bool(r.cfg.enabled and r.cfg.k2.enabled and not getattr(r.cfg, "shared", False))   # ST3 JOB 은 팀 Gateway 몫
 
     def any_enabled(self) -> bool:
         return any(self._on(rid) for rid in self.m.robots)

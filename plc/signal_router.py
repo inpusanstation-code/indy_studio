@@ -97,7 +97,7 @@ class SignalRouter:
             jobs += [(r.rid, f"io:{r.name}", r) for r in self._io_rules() if r.rid in self.m.robots]
             for rid, key, rule in jobs:
                 robot = self.m.robots[rid]
-                if not rule.enabled or not robot.cfg.enabled:   # 다른 팀 로봇 규칙은 읽지도 않음
+                if not rule.enabled or not robot.cfg.enabled or getattr(robot.cfg, "shared", False):   # 다른 팀 로봇 규칙은 읽지도 않음
                     self._values[key] = None
                     continue
                 try:

@@ -150,7 +150,7 @@ async function poll() {
     const s = r.robots[rid], c = cfg(rid);
     if (!c.enabled && !s.connected) return "";
     const cls = !s.connected ? "" : s.fault ? "fault" : (s.owner ? "busy" : "on");
-    return `<span class="pill ${cls}" title="${esc(c.ip)}">${rid} ${esc(s.connected ? s.op_name : "OFF")}${s.simulation && s.connected ? " · 가상" : ""}${s.ctrl_sim ? " · 컨트롤러SIM" : ""}</span>`;
+    return `<span class="pill ${cls}" title="${esc(c.ip)}">${rid} ${esc(s.connected ? s.op_name : "OFF")}${s.simulation && s.connected ? " · 가상" : ""}${s.ctrl_sim ? " · 컨트롤러SIM" : ""}${s.shared && s.shared.controlling ? " · Studio 제어 중" : ""}</span>`;
   }).join("");
   renderPlcState(r);
   renderAlarmPill(r);
@@ -161,7 +161,7 @@ async function poll() {
   $("#rbLamp").className = "lamp " + (!s.connected ? "" : s.fault ? "fault" : s.owner ? "busy" : "ok");
   $("#rbName").textContent = `${S.rid} ${cfg().name}`;
   $("#rbOp").textContent = s.connected ? s.op_name : "미연결";
-  $("#rbOwner").textContent = s.owner || "";
+  $("#rbOwner").textContent = s.owner || (s.shared && s.shared.controlling ? `Studio가 ${cfg().name} 제어 중` : "");
   $("#rbPose").textContent = s.p && s.p.length ? AX_T.map((a, i) => `${a} ${f2(s.p[i])}`).join("  ") : "";
   // conn cards
   RIDS.forEach(rid => {
@@ -169,7 +169,13 @@ async function poll() {
     const x = r.robots[rid];
     el.innerHTML = x.connected ? `<span class="lamp ${x.fault ? "fault" : "ok"}"></span> ${esc(x.op_name)}${x.simulation ? " (앱 내부 가상 로봇)" : ""}${x.ctrl_sim ? " <b style='color:var(--err)'>⚠ 컨트롤러 시뮬레이션 모드(실기 미동작)</b>" : ""}` +
       (x.last_error ? `<br><span style="color:var(--err)">${esc(x.last_error)}</span>` : "") : "미연결";
-    $(`#cc-${rid}`).textContent = x.connected ? "해제" : "연결";
+    const sh = x.shared || {};
+    if (sh.shared) {
+      el.innerHTML += sh.controlling
+        ? `<br><b style="color:var(--warn)">● Studio가 이 로봇 제어 중</b> (${new Date(sh.since * 1000).toLocaleTimeString()}부터) - Gateway·Conty로 조작하지 마세요. [제어 돌려주기]를 누르면 다른 곳에서 조작할 수 있습니다${sh.note ? `<br><span class="dim">${esc(sh.note)}</span>` : ""}`
+        : `<br><span class="dim">다른 곳(Gateway·Conty)에서 조작 가능 - Studio는 접속하지 않음</span>${sh.released ? `<br><span style="color:var(--warn)">마지막 자동 해제: ${esc(sh.released)}</span>` : ""}`;
+    }
+    $(`#cc-${rid}`).textContent = sh.shared ? (x.connected ? "제어 돌려주기 (해제)" : "제어 가져오기 (연결)") : (x.connected ? "해제" : "연결");
     const own = cfg(rid).enabled;
     $(`#cc-${rid}`).disabled = !own && !x.connected;
     $(`#card-${rid}`).classList.toggle("notmine", !own);
@@ -210,6 +216,8 @@ function buildConn() {
         <label class="chk" title="끄면 이 앱은 이 로봇에 접속하지 않고, 이동·IO·HOME·정지·K2·신호 매핑 어느 것도 보내지 않습니다 (다른 팀 담당 로봇)"><input type="checkbox" data-k="enabled"> <b>이 PC에서 제어</b></label>
         <label class="chk" title="실제 컨트롤러에 접속하지 않고 이 앱 안의 가상 로봇으로 동작합니다. Indy 컨트롤러의 시뮬레이션 모드(파란불)와는 다릅니다."><input type="checkbox" data-k="simulation"> 가상 로봇 (앱 내부)</label>
         <label class="chk" title="Studio를 켜면 이 로봇에 자동으로 연결합니다(연결만, 움직이지 않음). '이 PC에서 제어'가 켜진 로봇만. 켤 때 이미 켜져 있던 K2 JOB 요청은 실행하지 않습니다"><input type="checkbox" data-k="auto_connect"> 앱 시작 시 자동 연결</label>
+        <label class="chk" title="팀 Gateway·Conty와 같이 쓰는 로봇(ST3). 연결 = Studio가 제어권을 가져옴(로봇·Gateway가 쉬고 있을 때만), 해제 = 다른 곳에서 조작 가능. 연결 중 다른 곳이 로봇을 쓰기 시작하면 Studio가 멈추고 연결을 놓습니다. 자동 연결·K2 JOB·신호 매핑·전체 HOME은 이 로봇에 쓰지 않습니다. 로봇·Gateway 설정은 읽기만 합니다"><input type="checkbox" data-k="shared"> 같이 쓰는 로봇 (Gateway·Conty)</label>
+        <label title="같이 쓰는 로봇의 Gateway 웹 주소. 상태(/api/state)만 읽습니다. 비우면 로봇 상태만 확인">Gateway 주소<input data-k="gateway_url" placeholder="http://192.168.3.181:8080"></label>
       </div>
       <div class="row">
         <button class="btn" data-save="${rid}">저장</button>
@@ -221,16 +229,22 @@ function buildConn() {
     </div>`).join("");
   RIDS.forEach(rid => {
     const card = $(`#card-${rid}`), c = cfg(rid);
-    $$("[data-k]", card).forEach(i => i.type === "checkbox" ? i.checked = !!c[i.dataset.k] : i.value = c[i.dataset.k]);
+    $$("[data-k]", card).forEach(i => i.type === "checkbox" ? i.checked = !!c[i.dataset.k] : i.value = c[i.dataset.k] ?? "");
   });
   $$("[data-save]").forEach(b => b.onclick = () => saveConnCard(b.dataset.save));
   $$("[data-csim]").forEach(b => b.onclick = () => act("disable_controller_sim", b.dataset.csim));
   $$("[data-conn]").forEach(b => b.onclick = async () => {
     const rid = b.dataset.conn;
     if (st(rid).connected) return act("disconnect", rid);
-    await saveConnCard(rid, true);
+    const sv = await saveConnCard(rid, true);
+    if (sv && !sv.ok) return;
     b.disabled = true; b.textContent = "연결 중…";
-    await act("connect", rid);
+    let cr = await call("connect", rid);
+    if (!cr.ok && /^GATEWAY_UNREACHABLE/.test(cr.msg || "") &&
+        confirm(cr.msg.replace(/^GATEWAY_UNREACHABLE:\s*/, "") + "\n\nGateway가 꺼져 있거나 로봇을 안 쓰는 게 확실하면 [확인]: 로봇 상태만 확인하고 Studio가 제어를 가져옵니다.")) {
+      cr = await call("connect", rid, true);
+    }
+    toast(cr.msg || (cr.ok ? "연결됨" : "실패"), cr.ok ? "ok" : "err");
     b.disabled = false;
     const r = await call("get_settings"); if (r.ok) { S.settings = r.settings; fillSafety(); }
   });
@@ -708,7 +722,8 @@ const SAFE_F = [["x_min", "X 최소 (mm)", "num"], ["x_max", "X 최대", "num"],
   ["joint_margin_deg", "관절 여유각 (deg)", "num"], ["vel_max", "속도 상한 %", "int"], ["acc_max", "가속 상한 %", "int"],
   ["default_vel", "기본 속도 %", "int"], ["default_acc", "기본 가속 %", "int"], ["warn_joint_step_deg", "큰 회전 경고 (deg)", "num"],
   ["max_joint_step_deg", "1회 회전 거부 (deg)", "num"], ["path_samples", "직선경로 검사 샘플수", "int"], ["ik_jump_deg", "자세반전 판정 (deg)", "num"],
-  ["singular_j5_deg", "손목특이점 |J5|<", "num"], ["singular_j3_deg", "팔펴짐 |J3|<", "num"], ["move_timeout_s", "동작 타임아웃 (s)", "num"]];
+  ["singular_j5_deg", "손목특이점 |J5|<", "num"], ["singular_j3_deg", "팔펴짐 |J3|<", "num"], ["move_timeout_s", "동작 타임아웃 (s)", "num"],
+  ["task_motion_enabled", "직선(작업좌표) 이동 허용 - 끄면 movel·작업좌표 조그 거부, 관절 이동만 (ST3 규칙)", "bool"]];
 const HOME_F = [["home_jpos", "HOME 관절값 J1~J6", "vec"], ["home_vel", "HOME 속도 %", "int"], ["home_acc", "HOME 가속 %", "int"], ["home_retract_mm", "HOME 전 Z+ 후퇴 (mm, 0=안함)", "num"]];
 function fillSafety() {
   const c = cfg(), s = c.safety;

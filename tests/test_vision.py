@@ -126,6 +126,19 @@ def rules():
     check("확대 = 원본 해상도로 자름", vision.crop(ref, zc).shape[:2] == (400, 800) and vision.crop(ref, cfg) is ref)
     check("보정 없음 → 원본 그대로", vision.correct(ref, cfg) is ref)
     check("밝은 곳 어둡게 → 어두워짐", vision.correct(ref, vision.norm_cfg({"adj_dark": 2})).mean() < ref.mean())
+    def dark(seed, dx=0, pack=True):              # 같은 모양, 색만 검은 변속기 (색이 다른 정상 부품)
+        img = scene(gear=False, pack=pack, seed=seed)
+        x = 300 + dx
+        cv2.rectangle(img, (x, 200), (x + 200, 400), (35, 35, 35), -1)
+        cv2.circle(img, (x + 100, 300), 70, (190, 190, 190), 12)
+        cv2.circle(img, (x + 60, 250), 12, (90, 90, 90), -1)
+        return img
+    check("색 다른 정상 부품: 기준 1장이면 NG", vision.judge_images(ref, dark(5), cfg)["result"] == 2)
+    alt = dark(1)
+    rs = [vision.judge_multi(ref, [alt], c, cfg) for c in (dark(5), scene(seed=5), scene(gear=False, seed=5), dark(5, pack=False), dark(5, dx=28))]
+    check("추가 기준: 검은·흰 정상 PASS, 빠짐·다른 부품 빠짐·틀어짐 NG", [r["result"] for r in rs] == [1, 1, 2, 2, 2], [(r["result"], r["msg"]) for r in rs])
+    check("추가 기준과 맞으면 메시지에 표시", "추가 기준 1번" in rs[0]["msg"] and rs[0]["parts"][0].get("ref") == 1, rs[0]["msg"])
+    check("추가 기준 없으면 그대로", vision.judge_multi(ref, [], dark(5), cfg)["result"] == 2)
     check("기준 사진 없음 → 판정 불가", vision.judge_images(None, ref, cfg)["result"] == 3)
     check("네모 없음 → 판정 불가", vision.judge_images(ref, ref, vision.norm_cfg({}))["result"] == 3)
     check("화면 없음 → 판정 불가", vision.judge_images(ref, None, cfg)["result"] == 3)
@@ -187,8 +200,32 @@ def camera():
             return False
         except ValueError:
             return v.ref is before
-    v.judge()
+    r = v.judge()
     res = os.path.join(v.dir, "results")
+    ds = v.data
+    st = r.get("sample")
+    check("판정마다 학습 사진·라벨 저장", st and os.path.exists(os.path.join(ds.img_dir, st + ".jpg")) and
+          open(os.path.join(ds.lbl_dir, st + ".txt"), encoding="utf-8").read().split()[0] == "0" and r["labels"] == ["ok", "ok"], r)
+    v.label(st, 1, "missing")
+    lines = open(os.path.join(ds.lbl_dir, st + ".txt"), encoding="utf-8").read().split("\n")
+    check("라벨 고치면 YOLO 파일·확인 표시 바뀜", lines[1].split()[0] == "3" and ds.meta(st)["reviewed"] and v.last["labels"] == ["ok", "missing"], lines)
+    v.label(st, 0, "shifted")
+    check("틀어짐 = '있음' 클래스", open(os.path.join(ds.lbl_dir, st + ".txt"), encoding="utf-8").read().split()[0] == "0")
+    try:
+        v.label("../x", 0, "ok")
+        check("이상한 사진 이름 거부", False)
+    except ValueError:
+        check("이상한 사진 이름 거부", True)
+    yst = v.yolo_state()
+    check("학습 현황: 부품별 개수", yst["stats"]["usable"] >= 1 and yst["classes"] == ["1_ok", "1_missing", "2_ok", "2_missing"] and yst["model"] is None, yst["stats"])
+    v.save({"method": "yolo"})
+    r = v.judge()
+    check("YOLO 모델 없으면 OpenCV 판정 그대로", r["result"] == 1 and "OpenCV 판정" in r["msg"], r)
+    v.save({"method": "opencv"})
+    check("판정 방식 기본은 opencv", vision.norm_cfg({})["method"] == "opencv" and vision.norm_cfg({"method": "x"})["method"] == "opencv")
+    check("추가 기준 저장", v.add_alt_reference() == 1 and v.state()["alt_refs"] == 1 and len(v._alt_paths()) == 1)
+    rl = v.ref_list()
+    check("기준 사진 줄: 기준 + 다른 색", [x["label"] for x in rl] == ["기준 사진", "다른 색 1"] and all(x["img"] for x in rl) and v.ref_view(rl[1]["id"]) and v.ref_view("없음") == "", [x["label"] for x in rl])
     check("네모 그려진 판정 사진은 거부", refused(os.path.join(res, os.listdir(res)[0])))
     small = os.path.join(v.dir, "작은.png")
     vision._write_img(small, scene()[:480, :640])
@@ -201,7 +238,7 @@ def camera():
         check("저장 사진 지우기: 사진만, 기준은 그대로", n == sum(v.counts().values()) > 0 and not any(x.startswith("reference") for x in sent) and v.ref is not None, sent)
         sent.clear()
         v.clear_photos("ref")
-        check("기준 사진 전부 지우기: 지금 + 이전만", "reference.png" in sent and len(sent) > 1 and all(x.startswith("reference") for x in sent), sent)
+        check("기준 사진 전부 지우기: 지금 + 이전 + 추가 기준", "reference.png" in sent and len(sent) > 2 and all(x.startswith(("reference", "추가기준")) for x in sent) and any(x.startswith("추가기준") for x in sent), sent)
         check("못 지웠으면 기준 유지", v.ref is not None)
         keep_path, v.ref_path = v.ref_path, v.ref_path + ".없음"
         keep_ref = v.ref

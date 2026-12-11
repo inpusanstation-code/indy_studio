@@ -389,19 +389,44 @@
             <span class="small mono" id="visInfo"></span>
           </div>
           <div class="vis-stage"><img id="visImg" alt="" draggable="false"><canvas id="visCv"></canvas><div id="visMsg" class="vis-msg">카메라가 꺼져 있습니다</div></div>
+          <div class="vis-refs-wrap"><b class="small">기준 사진들</b> <span class="small dim">누르면 크게</span><div id="visRefs" class="vis-refs"></div></div>
+          <div id="visBig" class="vis-modal" hidden><div class="vis-modal-box"><div class="row"><b id="visBigT"></b><div class="spacer"></div><button class="btn" id="visBigX">닫기</button></div><img id="visBigImg" alt=""></div></div>
           <div class="row wrap"><b class="small">사진 저장</b>
             <button class="btn" data-cap="normal">정상</button><button class="btn" data-cap="ng">NG</button><button class="btn" data-cap="undecidable">판정불가</button>
             <span class="small dim" id="visCounts"></span><div class="spacer"></div><button class="btn" id="visClearSamples">저장된 사진 전부 지우기</button><button class="btn" id="visFolder">사진 폴더 열기</button></div>
         </div>
         <div>
           <div class="panel">
-            <h3>검사 준비</h3>
-            <p class="note">1. 정상 제품을 놓고 기준 사진 저장 → 2. 화면 위를 끌어 부품마다 네모 그리기 → 3. 시험 판정</p>
-            <div class="row wrap"><button class="btn" id="visSetRef">기준 사진으로 저장</button><button class="btn" id="visPickRef" title="저장해 둔 사진을 기준 사진으로 사용 (네모는 그대로)">저장된 사진에서 고르기</button><button class="btn" id="visClearRef">기준 사진 전부 지우기</button><button class="btn run" id="visJudge">시험 판정</button></div>
-            <p class="note">시험 판정은 화면에만 보여 주고 PLC 에 보내지 않습니다.</p>
-            <div id="visResult"></div>
-            <h3>부품 네모</h3>
-            <table class="list" id="visRois"></table>
+            <h3>검사 준비 <small>위에서부터 차례로</small></h3>
+            <div id="visNow" class="vis-now"></div>
+            <div class="vis-step" data-step="cam">
+              <div class="vs-head"><span class="vs-mark"></span><b>1. 카메라 켜기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">왼쪽에 실시간 화면이 나오면 됩니다.</p><button class="btn" id="visStepCam" data-main>카메라 켜기</button></div>
+            </div>
+            <div class="vis-step" data-step="ref">
+              <div class="vs-head"><span class="vs-mark"></span><b>2. 기준 사진 찍기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">부품이 제대로 들어간 <b>정상 제품</b>을 판정 자리(JOB201 뒤 멈추는 곳)에 놓고 누르세요. 이 사진과 비교해서 판정합니다.</p>
+                <div class="row wrap"><button class="btn" id="visSetRef" data-main>지금 화면을 기준 사진으로 저장</button><button class="btn small" id="visPickRef" title="저장해 둔 사진을 기준 사진으로 사용 (네모는 그대로)">저장된 사진에서 고르기</button></div></div>
+            </div>
+            <div class="vis-step" data-step="roi">
+              <div class="vs-head"><span class="vs-mark"></span><b>3. 부품마다 네모 그리기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">왼쪽 화면 위를 마우스로 <b>끌어서</b> 검사할 부품을 네모로 감싸세요. 부품마다 하나씩. 이름과 까다롭기는 아래 표에서 바꿉니다.</p>
+                <table class="list" id="visRois"></table></div>
+            </div>
+            <div class="vis-step" data-step="alt">
+              <div class="vs-head"><span class="vs-mark"></span><b>4. 다른 색 부품 (있을 때만)</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">검은색·파란색처럼 색만 다른 정상 부품이 있으면, 그 제품을 같은 자리에 놓고 색마다 한 번씩 누르세요. 없으면 건너뜁니다.</p>
+                <button class="btn" id="visAddRef">지금 화면을 다른 색 기준으로 추가</button></div>
+            </div>
+            <div class="vis-step" data-step="judge">
+              <div class="vs-head"><span class="vs-mark"></span><b>5. 시험 판정</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">정상 제품으로 눌러 PASS, 부품을 빼고 눌러 NG 가 나오는지 확인하세요. 결과는 화면에만 나오고 PLC 에는 보내지 않습니다.</p>
+                <button class="btn" id="visJudge" data-main>시험 판정</button>
+                <div id="visResult"></div></div>
+            </div>
+            <details class="small" style="margin-top:8px"><summary class="dim">지우기 (처음부터 다시 할 때만)</summary>
+              <div class="row wrap"><button class="btn" id="visClearRef">기준 사진 전부 지우기</button></div>
+              <p class="note">기준 사진(다른 색 포함)을 휴지통으로 보냅니다. 부품 네모는 남습니다.</p></details>
           </div>
           <div class="panel" style="margin-top:12px">
             <h3>카메라 조절</h3>
@@ -415,6 +440,18 @@
             <div class="row"><button class="btn run" id="visSave">저장</button></div>
             <p class="note">제품이 멈춘 뒤에 판정합니다. 최대 기다림 안에 안 멈추면 CHECK 1 에는 ERROR(3)를 보냅니다.</p>
             <p class="note">실제 CHECK 1 에 카메라 판정을 쓰려면 PLC 탭 → K2 → CHECK → 판정 방식을 'vision' 으로 바꿉니다. 기본은 사람이 고르는 'manual' 입니다.</p>
+          </div>
+          <div class="panel" style="margin-top:12px">
+            <h3>YOLO 학습 <small>판정할 때마다 사진이 모이고, 결과 표에서 라벨을 고칩니다</small></h3>
+            <div class="row wrap">
+              <label class="small">판정 방식 <select id="visMethod"><option value="opencv">OpenCV 규칙 (기준 사진)</option><option value="yolo">YOLO (모델 없으면 OpenCV)</option></select></label>
+              <label class="small">모델 <select id="visBase"></select></label>
+              <label class="small">반복 <input type="number" id="visEpochs" value="60" min="5" max="300" style="width:64px"></label>
+              <label class="chk small"><input type="checkbox" id="visReviewed">확인한 사진만</label>
+            </div>
+            <div class="row wrap"><button class="btn run" id="visTrain">학습 시작</button><button class="btn" id="visTrainStop">학습 멈춤</button><button class="btn" id="visYoloRefresh">새로 보기</button></div>
+            <div id="visYolo" class="small"></div>
+            <pre id="visTrainLog" class="small mono" style="max-height:160px;overflow:auto;white-space:pre-wrap"></pre>
           </div>
         </div>
       </div>

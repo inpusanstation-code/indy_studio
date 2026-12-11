@@ -93,6 +93,8 @@ def main():
     if not args.sim:
         from plc.hmi_relay import start as start_hmi_relay   # ST2 HMI(.36) 로 PLC30 값 보내기 (읽기 전용)
         start_hmi_relay(mgr, BASE)
+        # 통합 HMI 서버(:8100)도 바로 켬. .36 현장 HMI [비전] 칸이 이 서버로 카메라를 받음 (예전엔 [통합 HMI] 탭을 열어야 켜졌음)
+        threading.Thread(target=api.line_hmi_open, daemon=True, name="line_hmi").start()
 
     try:
         if args.web:
