@@ -221,13 +221,13 @@ def _parse_dir(d: bytes, cnt: int) -> list[dict]:
 # port = MC 3E 바이너리 값 읽기 포트(0이면 값 읽기 없음). own = ST2(우리) PLC — 래더 AI 작업본·.gxw 만들기는 이 PLC만.
 # inbox = GX Works2로 [PLC 읽기] 한 .gxw를 저장하는 폴더. 바꾸려면 config.json "plcs"에 같은 id로 적는다.
 PLCS = [
-    {"id": "PLC10", "name": "ST1", "host": "192.168.3.10", "port": 1028, "inbox": r"D:\HSJ\Project\PLC_read\PLC10",
+    {"id": "PLC10", "name": "ST1", "prefix": "ST1", "host": "192.168.3.10", "port": 1028, "inbox": r"D:\HSJ\Project\PLC_read\PLC10",
      "note": "ST1 팀 PLC. MC 1028(1026 ST1 로봇, 1027 MAIN)"},
     {"id": "PLC20", "name": "ST1 스토퍼2", "host": "192.168.3.20", "port": 0, "inbox": r"D:\HSJ\Project\PLC_read\PLC20",
      "note": "MC 포트 없음(GX 5007만) — 값 읽기 없이 PLC 읽기 파일만"},
     {"id": "PLC30", "name": "ST2", "host": "192.168.3.30", "port": 5100, "inbox": "", "own": True,
      "note": "우리 PLC. inbox 빈칸 = ST2_gxw\\plc_read"},
-    {"id": "PLC40", "name": "ST3", "host": "192.168.3.40", "port": 5100, "inbox": r"D:\HSJ\Project\PLC_read\PLC40",
+    {"id": "PLC40", "name": "ST3", "prefix": "ST3", "host": "192.168.3.40", "port": 5100, "inbox": r"D:\HSJ\Project\PLC_read\PLC40",
      "note": "ST3 팀 PLC. MC 5100(12/10 읽기용으로 엶)"},
 ]
 OWN = "PLC30"
@@ -294,12 +294,14 @@ def plc_info(plc_id: str | None = None) -> dict:
 def _cfg(plc_id: str | None = None) -> dict:
     import core
     import ladder_tools
-    vc, tc = core.load_cfg(), ladder_tools.cfg()
+    vc = core.load_cfg()
     p = plc_info(plc_id)
-    gdir = Path(tc["gxw_dir"])
+    tg = ladder_tools.target(p["id"])
+    gdir = tg["gxw_dir"]
     return {"id": p["id"], "name": p.get("name", ""), "own": bool(p.get("own")), "host": p["host"],
             "port": int(p.get("port") or 0), "inbox": Path(p["inbox"]) if p.get("inbox") else gdir / "plc_read",
-            "gxw_dir": gdir, "template": tc["template"], "cpu": vc.get("cpu", "Q03UDV")}
+            "gxw_dir": gdir, "template": str(tg["template"] or ""), "prefix": tg["prefix"], "work": tg["work"],
+            "cpu": vc.get("cpu", "Q03UDV")}
 
 
 def _ins(seq) -> list[str]:
@@ -520,7 +522,7 @@ def replace_param(src: Path, dst: Path, qpa: bytes) -> None:
 
 # ---------------------------------------------------------------- 3) PLC와 같은 본 .gxw
 def view_base(plc_id: str, snapshot: Path | str | None = None) -> dict:
-    """다른 팀 PLC: 가져온 .gxw를 그 PLC의 보기용 기준으로 기억만 한다(작업본·.gxw 만들기 없음)"""
+    """다른 팀 PLC: 가져온 .gxw(그 PLC에서 읽은 그대로)를 그 PLC의 본 파일로 정한다"""
     import core
     c = _cfg(plc_id)
     snap = Path(snapshot) if snapshot else latest(plc_id=plc_id)
@@ -530,17 +532,32 @@ def view_base(plc_id: str, snapshot: Path | str | None = None) -> dict:
     base = info.get("copy")
     if not base or not Path(base).exists():
         raise PlcReadError(f"{c['id']}: GX Works2로 읽어 저장한 .gxw가 있어야 화면에 띄울 수 있습니다. " + gx_steps(c))
+    import ladder_tools
+    gdir = Path(c["gxw_dir"])
+    gdir.mkdir(parents=True, exist_ok=True)
+    dst = gdir / (ladder_tools.gxw_name(gdir, "PLCRead", c["prefix"]) + ".gxw")
+    shutil.copy2(base, dst)                         # 본 파일은 .gxw 폴더에 (만든 .gxw와 같은 곳, 읽어 온 원본은 그대로)
+    dec = decode(snap)
+    ladder_tools.set_target_base(c["id"], str(dst), {"file": dst.name, "snapshot": str(snap), "at": info.get("at", ""),
+                                                     "programs": dec["programs"], "param": "same"})
     vc = core.load_cfg()
     st = vc.setdefault("plc_state", {})
-    st[c["id"]] = {"base": base, "at": info.get("at", ""), "snapshot": str(snap)}
+    st[c["id"]] = {"base": str(dst), "at": info.get("at", ""), "snapshot": str(snap)}
     core.save_cfg(vc)
-    return {"plc": c["id"], "base": base, "verified": True, "at": info.get("at", ""), "snapshot": str(snap),
-            "log": [f"{c['id']} 화면을 {Path(base).name}(PLC에서 읽은 것)으로 보여 줍니다. 다른 팀 PLC라 작업본·.gxw 만들기는 하지 않습니다"]}
+    try:
+        with open(gdir / "변경기록.txt", "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M}  {dst.name}  {c['id']}에서 GX Works2로 읽은 파일({Path(base).name})을 본 파일로 — 파라미터·프로그램 PLC 그대로\n")
+    except OSError:
+        pass
+    return {"plc": c["id"], "base": str(dst), "verified": True, "param": "same", "at": info.get("at", ""),
+            "snapshot": str(snap), "programs": dec["programs"],
+            "log": [f"{c['id']} 본 파일 = {dst.name} ({c['id']}에서 읽은 그대로). 고친 .gxw는 {gdir}\\{c['prefix']}_<힌트>_날짜_시각.gxw로 만들고, "
+                    "PLC에는 쓰지 않습니다"]}
 
 
 def make_base(snapshot: Path | str | None = None, template: Path | str | None = None,
               plc_id: str | None = None) -> dict:
-    """PLC에서 읽은 프로그램과 똑같은 .gxw를 본 파일로 정한다(필요하면 새로 만든다). ST2(우리 PLC)만"""
+    """PLC에서 읽은 프로그램과 똑같은 .gxw를 본 파일로 정한다(필요하면 새로 만든다). 다른 팀 PLC는 읽어 온 파일 그대로"""
     import ladder_tools
     from gxw_ladder.gxw import load_gxw
     from gxwp.gxwwrite import GxwWriteError, write_gxw
@@ -631,29 +648,31 @@ def _gxw_prog_name(gxw: Path, upper: str) -> str:
 
 
 # ---------------------------------------------------------------- 4) 작업본을 본 파일에서 다시 시작
-def start_work(base: Path | str | None = None) -> dict:
+def start_work(base: Path | str | None = None, plc_id: str | None = None) -> dict:
     import core
     import ladder_tools
     from gxw_ladder.gxw import load_gxw
-    base = Path(base or ladder_tools.cfg()["template"])
+    tg = ladder_tools.target(plc_id or OWN)
+    wdir = tg["work"]
+    base = Path(base or tg["template"])
     progs = {p.name: p.instructions for p in load_gxw(base).programs}
-    bk = core.WORK / "_backup" / (datetime.now().strftime("%Y%m%d_%H%M%S") + "_PLC기준전")
+    bk = wdir / "_backup" / (datetime.now().strftime("%Y%m%d_%H%M%S") + "_PLC기준전")
     moved = []
-    if core.WORK.exists():
-        for f in core.WORK.glob("*.txt"):
+    if wdir.exists():
+        for f in wdir.glob("*.txt"):
             bk.mkdir(parents=True, exist_ok=True)
             shutil.move(str(f), bk / f.name)
             moved.append(f.name)
     made = []
     for n, ins in progs.items():
-        k = work_key(n)
-        core.WORK.mkdir(exist_ok=True)
-        core.work_path(k).write_text(
-            f"; {k} 작업본 — PLC30과 같은 본 파일 {base.name}에서 시작 ({datetime.now():%Y-%m-%d %H:%M})\n"
+        k = work_key(n) if tg["own"] else n.upper()
+        wdir.mkdir(parents=True, exist_ok=True)
+        (wdir / f"{k}.txt").write_text(
+            f"; {k} 작업본 — {tg['id']}과 같은 본 파일 {base.name}에서 시작 ({datetime.now():%Y-%m-%d %H:%M})\n"
             "; 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE \"설명\"), ';' 뒤는 메모\n" + core.to_text(ins),
             encoding="utf-8")
         made.append(k)
-    return {"base": str(base), "work": made, "old_work_backup": str(bk) if moved else ""}
+    return {"base": str(base), "work": made, "work_dir": str(wdir), "old_work_backup": str(bk) if moved else ""}
 
 
 def read_any(plc_id: str | None = None) -> dict:
@@ -674,22 +693,19 @@ def read_and_base(plc_id: str | None = None) -> dict:
     r = read_any(pid)
     r.pop("_progs", None)
     b = make_base(r["folder"], plc_id=pid)
-    w = start_work(b["base"]) if _cfg(pid)["own"] else None
+    w = start_work(b["base"], plc_id=pid)
     return {"read": r, "base": b, "work": w}
 
 
 def status(plc_id: str | None = None) -> dict:
-    import core
     import ladder_tools
-    c = ladder_tools.cfg()
     p = _cfg(plc_id)
+    tg = ladder_tools.target(p["id"])
     snap = latest(plc_id=p["id"])
-    st = core.load_cfg().get("plc_state", {}).get(p["id"], {})
     return {"plc": p["id"], "own": p["own"], "plcs": [{k: x.get(k) for k in ("id", "name", "host", "port", "own", "note")}
                                                       for x in plcs()],
-            "template": c["template"] if p["own"] else st.get("base", ""),
-            "base_verified": c.get("base_verified") if p["own"] else (
-                {"file": Path(st["base"]).name, "at": st.get("at"), "param": "same"} if st.get("base") else None),
+            "prefix": tg["prefix"], "gxw_dir": str(tg["gxw_dir"]), "work_dir": str(tg["work"]),
+            "template": str(tg["template"] or ""), "base_verified": tg["verified"] or None,
             "latest_read": str(snap) if snap else "", "mc": f"{p['host']}:{p['port'] or '-'}",
             "inbox": str(p["inbox"]), "inbox_new": str(newest_inbox_gxw(p["id"]) or "")}
 

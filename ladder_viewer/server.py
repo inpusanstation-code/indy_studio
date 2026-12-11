@@ -67,7 +67,7 @@ class State:
 
 
 S = State()
-VIEWER_VER = "2026-12-11b"      # Studio가 이 값으로 예전 코드로 떠 있는 뷰어를 알아보고 다시 켠다
+VIEWER_VER = "2026-12-11c"      # Studio가 이 값으로 예전 코드로 떠 있는 뷰어를 알아보고 다시 켠다
 SRV = {}
 
 
@@ -270,6 +270,8 @@ class H(BaseHTTPRequestHandler):
                             res.pop("_progs", None)
                         else:
                             res = plc_program.make_base(plc_id=pid)
+                            if req.get("start_work", True):
+                                res["work"] = plc_program.start_work(res["base"], plc_id=pid)
                     if u.path == "/api/plc/base":
                         st = S.cfg.setdefault("plc_state", {}).setdefault(pid, {})
                         st.update(base=res["base"], at=res.get("at", ""), source=res["base"])
@@ -308,6 +310,8 @@ class H(BaseHTTPRequestHandler):
                     states.setdefault(cur, {}).update(source=S.cfg.get("source", ""), comments=S.cfg.get("comments", ""))
                     st = states.get(p["id"], {})
                     S.cfg["plc"] = p["id"]
+                    import ladder_tools
+                    ladder_tools.use_target(p["id"])               # 작업본 폴더도 그 PLC 것(work_<ID>)
                     S.cfg["mc_host"] = p["host"]
                     S.cfg["mc_port"] = int(p.get("port") or 0)
                     S.cfg["values"] = "mc" if p.get("port") else "off"
@@ -426,6 +430,11 @@ def _watch_parent(srv):
 
 def main():
     core._utf8()
+    try:
+        import ladder_tools
+        ladder_tools.use_target(S.cfg.get("plc"))          # 작업본 폴더 = 고른 PLC 것
+    except Exception as e:  # noqa: BLE001
+        print(f"대상 PLC 작업본 폴더를 못 정함: {e}")
     port = int(S.cfg.get("port", 8780))
     ThreadingHTTPServer.allow_reuse_address = False      # Windows에서는 True면 같은 포트에 서버가 둘 뜬다
     try:

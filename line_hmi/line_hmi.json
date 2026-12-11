@@ -1,0 +1,12 @@
+{
+  "port": 8100,
+  "host": "0.0.0.0",
+  "poll_s": 1.0,
+  "stations": [
+    {"key": "st1", "name": "ST1 차체 조립", "url": "/st1/", "state": "http://192.168.3.11:8077/state", "w": 1024, "h": 768, "overview": true},
+    {"key": "st2", "name": "ST2 파워팩 조립", "url": "http://192.168.3.36:8102/", "state": "http://192.168.3.36:8102/api/st2/values", "w": 1024, "h": 768, "overview": true},
+    {"key": "st3", "name": "ST3 최종 검사", "url": "http://192.168.3.41:8080/panel", "state": "http://192.168.3.41:8080/api/state", "w": 1024, "h": 768, "overview": true},
+    {"key": "st1mon", "name": "ST1 모니터", "url": "http://192.168.3.11:8077/", "state": "", "w": 1280, "h": 800, "overview": false},
+    {"key": "main", "name": "MAIN 통신 모니터", "url": "", "state": "", "w": 1280, "h": 800, "overview": false}
+  ]
+}

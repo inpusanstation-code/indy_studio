@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>K2 라인 통합 HMI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#141b20; --panel:#1e282f; --line:#33424c; --ink:#e8eef2; --sub:#93a4ae; --acc:#3aa0d8; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:"Malgun Gothic","맑은 고딕",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:16px; padding:8px 14px; background:#0e1418; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; font-weight:700; }
+  header .clock { margin-left:auto; color:var(--sub); font-variant-numeric:tabular-nums; }
+  #cards { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; padding:8px 10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-left:6px solid #7f8c8d; border-radius:6px; padding:6px 10px; cursor:pointer; min-width:0; }
+  .card:hover { border-color:var(--acc); }
+  .card .top { display:flex; align-items:baseline; gap:8px; }
+  .card .nm { font-weight:700; }
+  .card .st { font-weight:700; margin-left:auto; }
+  .card .ln { color:var(--sub); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card .al { color:#f5b041; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-height:17px; }
+  nav { display:flex; gap:4px; padding:0 10px; border-bottom:1px solid var(--line); }
+  nav button { background:none; border:none; color:var(--sub); font:inherit; font-size:15px; padding:8px 16px; cursor:pointer; border-bottom:3px solid transparent; }
+  nav button.on { color:var(--ink); border-bottom-color:var(--acc); font-weight:700; }
+  nav button:disabled { opacity:.4; cursor:default; }
+  #stage { flex:1; position:relative; min-height:0; }
+  .cell { position:absolute; overflow:hidden; background:#000; border:1px solid var(--line); border-radius:4px; }
+  .cell iframe { border:0; position:absolute; left:0; top:0; transform-origin:0 0; background:#fff; }
+  .cell .cap { position:absolute; left:0; right:0; top:0; height:24px; background:rgba(14,20,24,.85); font-size:13px; padding:3px 8px; z-index:2; }
+  .cell .shield { position:absolute; inset:0; z-index:3; cursor:zoom-in; }
+  .cell.hide { display:none; }
+  .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--sub); text-align:center; line-height:1.7; }
+  .foot { color:var(--sub); font-size:12px; padding:4px 12px; border-top:1px solid var(--line); }
+</style>
+</head>
+<body>
+<header><h1>K2 라인 통합 HMI</h1><span id="hint" style="color:var(--sub);font-size:13px">전체 보기는 보기만 됩니다 · 조작은 역 탭에서 (각 역 HMI 규칙 그대로)</span><span class="clock" id="clock"></span></header>
+<div id="cards"></div>
+<nav id="tabs"></nav>
+<div id="stage"></div>
+<div class="foot" id="foot">각 역 화면은 원래 HMI 주소를 그대로 띄웁니다. 요약은 이 PC의 통합 서버가 1초마다 읽기만 합니다.</div>
+<script>
+let ST = [], view = "all", frames = {};
+const $ = s => document.querySelector(s);
+
+async function init() {
+  ST = await (await fetch("/api/config", {cache:"no-store"})).json();
+  const tabs = $("#tabs");
+  const all = document.createElement("button"); all.textContent = "전체 보기"; all.dataset.k = "all"; tabs.appendChild(all);
+  for (const s of ST) {
+    const b = document.createElement("button"); b.textContent = s.name; b.dataset.k = s.key;
+    if (!s.url) { b.disabled = true; b.title = "주소 없음 (line_hmi.json에 url을 넣으면 열림)"; }
+    tabs.appendChild(b);
+    if (s.overview) {
+      const c = document.createElement("div"); c.className = "card"; c.id = "card_" + s.key;
+      c.innerHTML = `<div class="top"><span class="nm">${s.name}</span><span class="st">…</span></div><div class="ln step"></div><div class="ln det"></div><div class="al"></div>`;
+      c.onclick = () => show(s.key); $("#cards").appendChild(c);
+    }
+    if (s.url) {
+      const cell = document.createElement("div"); cell.className = "cell";
+      cell.innerHTML = `<div class="cap">${s.name} · ${s.url}</div><iframe src="${s.url}" width="${s.w}" height="${s.h}"></iframe><div class="shield" title="눌러서 크게 보기 (조작 가능)"></div>`;
+      cell.querySelector(".shield").onclick = () => show(s.key);
+      $("#stage").appendChild(cell); frames[s.key] = cell;
+    }
+  }
+  tabs.onclick = e => { const k = e.target.dataset && e.target.dataset.k; if (k && !e.target.disabled) show(k); };
+  window.onresize = layout;
+  show(location.hash.slice(1) || "all");
+  poll(); setInterval(poll, 1000);
+  setInterval(() => $("#clock").textContent = new Date().toLocaleString("ko-KR", {hour12:false}), 1000);
+}
+
+function show(k) {
+  if (k !== "all" && !frames[k]) k = "all";
+  view = k; history.replaceState(null, "", "#" + k);
+  for (const b of $("#tabs").children) b.classList.toggle("on", b.dataset.k === k);
+  layout();
+}
+
+function layout() {
+  const stage = $("#stage"), W = stage.clientWidth, H = stage.clientHeight, gap = 8;
+  const old = stage.querySelector(".empty"); if (old) old.remove();
+  const keys = Object.keys(frames).filter(k => (ST.find(x => x.key === k) || {}).overview);
+  for (const [k, cell] of Object.entries(frames)) {
+    const s = ST.find(x => x.key === k), ifr = cell.querySelector("iframe");
+    let box = null;
+    if (view === "all") {
+      const i = keys.indexOf(k);
+      if (i >= 0) { const n = keys.length, cw = (W - gap * (n + 1)) / n; box = {x: gap + i * (cw + gap), y: gap, w: cw, h: H - gap * 2}; }
+    } else if (view === k) box = {x: 0, y: 0, w: W, h: H};
+    cell.classList.toggle("hide", !box);
+    if (!box) continue;
+    Object.assign(cell.style, {left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px"});
+    const full = view === k;
+    cell.querySelector(".shield").style.display = full ? "none" : "";
+    cell.querySelector(".cap").style.display = full ? "none" : "";
+    const top = full ? 0 : 24, aw = box.w, ah = box.h - top;
+    const sc = Math.min(aw / s.w, ah / s.h, full ? 10 : 1);
+    if (full && !s.overview) { ifr.style.transform = ""; ifr.width = aw; ifr.height = ah; ifr.style.left = "0px"; ifr.style.top = "0px"; continue; }
+    ifr.width = s.w; ifr.height = s.h;
+    ifr.style.transform = `scale(${sc})`;
+    ifr.style.left = Math.max(0, (aw - s.w * sc) / 2) + "px";
+    ifr.style.top = top + (full ? Math.max(0, (ah - s.h * sc) / 2) : 0) + "px";
+  }
+  if (!Object.keys(frames).length) stage.insertAdjacentHTML("beforeend", `<div class="empty">line_hmi.json에 역 HMI 주소가 없습니다.</div>`);
+}
+
+async function poll() {
+  let d = {};
+  try { d = await (await fetch("/api/summary", {cache:"no-store"})).json(); }
+  catch (e) { $("#foot").textContent = "통합 서버 응답 없음 (line_hmi.py가 꺼졌는지 확인)"; return; }
+  for (const s of ST) {
+    const c = document.getElementById("card_" + s.key); if (!c) continue;
+    const v = d[s.key];
+    if (!v) { c.querySelector(".st").textContent = "확인 중"; continue; }
+    const stale = v.age_s > 5;
+    c.style.borderLeftColor = stale ? "#7f8c8d" : (v.color || "#7f8c8d");
+    c.querySelector(".st").textContent = stale ? "갱신 끊김" : v.status;
+    c.querySelector(".st").style.color = stale ? "#93a4ae" : (v.color || "");
+    c.querySelector(".step").textContent = v.ok ? (v.step || "") : "HMI 서버에 연결 안 됨";
+    c.querySelector(".det").textContent = v.ok ? (v.detail || "") : (v.err || "");
+    c.querySelector(".al").textContent = v.alarm || "";
+    c.title = `읽은 시각 ${v.at} · 응답 ${v.ms || "-"} ms`;
+  }
+  $("#foot").textContent = "각 역 화면은 원래 HMI 주소를 그대로 띄웁니다. 요약은 이 PC의 통합 서버가 1초마다 읽기만 합니다. 마지막 갱신 " + new Date().toLocaleTimeString("ko-KR", {hour12:false});
+}
+init();
+</script>
+</body>
+</html>

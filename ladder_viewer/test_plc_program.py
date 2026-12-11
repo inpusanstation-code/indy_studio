@@ -127,10 +127,12 @@ def main():
     core.CFG_PATH = tmp / "config.json"          # 진짜 뷰어 설정은 건드리지 않음
     core.WORK = tmp / "work"
     core.WORK.mkdir()
+    ladder_tools.OWN_WORK = core.WORK
+    ladder_tools.BASE = tmp                      # 다른 PLC 작업본 work_<ID>도 임시 폴더에
     (core.WORK / "ST2_HS.txt").write_text("; 예전 작업본\nLD X10\nOUT Y20\n", encoding="utf-8")
     plc_program._cfg = lambda plc_id=None: {"id": "PLC30", "own": True, "host": "127.0.0.1", "port": plc.port,
                                             "gxw_dir": gdir, "inbox": gdir / "plc_read",
-                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
+                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV", "prefix": "ST2"}
 
     r = plc_program.read_plc()
     ps = r.pop("_progs")
@@ -190,10 +192,12 @@ def test_import(tmp: Path, tmpl: Path, changed: Path, qpa: bytes):
     saved = gdir / "plc_read" / "PLC30_read.gxw"
     plc_program.replace_param(changed, saved, qpa)          # 'GX Works2가 PLC에서 읽은 파일' = ALM 다름 + 파라미터 다름
     plc = FakePlc(None)
-    ladder_tools.CFG_FILE.write_text(json.dumps({"gxw_dir": str(gdir), "template": str(gdir / tmpl.name)}), "utf-8")
+    g3 = tmp / "ST3_gxw"
+    ladder_tools.CFG_FILE.write_text(json.dumps({"gxw_dir": str(gdir), "template": str(gdir / tmpl.name),
+                                                 "targets": {"PLC40": {"gxw_dir": str(g3)}}}), "utf-8")
     plc_program._cfg = lambda plc_id=None: {"id": "PLC30", "own": True, "host": "127.0.0.1", "port": plc.port,
                                             "gxw_dir": gdir, "inbox": gdir / "plc_read",
-                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
+                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV", "prefix": "ST2"}
     try:
         plc_program.read_plc()
         raise AssertionError("C059인데 읽혔다")
@@ -214,22 +218,50 @@ def test_import(tmp: Path, tmpl: Path, changed: Path, qpa: bytes):
         os_err = str(e)
     assert os_err and "plc_read" in os_err, os_err
 
-    # 다른 팀 PLC: 가져오기 → 보기용 기준만 (작업본·ST2 본 파일은 그대로)
+    # 다른 팀 PLC(PLC40=ST3): 가져오기 → 그 PLC 본 파일 → 작업본 work_PLC40 → AI 도구로 고쳐 ST3_*.gxw (ST2 것은 그대로)
     other = tmp / "PLC_read" / "PLC40"
     other.mkdir(parents=True)
     shutil.copy2(tmpl, other / "ST3read.gxw")
     before = ladder_tools.cfg()["template"]
+    st2_work = sorted(p.name for p in core.WORK.glob("*.txt"))
     plc_program._cfg = lambda plc_id=None: ({"id": "PLC40", "own": False, "host": "127.0.0.1", "port": plc.port,
-                                             "gxw_dir": gdir, "inbox": other, "template": before, "cpu": "Q03UDV"}
+                                             "gxw_dir": g3, "inbox": other, "template": "", "cpu": "Q03UDV",
+                                             "prefix": "ST3"}
                                             if plc_id == "PLC40" else {"id": "PLC30", "own": True, "host": "127.0.0.1",
                                             "port": plc.port, "gxw_dir": gdir, "inbox": gdir / "plc_read",
-                                            "template": before, "cpu": "Q03UDV"})
+                                            "template": before, "cpu": "Q03UDV", "prefix": "ST2"})
     r4 = plc_program.read_any("PLC40")
     assert Path(r4["copy"]).parent == other and Path(r4["copy"]).name.startswith("PLC40_PLCRead_"), r4["copy"]
     b4 = plc_program.make_base(plc_id="PLC40")
-    print("PLC40 보기:", b4["base"], b4["log"])
-    assert b4["base"] == r4["copy"] and ladder_tools.cfg()["template"] == before
-    assert not list(gdir.glob("PLC40*"))                    # ST2_gxw에는 아무것도 안 생김
+    w4 = plc_program.start_work(b4["base"], plc_id="PLC40")
+    print("PLC40 본 파일:", b4["base"], w4["work_dir"], w4["work"])
+    assert Path(b4["base"]).parent == g3 and Path(b4["base"]).name.startswith("ST3_PLCRead_"), b4["base"]
+    assert ladder_tools.cfg()["template"] == before and ladder_tools.cfg()["targets"]["PLC40"]["template"] == b4["base"]
+    assert Path(w4["work_dir"]) == tmp / "work_PLC40" and "ST2_ALM" in w4["work"]
+    assert not list(gdir.glob("PLC40*")) and not list(gdir.glob("ST3*"))
+    vc = core.load_cfg()
+    vc["plc"] = "PLC40"
+    core.save_cfg(vc)
+    lp = ladder_tools.call("list_programs", {})
+    assert lp["target"]["plc"] == "PLC40" and lp["target"]["other_team"], lp["target"]
+    txt = ladder_tools.call("read_program", {"name": "ST2_ALM"})["text"].replace("\nEND", "\nLD SM400\nOUT M3997\nEND", 1)
+    ladder_tools.call("write_program", {"name": "ST2_ALM", "text": txt, "reason": "시험"})
+    assert "M3997" in (tmp / "work_PLC40" / "ST2_ALM.txt").read_text(encoding="utf-8")
+    assert sorted(p.name for p in core.WORK.glob("*.txt")) == st2_work or core.WORK == tmp / "work_PLC40"
+    g = ladder_tools.call("build_gxw", {"hint": "TestM3997"})
+    print("PLC40 새 .gxw:", g["path"], g["log"])
+    assert Path(g["path"]).parent == g3 and Path(g["path"]).name.startswith("ST3_TestM3997_"), g["path"]
+    assert plc_program.gxw_param(Path(g["path"])) == plc_program.gxw_param(Path(b4["base"]))   # 그 PLC 파라미터 그대로
+    assert "ST3_TestM3997_" in (g3 / "변경기록.txt").read_text(encoding="utf-8")
+    try:
+        ladder_tools.call("run_sim", {})
+        raise AssertionError("다른 PLC인데 시뮬레이터가 돌았다")
+    except ladder_tools.ToolError:
+        pass
+    vc["plc"] = "PLC30"
+    core.save_cfg(vc)
+    assert ladder_tools.call("list_programs", {})["target"]["plc"] == "PLC30"
+    assert core.WORK == tmp / "work"
 
 
 if __name__ == "__main__":

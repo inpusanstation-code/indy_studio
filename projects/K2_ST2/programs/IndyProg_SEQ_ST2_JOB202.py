@@ -3,7 +3,7 @@
 # 프로젝트 탭 '움직임 순서'에서 자동 생성한 파일입니다. 직접 고치면 다음 저장 때 덮어씁니다.
 # PT["이름"] = 프로젝트 교시점, IO["이름"] = 프로젝트 신호 주소 (실행할 때 채워짐)
 
-PROGRAM = {"name": "SEQ_ST2_JOB202", "kind": "program", "created": "2026-12-10T15:27:11", "project": "K2 ST2", "robot": "R2", "description": "덮개 얹기"}
+PROGRAM = {"name": "SEQ_ST2_JOB202", "kind": "program", "created": "2026-12-11T10:27:31", "project": "K2 ST2", "robot": "R2", "description": "덮개 얹기"}
 
 
 def build(p):

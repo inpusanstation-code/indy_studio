@@ -1,8 +1,25 @@
 {
+  "source": "D:\\HSJ\\Project\\PLC_read\\PLC40",
+  "comments": "",
   "cpu": "Q03UDV",
-  "values": "mc",
+  "values": "relay",
   "relay_path": "\\\\192.168.3.36\\ST2_HMI\\plc30.dat",
-  "mc_host": "192.168.3.30",
+  "mc_host": "192.168.3.40",
   "mc_port": 5100,
-  "port": 8780
+  "port": 8780,
+  "plc_state": {
+    "PLC30": {
+      "source": "D:\\HSJ\\Project\\indy_studio\\ladder_viewer\\data",
+      "comments": "D:\\HSJ\\Project\\indy_studio\\ladder_viewer\\data\\ST2_디바이스코멘트.csv"
+    },
+    "PLC10": {
+      "source": "D:\\HSJ\\Project\\PLC_read\\PLC10",
+      "comments": ""
+    },
+    "PLC20": {
+      "source": "D:\\HSJ\\Project\\PLC_read\\PLC20",
+      "comments": ""
+    }
+  },
+  "plc": "PLC40"
 }

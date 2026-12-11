@@ -1,8 +1,10 @@
-"""래더 도구 — 대화창의 AI가 부르는 기능 모음 (Studio·뷰어 공용).
+r"""래더 도구 — 대화창의 AI가 부르는 기능 모음 (Studio·뷰어 공용).
 
 할 수 있는 것: 프로그램 보기, 작업본 고치기(고치기 전 자동 백업), 새 .gxw 만들기(새 이름으로만),
-시뮬레이터 시험, PLC30 값 읽기(읽기 전용), PLC30에 들어 있는 프로그램·파라미터 읽어 본 파일 맞추기(읽기 전용).
-기준(본 파일): ladder_tools.json의 template .gxw. [PLC에서 읽기]로 PLC와 같다고 검증된 파일이 들어간다.
+시뮬레이터 시험(ST2만), PLC 값 읽기(읽기 전용), PLC에 들어 있는 프로그램·파라미터 읽어 본 파일 맞추기(읽기 전용).
+대상 PLC는 뷰어에서 고른 PLC(config.json "plc"). PLC마다 본 파일·작업본·.gxw 폴더·이름·변경기록이 따로다:
+  PLC30(ST2): ladder_tools.json template, work\, ST2_gxw\ST2_<힌트>_날짜_시각.gxw
+  그 밖(다른 팀): ladder_tools.json targets[<ID>].template, work_<ID>\, <접두>_gxw\<접두>_<힌트>_날짜_시각.gxw (PLC10=ST1, PLC40=ST3)
 할 수 없는 것(일부러 없음): PLC에 쓰기, GX Works2 조작, 원본(data\\)·기존 .gxw 덮어쓰기.
 
     python ladder_tools.py <도구 이름> '<JSON 인자>'     (시험용)
@@ -26,6 +28,7 @@ from gxw_ladder.decoder import Instruction  # noqa: E402
 from gxw_ladder.ilcsv import parse_il_text  # noqa: E402
 
 CFG_FILE = BASE / "ladder_tools.json"
+OWN_WORK = BASE / "work"           # ST2(PLC30) 작업본. 다른 PLC는 work_<ID>
 DEFAULT_CFG = {
     "gxw_dir": r"D:\HSJ\Project\ST2_gxw",
     "template": r"D:\HSJ\Project\ST2_gxw\ST2_20261210d.gxw",   # 지금 PLC30에 들어 있는 파일 (c + DUMMY→ST2_SOLO)
@@ -39,6 +42,41 @@ SHOW_NAME = {"DUMMY_MAIN": "ST2_SOLO", "MOCK_GW": "GW"}
 
 class ToolError(Exception):
     pass
+
+
+def target(plc_id: str | None = None) -> dict:
+    """대상 PLC의 본 파일·작업본 폴더·.gxw 폴더·이름 접두 (PLC30 = 예전 ST2 설정 그대로)"""
+    import plc_program
+    try:
+        p = plc_program.plc_info(plc_id)
+    except plc_program.PlcReadError as e:
+        raise ToolError(str(e))
+    c = cfg()
+    if p.get("own"):
+        return {"id": p["id"], "own": True, "name": p.get("name", "ST2"), "prefix": "ST2", "host": p["host"],
+                "port": int(p.get("port") or 0), "gxw_dir": Path(c["gxw_dir"]), "template": Path(c["template"]),
+                "work": OWN_WORK, "verified": c.get("base_verified") or {}, "solo_name": c.get("solo_name")}
+    t = (c.get("targets") or {}).get(p["id"], {})
+    prefix = re.sub(r"[^A-Za-z0-9]", "", p.get("prefix") or p["id"]) or p["id"]
+    return {"id": p["id"], "own": False, "name": p.get("name", ""), "prefix": prefix, "host": p["host"],
+            "port": int(p.get("port") or 0),
+            "gxw_dir": Path(t.get("gxw_dir") or Path(DEFAULT_CFG["gxw_dir"]).parent / f"{prefix}_gxw"),
+            "template": Path(t["template"]) if t.get("template") else None,
+            "work": BASE / f"work_{p['id']}", "verified": t.get("base_verified") or {}, "solo_name": ""}
+
+
+def use_target(plc_id: str | None = None) -> dict:
+    """작업본 폴더(core.WORK)를 대상 PLC 것으로 맞춘다"""
+    tg = target(plc_id)
+    core.WORK = tg["work"]
+    return tg
+
+
+def set_target_base(plc_id: str, base: str, verified: dict) -> None:
+    """다른 팀 PLC의 본 파일(그 PLC에서 GX Works2로 읽어 온 .gxw) 기억"""
+    keep = json.loads(CFG_FILE.read_text(encoding="utf-8")) if CFG_FILE.exists() else {}
+    keep.setdefault("targets", {}).setdefault(plc_id, {}).update(template=str(base), base_verified=verified)
+    CFG_FILE.write_text(json.dumps(keep, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def cfg() -> dict:
@@ -61,31 +99,49 @@ _BASE_CACHE: dict = {}
 
 
 def _base_progs() -> dict | None:
-    """본 .gxw의 프로그램 {작업본 이름: 명령} (ST2_SOLO → DUMMY_MAIN). 본 파일이 없으면 None"""
-    t = Path(cfg()["template"])
-    if not t.exists():
+    """본 .gxw의 프로그램 {작업본 이름: 명령} (ST2는 ST2_SOLO → DUMMY_MAIN). 본 파일이 없으면 None"""
+    tg = target()
+    t = tg["template"]
+    if not t or not t.exists():
         return None
     key = (str(t), t.stat().st_mtime)
     if _BASE_CACHE.get("key") != key:
         from gxw_ladder.gxw import load_gxw
         from plc_program import work_key
-        _BASE_CACHE.update(key=key, progs={work_key(p.name): p.instructions for p in load_gxw(t).programs})
+        conv = work_key if tg["own"] else (lambda n: n.upper())
+        _BASE_CACHE.update(key=key, progs={conv(p.name): p.instructions for p in load_gxw(t).programs})
     return _BASE_CACHE["progs"]
 
 
 def _src() -> dict:
-    """기준 프로그램: 본 .gxw(PLC와 같은 것)가 있으면 그것, 없으면 data 폴더(GitHub CSV)"""
+    """기준 프로그램: 본 .gxw(PLC와 같은 것). ST2는 없으면 data 폴더(GitHub CSV)"""
     b = _base_progs()
-    return b if b else core.load_source(str(BASE / "data"))["programs"]
+    if b:
+        return b
+    tg = target()
+    if not tg["own"]:
+        import plc_program
+        raise ToolError(f"{tg['id']}의 본 파일이 아직 없습니다. " + plc_program.gx_steps(plc_program._cfg(tg["id"]))
+                        + " 그다음 plc_make_base로 그 파일을 본 파일로 정합니다")
+    return core.load_source(str(BASE / "data"))["programs"]
 
 
 def _base_label() -> str:
-    c = cfg()
-    v = c.get("base_verified") or {}
-    t = Path(c["template"]).name
+    tg = target()
+    v = tg["verified"]
+    t = tg["template"].name if tg["template"] else "(없음)"
+    who = f"{tg['id']}({tg['name']}{'' if tg['own'] else ', 다른 팀'})"
     if v.get("file") == t:
-        return f"본 파일 {t} (PLC30에서 {v.get('at', '')}에 읽은 것과 같음)"
-    return f"본 파일 {t} (PLC와 같은지 아직 확인 안 함 — plc_read로 확인)"
+        return f"{who} 본 파일 {t} ({tg['id']}에서 {v.get('at', '')}에 읽은 것과 같음)"
+    return f"{who} 본 파일 {t} (PLC와 같은지 아직 확인 안 함 — plc_read로 확인)"
+
+
+def _show(k: str) -> str:
+    return SHOW_NAME.get(k, k) if target()["own"] else k
+
+
+def _cands(k: str) -> list[str]:
+    return GXW_NAMES.get(k, [k]) if target()["own"] else [k]
 
 
 def _ins(seq):
@@ -98,7 +154,7 @@ def _prog(name: str) -> str:
         if name.upper() == k.upper():
             return k
     for k in progs:
-        if name.upper() in (SHOW_NAME.get(k, "").upper(), *[n.upper() for n in GXW_NAMES.get(k, [])]):
+        if name.upper() in (_show(k).upper(), *[n.upper() for n in _cands(k)]):
             return k
     raise ToolError(f"프로그램 '{name}'이(가) 없습니다. 있는 것: {', '.join(progs)}")
 
@@ -107,12 +163,20 @@ def _prog(name: str) -> str:
 def list_programs() -> dict:
     """프로그램 목록과 작업본이 기준(본 파일)과 다른지"""
     out = []
+    tg = target()
     for k, ins in _src().items():
         w = core.load_work(k)
-        out.append({"name": k, "gxw_name": SHOW_NAME.get(k, k), "instructions": len(_ins(w or ins)),
+        out.append({"name": k, "gxw_name": _show(k), "instructions": len(_ins(w or ins)),
                     "work_copy": w is not None, "changed": w is not None and _ins(w) != _ins(ins)})
-    return {"base": _base_label(), "programs": out,
-            "run_order_in_plc": ["ST2_SOLO", "ST2_ALM", "ST2_HS", "ST2_SEQ", "ST2_GW", "ST2_OUT"]}
+    res = {"target": {"plc": tg["id"], "name": tg["name"], "other_team": not tg["own"], "host": tg["host"],
+                      "gxw_prefix": tg["prefix"], "gxw_dir": str(tg["gxw_dir"]), "work_dir": str(tg["work"])},
+           "base": _base_label(), "programs": out}
+    if tg["own"]:
+        res["run_order_in_plc"] = ["ST2_SOLO", "ST2_ALM", "ST2_HS", "ST2_SEQ", "ST2_GW", "ST2_OUT"]
+    else:
+        res["note"] = ("다른 팀 PLC: 시뮬레이터 없음. 실행 순서·디바이스 뜻은 프로그램을 읽어 확인. "
+                       "만든 .gxw는 그 팀과 확인 후 사람이 직접 PLC에 씀")
+    return res
 
 
 def read_program(name: str, original: bool = False) -> dict:
@@ -171,14 +235,14 @@ def _safe_name(s: str) -> str:
     return s[:60]
 
 
-def gxw_name(out_dir: Path, hint: str) -> str:
-    """ST2_<고친 내용 힌트>_YYYYMMDD_HHMM — 같은 이름이 있으면 _2, _3 …"""
+def gxw_name(out_dir: Path, hint: str, prefix: str = "ST2") -> str:
+    """<접두>_<고친 내용 힌트>_YYYYMMDD_HHMM (ST2·ST1·ST3…) — 같은 이름이 있으면 _2, _3 …"""
     if re.search(r"[^\x00-\x7f]", hint or ""):
         raise ToolError("hint는 영어로만 (GX Works2가 한글 파일 이름을 잘 못 읽음). 예: OutExtend2s")
     h = re.sub(r"[^A-Za-z0-9_-]+", "_", (hint or "").strip()).strip("_")[:20].strip("_")
     if not h:
         raise ToolError("파일 이름에 넣을 고친 내용 힌트(hint)를 영어로 주세요. 예: OutExtend2s")
-    base = f"ST2_{h}_{datetime.now():%Y%m%d_%H%M}"
+    base = f"{prefix}_{h}_{datetime.now():%Y%m%d_%H%M}"
     name, k = base, 2
     while (out_dir / (name + ".gxw")).exists():
         name, k = f"{base}_{k}", k + 1
@@ -186,11 +250,14 @@ def gxw_name(out_dir: Path, hint: str) -> str:
 
 
 def set_base(file_name: str) -> dict:
-    """사용자가 'PLC에 넣었다'고 말한 .gxw를 다음 만들기의 본 파일로 정한다"""
-    c = cfg()
-    f = Path(c["gxw_dir"]) / (Path(file_name).stem + ".gxw")
+    """사용자가 'PLC에 넣었다'고 말한 .gxw를 다음 만들기의 본 파일로 정한다 (대상 PLC 것)"""
+    tg = target()
+    f = tg["gxw_dir"] / (Path(file_name).stem + ".gxw")
     if not f.exists():
         raise ToolError(f"파일이 없습니다: {f}")
+    if not tg["own"]:
+        set_target_base(tg["id"], str(f), {})
+        return {"base": str(f), "msg": f"{tg['id']}: 다음부터 이 파일에 고친 부분을 더해 만듭니다"}
     keep = json.loads(CFG_FILE.read_text(encoding="utf-8")) if CFG_FILE.exists() else {}
     keep["template"] = str(f)
     CFG_FILE.write_text(json.dumps(keep, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -202,13 +269,13 @@ def build_gxw(hint: str) -> dict:
     본 파일에 없는 새 설명문(NOTE)은 뺀다 — GX Works2가 '명령 코드 이상'으로 보는 일이 있었다."""
     from gxwp.gxw import load_gxw
     from gxwp.gxwwrite import GxwWriteError, write_gxw
-    c = cfg()
-    tmpl = Path(c["template"])
-    if not tmpl.exists():
-        raise ToolError(f"본 .gxw가 없습니다: {tmpl}")
-    out_dir = Path(c["gxw_dir"])
+    tg = target()
+    tmpl = tg["template"]
+    if not tmpl or not tmpl.exists():
+        raise ToolError(f"{tg['id']} 본 .gxw가 없습니다: {tmpl or '(아직 안 정함)'} — plc_read·plc_make_base 먼저")
+    out_dir = tg["gxw_dir"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / (gxw_name(out_dir, hint) + ".gxw")
+    out = out_dir / (gxw_name(out_dir, hint, tg["prefix"]) + ".gxw")
     if out.exists():
         raise ToolError(f"이미 있는 파일입니다 (덮어쓰지 않음): {out.name} — 다른 이름을 주세요")
     t_progs = {p.name: p for p in load_gxw(tmpl).programs}
@@ -245,7 +312,7 @@ def build_gxw(hint: str) -> dict:
             log.append("바뀐 프로그램이 없어 본 파일을 그대로 복사")
         else:
             shutil.copy2(cur, out)
-        sn = c.get("solo_name")
+        sn = tg.get("solo_name")
         if sn and "DUMMY" in {p.name for p in load_gxw(out).programs}:
             from rename_gxw_program import rename_program
             rename_program(out, out, "DUMMY", sn)
@@ -257,31 +324,36 @@ def build_gxw(hint: str) -> dict:
     progs = {p.name: len(p.instructions) for p in load_gxw(out).programs}
     try:
         with open(out_dir / "변경기록.txt", "a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  파라미터 본 파일 그대로  바뀐 프로그램 "
-                    f"{', '.join(SHOW_NAME.get(k, k) for k in todo) or '없음'}  — {hint}\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  {tg['id']}  본 파일 {tmpl.name}  파라미터 본 파일 그대로  바뀐 프로그램 "
+                    f"{', '.join(_show(k) for k in todo) or '없음'}  — {hint}\n")
     except OSError:
         pass
-    v = c.get("base_verified") or {}
+    v = tg["verified"]
     if v.get("file") != tmpl.name:
-        log.append(f"주의: 본 파일 {tmpl.name}이(가) PLC30과 같은지 확인되지 않았습니다 (plc_read로 확인 권장)")
+        log.append(f"주의: 본 파일 {tmpl.name}이(가) {tg['id']}과(와) 같은지 확인되지 않았습니다 (plc_read로 확인 권장)")
     elif v.get("param") != "same":
         log.append("주의: 파라미터가 PLC와 같은지 확인하지 못했습니다 — GX Works2에서 파라미터(이더넷 포트) 확인")
     return {"path": str(out), "base": _base_label(), "programs": progs, "log": log, "dropped_notes": dropped[:20],
-            "next": "GX Works2에서 열고 [도구]→[프로그램 체크]. 'MAIN·ST2와 2중 코일'과 ST2_SEQ M3150은 원래 있던 경고. "
-                    "PLC 쓰기는 사람이 직접(STOP 상태에서 파라미터+프로그램)."}
+            "next": ("GX Works2에서 열고 [도구]→[프로그램 체크]. 'MAIN·ST2와 2중 코일'과 ST2_SEQ M3150은 원래 있던 경고. "
+                     "PLC 쓰기는 사람이 직접(STOP 상태에서 파라미터+프로그램).") if tg["own"] else
+                    (f"GX Works2에서 열고 [도구]→[프로그램 체크]. {tg['id']}은(는) 다른 팀 PLC라 그 팀과 내용을 확인한 뒤 "
+                     "사람이 직접 PLC에 씀(Studio는 쓰지 않음).")}
 
 
 def _gname(k: str, t_progs: dict) -> str | None:
-    for c in GXW_NAMES.get(k, [k]):
+    for c in _cands(k):
         if c in t_progs:
             return c
-    return None
+    up = {n.upper(): n for n in t_progs}
+    return up.get(k.upper())
 
 
 # ---------------------------------------------------------------- 시뮬레이터
 def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) -> dict:
     """가상 라인(센서·컨베이어 모형)에 작업본 래더를 돌린다. 시나리오: 정상_단독, 정상_연계, 팔레트_없음, 도중_걸림, X12_고장, 검사_NG"""
     import sim
+    if not target()["own"]:
+        raise ToolError(f"{target()['id']}은(는) 시뮬레이터 모형이 없습니다(ST2만). 바뀐 줄은 diff_program으로 확인")
     sim.BASE_PROGS = _base_progs()
     pick = [s for s in sim.SCENARIOS if not scenarios or s.name in scenarios]
     if not pick:
@@ -299,16 +371,19 @@ def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) 
 
 # ---------------------------------------------------------------- PLC 값 (읽기 전용)
 def read_plc(devices: list[str]) -> dict:
-    """PLC30 디바이스 값을 읽기만 한다 (예: D200, D212, X10, Y20, M3000, T213)"""
+    """대상 PLC 디바이스 값을 읽기만 한다 (예: D200, D212, X10, Y20, M3000, T213)"""
     devs = [d.strip().upper() for d in devices if str(d).strip()][:120]
     if not devs:
         raise ToolError("읽을 디바이스를 주세요")
     c = cfg()
+    tg = target()
+    if not tg["port"]:
+        raise ToolError(f"{tg['id']}은(는) MC 포트가 없어 값을 읽을 수 없습니다")
     vals, how = None, ""
     try:
         import urllib.request
         with urllib.request.urlopen(c["viewer_url"] + "/api/state", timeout=3) as r:      # 뷰어가 다른 PLC를 보고 있으면 거치지 않음
-            if json.loads(r.read().decode("utf-8")).get("cfg", {}).get("mc_host") not in (None, "192.168.3.30"):
+            if json.loads(r.read().decode("utf-8")).get("cfg", {}).get("mc_host") not in (None, tg["host"]):
                 raise RuntimeError("뷰어가 다른 PLC를 보는 중")
         req = urllib.request.Request(c["viewer_url"] + "/api/values", data=json.dumps({"devs": devs}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
@@ -319,17 +394,15 @@ def read_plc(devices: list[str]) -> dict:
     except Exception:  # noqa: BLE001
         pass
     if vals is None:
-        import plc_program
-        p30 = plc_program.plc_info(plc_program.OWN)           # 뷰어가 다른 PLC를 골라 놓아도 AI는 PLC30만
-        src = core.McSource(p30["host"], int(p30["port"]))
+        src = core.McSource(tg["host"], tg["port"])
         try:
-            vals, how = src.read(devs), f"MC 직접 읽기 {p30['host']}:{p30['port']}"
+            vals, how = src.read(devs), f"MC 직접 읽기 {tg['id']} {tg['host']}:{tg['port']}"
         finally:
             src.close()
     try:
         import explain_ko
-        enums = explain_ko.ENUMS
-        steps = explain_ko.STEPS
+        enums = explain_ko.ENUMS if tg["own"] else {}
+        steps = explain_ko.STEPS if tg["own"] else {}
     except Exception:  # noqa: BLE001
         enums, steps = {}, {}
     meaning = {}
@@ -360,26 +433,30 @@ def _via_viewer(path: str, body: dict) -> dict | None:
 
 
 def plc_read() -> dict:
-    """PLC30 프로그램 메모리의 프로그램·파라미터를 읽어(MC 파일 읽기) 본 파일과 비교한다. PLC에 쓰지 않는다."""
-    return _via_viewer("/api/plc/read", {"plc": "PLC30"}) or plc_read_local()
+    """대상 PLC의 프로그램·파라미터를 읽어 본 파일과 비교한다. PLC에 쓰지 않는다."""
+    pid = target()["id"]
+    return _via_viewer("/api/plc/read", {"plc": pid}) or plc_read_local(pid)
 
 
 def plc_make_base(start_work: bool = True) -> dict:
     """가장 최근에 PLC에서 읽은 것과 똑같은 .gxw를 본 파일로 정한다(다르면 ST2_PLCRead_날짜_시각.gxw를 새로 만듦).
     start_work=true면 작업본도 그 본 파일 내용으로 다시 시작(이전 작업본은 work\\_backup)."""
-    return _via_viewer("/api/plc/base", {"start_work": start_work, "plc": "PLC30"}) or plc_make_base_local(start_work)
+    pid = target()["id"]
+    return (_via_viewer("/api/plc/base", {"start_work": start_work, "plc": pid})
+            or plc_make_base_local(start_work, pid))
 
 
-def plc_read_local() -> dict:
+def plc_read_local(plc_id: str | None = None) -> dict:
     import plc_program
+    tg = target(plc_id or plc_program.OWN)
     try:
-        r = plc_program.read_any(plc_program.OWN)          # MC 파일 읽기, 안 되면 GX Works2로 읽어 plc_read\\ 에 저장한 .gxw
+        r = plc_program.read_any(tg["id"])          # MC 파일 읽기, 안 되면 GX Works2로 읽어 저장한 .gxw
     except plc_program.PlcReadError as e:
         raise ToolError(str(e))
     progs = r.pop("_progs")
-    t = Path(cfg()["template"])
-    out = dict(r, base=t.name)
-    if t.exists():
+    t = tg["template"]
+    out = dict(r, plc=tg["id"], base=t.name if t else "")
+    if t and t.exists():
         cmp = plc_program.compare(progs, t)
         qpa = Path(r["folder"]) / "PARAM.QPA"
         out["compare"] = [{k: v for k, v in x.items() if k != "diff" or len(v) < 3000} for x in cmp["rows"]]
@@ -389,12 +466,13 @@ def plc_read_local() -> dict:
     return out
 
 
-def plc_make_base_local(start_work: bool = True) -> dict:
+def plc_make_base_local(start_work: bool = True, plc_id: str | None = None) -> dict:
     import plc_program
+    pid = target(plc_id or plc_program.OWN)["id"]
     try:
-        b = plc_program.make_base(plc_id=plc_program.OWN)
+        b = plc_program.make_base(plc_id=pid)
         if start_work:
-            b["work"] = plc_program.start_work(b["base"])
+            b["work"] = plc_program.start_work(b["base"], plc_id=pid)
     except plc_program.PlcReadError as e:
         raise ToolError(str(e))
     return b
@@ -402,23 +480,25 @@ def plc_make_base_local(start_work: bool = True) -> dict:
 
 # ---------------------------------------------------------------- 도구 목록 (AI에게 보여 줌)
 TOOLS = {
-    "list_programs": (list_programs, "ST2 래더 프로그램 목록, 기준(본 파일, PLC와 같은지 표시), 작업본이 기준과 다른지, PLC 실행 순서",
+    "list_programs": (list_programs, "지금 대상 PLC(target: 사용자가 [래더] 탭에서 고른 PLC)와 그 래더 프로그램 목록, 기준(본 파일, PLC와 같은지), "
+                      "작업본이 기준과 다른지. 일을 시작할 때 먼저 부른다",
                       {}),
     "read_program": (read_program, "프로그램 하나를 IL 글(한 줄에 명령 하나, ';' 뒤는 메모)로 읽는다. 작업본이 없으면 기준. original=true면 기준(본 파일)",
                      {"name": {"type": "string"}, "original": {"type": "boolean"}}),
     "diff_program": (diff_program, "기준(본 파일) 대비 작업본에서 바뀐 줄", {"name": {"type": "string"}}),
     "write_program": (write_program, "프로그램 작업본을 통째로 바꾼다(자동 백업). text는 read_program 형식의 전체 글",
                       {"name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"}}),
-    "run_sim": (run_sim, "가상 라인 시뮬레이터로 작업본 시험. scenarios 생략하면 전부",
+    "run_sim": (run_sim, "가상 라인 시뮬레이터로 작업본 시험(ST2=PLC30만). scenarios 생략하면 전부",
                 {"scenarios": {"type": "array", "items": {"type": "string"}}, "compare_original": {"type": "boolean"}}),
-    "build_gxw": (build_gxw, "작업본으로 새 .gxw 파일을 만든다. 이름은 ST2_<hint>_날짜_시각. hint는 고친 내용을 20자 안의 "
-                  "짧은 영어로(예: OutExtend2s, X100Wait1s, 한글 금지). 지금 본 파일(PLC에 들어 있는 것)에 바뀐 프로그램만 넣는다. "
-                  "ST2_gxw\\변경기록.txt에 한 줄 남긴다. PLC에는 쓰지 않는다", {"hint": {"type": "string"}}),
+    "build_gxw": (build_gxw, "작업본으로 새 .gxw 파일을 만든다. 이름은 <접두>_<hint>_날짜_시각 (PLC30=ST2, PLC10=ST1, PLC40=ST3). "
+                  "hint는 고친 내용을 20자 안의 짧은 영어로(예: OutExtend2s, X100Wait1s, 한글 금지). 지금 본 파일(PLC에 들어 있는 것)에 "
+                  "바뀐 프로그램만 넣는다(파라미터 그대로). 그 PLC .gxw 폴더의 변경기록.txt에 한 줄 남긴다. PLC에는 쓰지 않는다",
+                  {"hint": {"type": "string"}}),
     "set_base": (set_base, "사용자가 어떤 .gxw를 PLC에 썼다고 분명히 말했을 때만, 그 파일을 다음 만들기의 본 파일로 정한다",
                  {"file_name": {"type": "string"}}),
-    "read_plc": (read_plc, "PLC30 디바이스 값을 읽기만 한다", {"devices": {"type": "array", "items": {"type": "string"}}}),
-    "plc_read": (plc_read, "PLC30에 지금 들어 있는 프로그램·파라미터를 읽어(읽기 전용) 본 파일과 같은지 비교한다. "
-                 "PLC30은 MC로 프로그램을 못 내주므로, 사용자가 GX Works2 [PLC 읽기] 후 ST2_gxw\\plc_read\\ 에 저장한 가장 새 .gxw를 가져온다. "
+    "read_plc": (read_plc, "대상 PLC 디바이스 값을 읽기만 한다", {"devices": {"type": "array", "items": {"type": "string"}}}),
+    "plc_read": (plc_read, "대상 PLC에 지금 들어 있는 프로그램·파라미터를 읽어(읽기 전용) 본 파일과 같은지 비교한다. "
+                 "PLC들은 MC로 프로그램을 못 내주므로, 사용자가 GX Works2 [PLC 읽기] 후 그 PLC의 plc_read 폴더에 저장한 가장 새 .gxw를 가져온다. "
                  "그런 파일이 없으면 오류에 사용자가 할 일이 적혀 있으니 그대로 안내한다", {}),
     "plc_make_base": (plc_make_base, "최근 PLC 읽기 결과와 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고 작업본을 거기서 다시 시작한다. "
                       "작업본의 고친 내용이 사라지므로(백업은 됨) 사용자가 PLC 기준으로 다시 시작하자고 했을 때만",
@@ -436,6 +516,7 @@ def schemas() -> list[dict]:
 def call(name: str, args: dict) -> dict:
     if name not in TOOLS:
         raise ToolError(f"모르는 도구: {name}")
+    use_target()
     return TOOLS[name][0](**(args or {}))
 
 

@@ -1,5 +1,5 @@
-/* 래더 탭: 래더 뷰어(Studio가 뒤에서 켬) + PLC30에 들어 있는 래더를 기준으로 맞추기 + 래더 AI 대화.
-   AI가 ST2 래더 작업본을 고치고, 시뮬레이터로 시험하고, 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw를 만든다.
+/* 래더 탭: 래더 뷰어(Studio가 뒤에서 켬) + 고른 PLC에 들어 있는 래더를 기준으로 맞추기 + 래더 AI 대화.
+   AI가 고른 PLC의 래더 작업본을 고치고, (ST2면) 시뮬레이터로 시험하고, 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw를 만든다.
    PLC에는 쓰지 않는다(읽기만). app.js 의 call/act/toast/esc 사용 */
 "use strict";
 const LAD = { session: localStorage.getItem("ladSession") || "", job: "", since: 0, timer: 0 };
@@ -38,12 +38,12 @@ function ladGutter() {
   });
   g.addEventListener("dblclick", () => { localStorage.removeItem("ladSplit"); view.style.flexBasis = ""; });
 }
-// 볼 PLC 바꾸기 (ST2가 아니면 보기만)
+// 대상 PLC 바꾸기 (PLC마다 본 파일·작업본·.gxw 폴더 따로, 어느 PLC에도 쓰지 않음)
 async function ladSelectPlc() {
   const id = $("#ladPlc").value;
   const r = await call("ladder_plc_select", id);
   if (!r.ok) { toast(r.msg, "err"); return ladBaseInfo(); }
-  $("#ladPlcOut").textContent = r.has_ladder ? "" : `${id}: 아직 PLC에서 읽은 래더 파일이 없습니다. GX Works2로 [PLC 읽기] 후 [plc_read 폴더]에 저장하고 [PLC에서 가져오기]를 누르세요. 값 읽기는 바로 됩니다(읽기만).`;
+  $("#ladPlcOut").textContent = r.has_ladder ? "" : `${id}: 아직 PLC에서 읽은 래더 파일이 없습니다. GX Works2로 [PLC 읽기] 후 [plc_read 폴더]에 저장하고 [PLC 기준으로 맞추기]를 누르세요. 값 읽기는 바로 됩니다(읽기만).`;
   await ladBaseInfo(); ladViewer(true);
 }
 // 네트워크에서 PLC 찾기 → 고르면 목록에 넣고 바로 그 PLC 보기 (쓰기 없음)
@@ -89,7 +89,7 @@ async function ladBaseInfo() {
   if (r.plcs) {
     const sel = $("#ladPlc"), want = r.plcs.map(p => p.id).join();
     if (sel.dataset.ids !== want) {
-      sel.innerHTML = r.plcs.map(p => `<option value="${esc(p.id)}" title="${esc(p.note || "")}">${esc(p.id)} ${esc(p.name || "")} (${esc(p.host)}${p.port ? ":" + p.port : ", 값 읽기 없음"})${p.own ? "" : " · 보기만"}</option>`).join("");
+      sel.innerHTML = r.plcs.map(p => `<option value="${esc(p.id)}" title="${esc(p.note || "")}">${esc(p.id)} ${esc(p.name || "")} (${esc(p.host)}${p.port ? ":" + p.port : ", 값 읽기 없음"})${p.own ? "" : " · 다른 팀"}</option>`).join("");
       sel.dataset.ids = want;
     }
     sel.value = r.plc;
@@ -99,15 +99,19 @@ async function ladBaseInfo() {
     $("#ladHow").textContent = ""; return;
   }
   LAD.own = r.own !== false; LAD.plc = r.plc;
-  $("#ladPlcTitle").textContent = LAD.own ? `기준 = ${r.plc || "PLC30"}에 지금 들어 있는 래더` : `${r.plc} 보기 (다른 팀 PLC — 읽기만, 고치기·gxw 만들기 없음)`;
-  $("#ladPlcBase").textContent = LAD.own ? "PLC 기준으로 맞추기" : "PLC에서 가져오기";
+  $("#ladPlcTitle").textContent = `기준 = ${r.plc}에 지금 들어 있는 래더` + (LAD.own ? "" : " (다른 팀 PLC — 개선 .gxw만 만들고 PLC에는 쓰지 않음)");
+  $("#ladPlcBase").textContent = "PLC 기준으로 맞추기";
+  $("#ladGxwNote").textContent = `만든 .gxw는 ${r.gxw_dir || ""} 에 ${r.prefix || "ST2"}_<영문힌트>_날짜_시각.gxw로 저장되고 변경기록.txt에 한 줄 남습니다. `
+    + "파라미터(이더넷 포트 등)·코멘트는 본 파일 그대로입니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요"
+    + (LAD.own ? "." : ` (${r.plc}은 다른 팀 PLC라 그 팀과 확인 후). 시뮬레이터는 ST2만 있습니다.`);
   $("#ladHow").textContent = `PLC 읽기: GX Works2로 ${r.plc} [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 ${r.inbox}\\ 에 영문 이름 .gxw로 저장 → [${$("#ladPlcBase").textContent}].`
-    + (LAD.own ? " 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다." : "");
+    + " 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다.";
   const t = (r.template || "").split(/[\\/]/).pop();
   const v = r.base_verified || {};
   $("#ladBase").innerHTML = v.file === t
-    ? `본 파일 <b>${esc(t)}</b> <span class="lad-ok">= PLC30 (${esc(v.at || "")} 읽음${v.param === "same" ? ", 파라미터 같음" : ", 파라미터 확인 못 함"})</span>`
-    : `본 파일 <b>${esc(t)}</b> <span class="lad-bad">PLC와 같은지 아직 확인 안 함</span>`;
+    ? `본 파일 <b>${esc(t)}</b> <span class="lad-ok">= ${esc(r.plc)} (${esc(v.at || "")} 읽음${v.param === "same" ? ", 파라미터 같음" : ", 파라미터 확인 못 함"})</span>`
+    : t ? `본 파일 <b>${esc(t)}</b> <span class="lad-bad">PLC와 같은지 아직 확인 안 함</span>`
+        : `<span class="lad-bad">${esc(r.plc)} 본 파일 없음 — GX Works2로 읽어 저장한 뒤 [PLC 기준으로 맞추기]</span>`;
   if (r.inbox_new) $("#ladBase").innerHTML += ` · <span class="lad-ok">plc_read에 새 파일: ${esc(r.inbox_new.split(/[\\/]/).pop())}</span>`;
 }
 function ladRows(rows) {
@@ -127,13 +131,13 @@ async function ladPlcRead() {
   const probs = Object.entries(r.problems || {});
   if (probs.length) t += "\n해독 문제: " + probs.map(([k, v]) => `${k} ${v}`).join("; ");
   if (r.programs_same_as_base && r.param_vs_base === "same") t += "\n→ 본 파일이 PLC와 같습니다. [PLC 기준으로 맞추기]를 누르면 검증 표시가 남습니다.";
-  else t += "\n→ 다른 곳이 있습니다. [PLC 기준으로 맞추기]를 누르면 PLC와 똑같은 본 파일(ST2_PLCRead_날짜_시각.gxw)을 만듭니다.";
+  else t += "\n→ 다른 곳이 있거나 아직 본 파일이 없습니다. [PLC 기준으로 맞추기]를 누르면 PLC와 똑같은 본 파일(<접두>_PLCRead_날짜_시각.gxw)을 정합니다.";
   $("#ladPlcOut").textContent = t;
 }
 async function ladPlcBase() {
-  if (LAD.own !== false && !confirm("가장 최근에 PLC에서 읽은 래더(프로그램+파라미터)를 기준으로 맞춥니다.\n"
-    + "필요하면 ST2_gxw에 ST2_PLCRead_날짜_시각.gxw를 새로 만들고, 래더 AI 작업본을 그 내용으로 다시 시작합니다.\n"
-    + "지금 작업본은 work\\_backup 에 백업됩니다. PLC에는 쓰지 않습니다. 진행할까요?")) return;
+  if (!confirm(`가장 최근에 ${LAD.plc}에서 읽은 래더(프로그램+파라미터)를 기준으로 맞춥니다.\n`
+    + "필요하면 <접두>_PLCRead_날짜_시각.gxw를 새로 만들고, 그 PLC의 래더 AI 작업본을 그 내용으로 다시 시작합니다.\n"
+    + "지금 작업본은 _backup 에 백업됩니다. PLC에는 쓰지 않습니다. 진행할까요?")) return;
   const b = $("#ladPlcBase"); b.disabled = true;
   $("#ladPlcOut").textContent = "PLC 기준 본 파일 맞추는 중…";
   const st = await call("ladder_plc_status");
@@ -142,13 +146,13 @@ async function ladPlcBase() {
     $("#ladPlcOut").textContent = "PLC에서 읽은 프로그램 가져오는 중…";
     r = await call("ladder_plc_read");
   }
-  if (r.ok) r = await call("ladder_plc_base", LAD.own !== false);
+  if (r.ok) r = await call("ladder_plc_base", true);
   b.disabled = false;
   if (!r.ok) { $("#ladPlcOut").textContent = "⚠ " + r.msg; return; }
   $("#ladPlcOut").textContent = `본 파일: ${r.base}\n` + (r.log || []).join("\n")
     + (r.not_in_plc && r.not_in_plc.length ? `\n파일에만 있고 PLC에 없는 프로그램(그대로 둠): ${r.not_in_plc.join(", ")}` : "")
     + (r.work ? `\n작업본 다시 시작: ${r.work.work.join(", ")}` + (r.work.old_work_backup ? ` (이전 작업본 → ${r.work.old_work_backup})` : "") : "");
-  toast(LAD.own !== false ? "PLC 기준 본 파일로 맞췄습니다" : "PLC에서 읽은 래더를 띄웠습니다", "ok");
+  toast(`${LAD.plc} 기준 본 파일로 맞췄습니다`, "ok");
   ladBaseInfo(); ladViewer(true);
 }
 async function ladOpen() {

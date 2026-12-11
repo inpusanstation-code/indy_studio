@@ -63,7 +63,24 @@ D1010(ST1 송출 준비)·D1011(ST3 인수 준비)은 팀 합의 전 제안 주�
 ③ run_sim으로 시험(관련 시나리오, 필요하면 compare_original=true) ④ 결과가 맞으면 build_gxw(hint에 고친 내용을 20자 안의 영어로, 예 OutExtend2s → ST2_OutExtend2s_날짜_시각.gxw. 한글 금지.
 본 파일은 PLC에 들어 있는 파일이고, 사용자가 새 파일을 PLC에 썼다고 말하면 그때 set_base로 바꾼다) ⑤ 무엇이 바뀌었는지, 파일 경로, 사용자가 GX Works2에서 할 일(프로그램 체크 → STOP → 쓰기)을 알려 준다.
 현장 상태를 물으면 read_plc로 읽고(D200, D212, D1027, D1029, X·Y 센서 등) 원인과 할 일을 말한다.
-모르는 것은 추측하지 말고 모른다고 하거나 읽어서 확인한다."""
+모르는 것은 추측하지 말고 모른다고 하거나 읽어서 확인한다.
+
+대상 PLC: 사용자가 [래더] 탭에서 고른 PLC가 대상이다(메시지 첫 줄 [대상 PLC …], list_programs의 target).
+위 래더 구성·주소·시뮬레이터 설명은 ST2(PLC30) 것이다. 다른 팀 PLC(PLC10=ST1, PLC40=ST3 등)를 고쳐 달라고 하면
+그 PLC 본 파일(그 PLC에서 GX Works2로 읽어 온 것)을 기준으로 작업본을 고치고 build_gxw로 <접두>_<힌트>_날짜_시각.gxw를 만든다.
+그때는 시뮬레이터가 없으므로 diff_program으로 바뀐 줄을 보여 주고, 실행 순서·디바이스 뜻은 read_program으로 읽어 확인하며 추측하지 않는다.
+다른 팀 PLC에 쓰는 일은 그 팀과 확인한 뒤 사람이 직접 한다고 말한다. 어느 PLC에도 쓰는 도구는 없다."""
+
+
+def target_line() -> str:
+    """메시지 앞에 붙일 지금 대상 PLC 한 줄"""
+    try:
+        import ladder_tools
+        tg = ladder_tools.target()
+        return (f"[대상 PLC {tg['id']} {tg['name']}{'' if tg['own'] else ' (다른 팀)'} {tg['host']}, "
+                f".gxw 접두 {tg['prefix']}, 폴더 {tg['gxw_dir']}]\n")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def emit(kind: str, text: str = "", **kw):
@@ -100,7 +117,7 @@ def run_cli(model: str, message: str, session: str) -> None:
         args += ["--resume", session]
     p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(BASE),
                          creationflags=_NO_WINDOW, encoding="utf-8", errors="replace")
-    p.stdin.write(message)
+    p.stdin.write(target_line() + message)
     p.stdin.close()
     final, sid, err, last_say = None, session, "", ""
     for line in p.stdout:
@@ -144,7 +161,7 @@ def run_api(model: str, message: str, session: str) -> None:
     sid = session or "api-" + uuid.uuid4().hex[:12]
     f = CHAT_DIR / f"{sid}.json"
     msgs = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
-    msgs.append({"role": "user", "content": message})
+    msgs.append({"role": "user", "content": target_line() + message})
     client = anthropic.Anthropic(api_key=key)
     tools = ladder_tools.schemas()
     final = ""

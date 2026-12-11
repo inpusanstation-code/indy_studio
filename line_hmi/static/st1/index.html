@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>ST1 HMI (보기 전용)</title>
+<style>
+  html,body { margin:0; height:100%; background:#0e1418; overflow:hidden; }
+  canvas { display:block; margin:0 auto; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1024" height="768"></canvas>
+<script>
+// ST1 현장 HMI(GP-Pro EX, stations/st1/hmi)의 배경 7장과 부품 위치표를 그대로 웹에 그린다.
+// 값은 ST1 모니터(.11:8077 /state)를 통합 서버가 읽어 준 것. 버튼은 누르지 않는다(보기 전용).
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const C = { ink: "#17323c", on: { 초록: "#2ecc71", 노랑: "#f1c40f", 빨강: "#e74c3c" }, off: "#3c4a52", rd: "#c0392b", gr: "#2ecc71" };
+let parts = [], texts = {}, bg = {}, scr = 1, data = { ok: false }, vals = {}, hist = [], lastReason = null, note = "", noteT = 0;
+
+for (let i = 1; i <= 7; i++) { bg[i] = new Image(); bg[i].src = "B" + i + ".png"; }
+fetch("st1_screen.json").then(r => r.json()).then(j => { parts = j.parts; texts = j.texts; });
+
+function fit() {
+  const s = Math.min(innerWidth / 1024, innerHeight / 768);
+  cv.style.width = 1024 * s + "px"; cv.style.height = 768 * s + "px";
+  cv.style.marginTop = Math.max(0, (innerHeight - 768 * s) / 2) + "px";
+}
+addEventListener("resize", fit); fit();
+
+async function poll() {
+  try {
+    data = await (await fetch("/api/raw/st1", { cache: "no-store" })).json();
+    const d = data.data || {}, v = {};
+    for (const row of (d.plc || []).concat(d.py || [])) v[row[0]] = row[2];
+    for (const [k, b] of Object.entries(d.bits || {})) v[k] = b ? 1 : 0;
+    vals = v;
+    if (data.ok && v.D7205 !== undefined && v.D7205 !== lastReason) {   // 화면 5 알람 이력: 이 화면을 연 뒤 사유가 바뀐 것
+      const t = new Date().toTimeString().slice(0, 8);
+      if (lastReason) { const open = hist.find(h => h.code === lastReason && !h.end); if (open) open.end = t; }
+      if (v.D7205) hist.unshift({ code: v.D7205, start: t, end: "", text: txt("사유", v.D7205) });
+      hist = hist.slice(0, 128); lastReason = v.D7205;
+    }
+  } catch (e) { data = { ok: false, err: "통합 서버 응답 없음" }; }
+}
+setInterval(poll, 500); poll();
+
+function txt(table, v) { const t = texts[table] || {}; return t[String(v)] !== undefined ? t[String(v)] : (v ? "(" + v + ")" : ""); }
+function str(s, r, size, color, center) {
+  g.font = "bold " + size + "px 'Malgun Gothic','맑은 고딕',sans-serif"; g.fillStyle = color; g.textBaseline = "middle";
+  g.textAlign = center ? "center" : "left";
+  g.fillText(String(s), center ? r.x + r.w / 2 : r.x + 8, r.y + r.h / 2, r.w - 12);
+}
+function lines(s, r, size) {
+  g.font = "bold " + size + "px 'Malgun Gothic','맑은 고딕',sans-serif"; g.fillStyle = C.ink; g.textBaseline = "top"; g.textAlign = "left";
+  const out = []; let cur = "";
+  for (const ch of String(s)) { if (ch === "\n" || g.measureText(cur + ch).width > r.w - 16) { out.push(cur); cur = ch === "\n" ? "" : ch; } else cur += ch; }
+  out.push(cur);
+  out.slice(0, Math.floor(r.h / (size + 6))).forEach((l, i) => g.fillText(l, r.x + 8, r.y + 6 + i * (size + 6)));
+}
+function lamp(p, on) {
+  let col = C.on.초록;
+  if (p.addr === "M664") col = on ? C.rd : C.gr;
+  else for (const k in C.on) if (p.note.includes(k)) col = C.on[k];
+  const r = Math.min(p.w, p.h) / 2;
+  g.beginPath(); g.arc(p.x + p.w / 2, p.y + p.h / 2, r, 0, 7);
+  g.fillStyle = p.addr === "M664" || on ? col : C.off; g.fill();
+}
+const inkCache = {};
+function ink(p) {   // 배경 칸이 어두우면 흰 글자
+  const k = scr + ":" + p.x + ":" + p.y;
+  if (inkCache[k] === undefined && bg[scr] && bg[scr].complete) {
+    const d = g.getImageData(p.x + 3, p.y + 3, 1, 1).data;
+    inkCache[k] = (d[0] * 0.3 + d[1] * 0.59 + d[2] * 0.11) < 110 ? "#ffffff" : C.ink;
+  }
+  return inkCache[k] || C.ink;
+}
+function num(p, v) {
+  if (/0 이면 빈칸/.test(p.note) && !v) return "";
+  if (/부호 있음/.test(p.note) && v > 32767) v -= 65536;
+  return /소수 1자리/.test(p.note) ? (v / 10).toFixed(1) : String(v);
+}
+
+function draw() {
+  g.clearRect(0, 0, 1024, 768);
+  if (bg[scr] && bg[scr].complete) g.drawImage(bg[scr], 0, 0, 1024, 768);
+  const v = vals, ok = data.ok;
+  for (const p of parts) {
+    if (p.scr !== scr) continue;
+    const x = v[p.addr], has = ok && x !== undefined;
+    if (p.kind === "램프") { if (has) lamp(p, !!x); }
+    else if (p.kind === "날짜·시각") { const n = new Date(); str(n.getFullYear() + "/" + String(n.getMonth() + 1).padStart(2, "0") + "/" + String(n.getDate()).padStart(2, "0") + " " + n.toTimeString().slice(0, 8), p, 16, "#fff", true); }
+    else if (p.kind === "숫자 표시") { if (has) str(num(p, x), p, p.h > 44 ? 26 : 16, ink(p), true); else if (ok) str("-", p, 14, "#9aa8b0", true); }
+    else if (p.kind === "메시지 표시") {
+      if (!has) { if (ok) str("-", p, 14, "#9aa8b0", false); continue; }
+      const m = p.note.match(/문구표 (\S+)/), table = m ? m[1] : "";
+      const t = txt(table, x);
+      if (p.h > 60) lines(t, p, 17); else str(t, p, p.h > 44 ? 24 : 16, ink(p), false);
+    }
+    else if (p.kind === "알람 표시기") {
+      g.fillStyle = "#fff"; g.fillRect(p.x, p.y, p.w, p.h);
+      str("발생 · 복구 · 사유 (이 화면을 연 뒤의 기록)", { x: p.x, y: p.y, w: p.w, h: 30 }, 14, "#5d6d75", false);
+      if (!hist.length) str("기록 없음", { x: p.x, y: p.y + 36, w: p.w, h: 30 }, 15, C.ink, false);
+      hist.slice(0, 15).forEach((h, i) => str(h.start + "  " + (h.end || "        ") + "   " + h.code + " " + h.text, { x: p.x, y: p.y + 36 + i * 30, w: p.w, h: 30 }, 15, C.ink, false));
+    }
+  }
+  if (!ok) {
+    g.fillStyle = "rgba(192,57,43,0.92)"; g.fillRect(0, 116, 1024, 40);
+    str("ST1 값 없음 (ST1 모니터 192.168.3.11:8077) · " + (data.err || ""), { x: 8, y: 116, w: 1008, h: 40 }, 15, "#fff", false);
+  }
+  g.fillStyle = "rgba(14,20,24,0.8)"; g.fillRect(372, 52, 280, 20);
+  str("보기 전용 · 조작은 ST1 현장 패널에서", { x: 372, y: 52, w: 280, h: 20 }, 12, "#f5b041", true);
+  if (note && Date.now() - noteT < 2500) { g.fillStyle = "rgba(14,20,24,0.9)"; g.fillRect(262, 330, 500, 60); str(note, { x: 262, y: 330, w: 500, h: 60 }, 17, "#fff", true); }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+cv.addEventListener("click", e => {
+  const b = cv.getBoundingClientRect(), x = (e.clientX - b.left) * 1024 / b.width, y = (e.clientY - b.top) * 768 / b.height;
+  for (const p of parts) {
+    if (p.scr !== scr || x < p.x || x > p.x + p.w || y < p.y || y > p.y + p.h) continue;
+    if (p.kind === "화면 전환") { scr = parseInt(p.addr.replace(/\D/g, "")) || 1; return; }
+    if (p.kind.includes("스위치")) { note = "보기 전용 화면입니다 (버튼은 ST1 현장 패널에서)"; noteT = Date.now(); return; }
+  }
+});
+</script>
+</body>
+</html>

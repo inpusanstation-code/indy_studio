@@ -121,12 +121,13 @@ function showTab(t) {
   S.tab = t;
   $$("#nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
-  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log", "ladder"].includes(t));
+  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log", "ladder", "linehmi"].includes(t));
   if (!PAD_TABS.includes(t)) jogStopAll();
   renderRobotTab();
   if (t === "log") plgLoad(!PLG.loaded);
   if (t === "vision") visOpen();
   if (t === "ladder") ladOpen();
+  if (t === "linehmi" && typeof lhOpen === "function") lhOpen();
 }
 function buildRidSeg() {
   $("#ridSeg").innerHTML = RIDS.map(r => `<button data-v="${r}">${r}</button>`).join("");
@@ -338,6 +339,7 @@ function jogKey(e) {
   if (!PAD_TABS.includes(S.tab) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   if (e.type === "keydown" && e.ctrlKey && (e.code === "KeyZ" || e.code === "KeyY") && S.tab === "proj" && pjHas()) {   // 방금 교시한 점 되돌리기
     e.preventDefault();
+    if (S.lastUndo === "seq" || (!S.lastTaught && PJ.seq)) return seqUndo(e.code === "KeyY");
     const x = ((PJ.d.points || {})[S.rid] || []).find(p => p.name === S.lastTaught);
     if (!x) return toast("되돌릴 교시가 없습니다 (이 화면에서 방금 교시한 점만 Ctrl+Z)", "err");
     return ptUndo(x, e.code === "KeyY");
@@ -1394,8 +1396,10 @@ function buildProj() {
     seqReadHead(); const t = $("#seqAddType").value, s = { type: t };
     if (t === "movel" || t === "movej") s.dz = null; if (t === "vacuum") s.action = "on"; if (t === "gripper") s.action = "close";
     if (t === "wait_sig") { s.value = 1; s.timeout = 10; } if (t === "set_sig") s.value = 1; if (t === "speed") { s.vel = 30; s.acc = 30; }
-    PJ.seq.steps.push(s); renderSeq();
+    seqSnap(); PJ.seq.steps.push(s); renderSeq();
   };
+  $("#seqUndo").onclick = () => seqUndo(false);
+  $("#seqRedo").onclick = () => seqUndo(true);
   $("#seqSave").onclick = async () => {
     if (!PJ.seq) return; seqReadHead();
     const q = PJ.seq, r = await call("seq_save", q.name, { rid: q.rid, desc: q.desc, steps: q.steps }, q.orig);
@@ -1428,6 +1432,18 @@ function buildProj() {
     if (!confirm(`${PJ.seq.rid} 에서 '${PJ.seq.orig}' 를 실행합니다 (사전검증 후). 주변을 확인하세요.`)) return;
     act("seq_run", PJ.seq.rid, PJ.seq.orig);
   };
+}
+// 순서 편집 되돌리기: 단계 추가·삭제·이동·복제·⇄·칸 수정 직전 상태를 순서 이름별로 쌓음 (저장해도 남음 → 지우고 저장한 것도 되살림)
+function seqUndoBox(q) { PJ.seqUndo = PJ.seqUndo || {}; const k = (q && (q.orig || q.name)) || "_new"; return PJ.seqUndo[k] = PJ.seqUndo[k] || { undo: [], redo: [] }; }
+function seqState(q) { return JSON.stringify({ steps: q.steps, rid: q.rid, desc: q.desc }); }
+function seqSnap() { const q = PJ.seq; if (!q) return; const u = seqUndoBox(q); u.undo.push(seqState(q)); if (u.undo.length > 100) u.undo.shift(); u.redo = []; S.lastUndo = "seq"; }
+function seqUndo(redo) {
+  const q = PJ.seq; if (!q) return false;
+  const u = seqUndoBox(q), from = redo ? u.redo : u.undo, to = redo ? u.undo : u.redo;
+  if (!from.length) { toast(redo ? "다시 할 순서 편집이 없습니다" : "되돌릴 순서 편집이 없습니다", "err"); return true; }
+  to.push(seqState(q)); const st0 = JSON.parse(from.pop());
+  q.steps = st0.steps; q.rid = st0.rid; q.desc = st0.desc;
+  renderSeq(); toast(`순서 편집 ${redo ? "다시 실행" : "되돌림"} - [저장]해야 반영됩니다`, "ok"); return true;
 }
 function seqProg(q) { const p = (q && st(q.rid).seq_prog) || {}; return p.seq === q.orig ? p : {}; }
 function seqProgKey(q) { const p = seqProg(q); return q ? `${q.orig}|${p.done || 0}|${(p.running || []).join("-")}` : ""; }
@@ -1619,7 +1635,7 @@ function renderPts() {
   $$("[data-ptt]").forEach(b => b.onclick = async () => {
     const x = list[+b.dataset.ptt];
     if (x.taught && !confirm(`${x.name} 을(를) 지금 로봇 위치로 덮어쓸까요?`)) return;
-    const r = await call("point_teach", S.rid, x.name); if (r.ok) S.lastTaught = x.name; pjLoad(r);
+    const r = await call("point_teach", S.rid, x.name); if (r.ok) { S.lastTaught = x.name; S.lastUndo = "teach"; } pjLoad(r);
     if (r.ok) await reloadSeqProgs();
   });
   $$("[data-ptsafe]").forEach(b => b.onclick = async () => {
@@ -1690,18 +1706,21 @@ function renderSeq() {
       <button class="btn" data-sc="${i}" title="복제">⧉</button> <button class="btn" data-sx="${i}" title="이 단계 지우기 (저장 전까지는 순서를 다시 고르면 되돌아감)">✕</button></td></tr>`).join("");
   $$("#seqTbl [data-si]").forEach(tr => $$("[data-sk]", tr).forEach(el => el.onchange = () => {
     const s = q.steps[+tr.dataset.si], k = el.dataset.sk;
+    seqSnap();
     s[k] = ["dz", "vel", "acc", "sec", "timeout", "value"].includes(k) ? (el.value === "" ? null : Number(el.value)) : el.value;
   }));
   $$("[data-sm]").forEach(b => b.onclick = () => { const [i, d] = b.dataset.sm.split(":").map(Number), j = i + d;
-    if (j < 0 || j >= q.steps.length) return; [q.steps[i], q.steps[j]] = [q.steps[j], q.steps[i]]; renderSeq(); });
+    if (j < 0 || j >= q.steps.length) return; seqSnap(); [q.steps[i], q.steps[j]] = [q.steps[j], q.steps[i]]; renderSeq(); });
   $$("[data-swap]").forEach(b => b.onclick = () => {
+    seqSnap();
     const s = q.steps[+b.dataset.swap];
     s.type = s.type === "movel" ? "movej" : "movel";      // 교시점·위로·속도는 그대로 (같은 좌표, 경로만 바뀜)
     if (!("dz" in s)) s.dz = 0;
     renderSeq(); toast(`${+b.dataset.swap + 1}번 → ${STEP_NAMES[s.type]} (저장해야 반영)`);
   });
-  $$("[data-sc]").forEach(b => b.onclick = () => { const i = +b.dataset.sc; q.steps.splice(i + 1, 0, JSON.parse(JSON.stringify(q.steps[i]))); renderSeq(); });
-  $$("[data-sx]").forEach(b => b.onclick = () => { q.steps.splice(+b.dataset.sx, 1); renderSeq(); });
+  $$("[data-sc]").forEach(b => b.onclick = () => { const i = +b.dataset.sc; seqSnap(); q.steps.splice(i + 1, 0, JSON.parse(JSON.stringify(q.steps[i]))); renderSeq(); });
+  $$("[data-sx]").forEach(b => b.onclick = () => { seqSnap(); q.steps.splice(+b.dataset.sx, 1); renderSeq();
+    toast(`${+b.dataset.sx + 1}번 단계 지움 - 되돌리려면 Ctrl+Z 또는 [↶ 되돌리기] (저장해야 반영)`); });
   $$("[data-supto]").forEach(b => b.onclick = async () => {
     const n = +b.dataset.supto + 1, saved = q.orig && PJ.d.sequences[q.orig];
     if (!saved || JSON.stringify(saved.steps) !== JSON.stringify(q.steps)) return toast("순서를 먼저 저장하세요 (저장된 순서로 실행합니다)", "err");
@@ -1715,7 +1734,10 @@ function renderSeq() {
     if (r.ok) renderSeq();
   });
   $$("[data-supreset]").forEach(b => b.onclick = async () => { await act("seq_progress_reset", q.rid); renderSeq(); });
-  $("#seqRid").onchange = () => { q.rid = $("#seqRid").value; renderSeq(); };
+  $("#seqRid").onchange = () => { seqSnap(); q.rid = $("#seqRid").value; renderSeq(); };
+  const ub = $("#seqUndo"), u = seqUndoBox(q);
+  if (ub) { ub.disabled = !u.undo.length; ub.textContent = `↶ 되돌리기${u.undo.length ? ` (${u.undo.length})` : ""}`; }
+  const rb = $("#seqRedo"); if (rb) { rb.disabled = !u.redo.length; }
 }
 
 function padKey(e) {
@@ -1738,7 +1760,7 @@ async function padTeach() {
   if (!x) return toast("교시할 점을 표에서 먼저 클릭해 고르세요", "err");
   if (x.taught && !confirm(`${x.name} 을(를) 지금 로봇 위치로 덮어쓸까요?`)) return;
   const r = await call("point_teach", S.rid, x.name);
-  if (r.ok) S.lastTaught = x.name;
+  if (r.ok) { S.lastTaught = x.name; S.lastUndo = "teach"; }
   if (r.ok) {                                   // 다음 점 자동 선택 (순서대로 연속 교시)
     const i = list.indexOf(x);
     if (i >= 0 && i + 1 < list.length) S.ptSel = list[i + 1].name;

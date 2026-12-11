@@ -31,6 +31,7 @@
     <button data-tab="vision">비전</button>
     <button data-tab="plc">PLC</button>
     <button data-tab="ladder">래더</button>
+    <button data-tab="linehmi">통합 HMI</button>
     <button data-tab="log">로그</button>
   </nav>
 
@@ -139,6 +140,8 @@
           <table class="list sigtbl" id="seqTbl"></table>
           <div class="row wrap">
             <select id="seqAddType"></select><button class="btn" id="seqAdd">+ 단계</button>
+            <button class="btn" id="seqUndo" title="순서 편집 되돌리기 (Ctrl+Z): 단계 지우기·이동·복제·⇄·칸 수정. 저장한 뒤에도 됨 → 되돌리고 [저장]" disabled>↶ 되돌리기</button>
+            <button class="btn" id="seqRedo" title="다시 실행 (Ctrl+Y)" disabled>↷</button>
             <span class="spacer"></span>
             <button class="btn run" id="seqSave">저장 (.py 생성)</button>
             <button class="btn" id="seqOpen" title="생성된 파일을 프로그램 탭 편집기로 불러와 검증·가상 실행">프로그램 탭에서 검증</button>
@@ -521,14 +524,28 @@
       </div>
     </section>
 
+    <!-- 라인 통합 HMI: ST1·ST2·ST3 HMI 화면을 한 곳에 (다른 PC는 브라우저로 :8100) -->
+    <section class="tab" id="tab-linehmi">
+      <div class="panel">
+        <div class="row wrap">
+          <b>라인 통합 HMI</b>
+          <span class="note" id="lhUrl"></span>
+          <button class="btn" id="lhReload" title="통합 HMI 화면 새로 고침">새로 고침</button>
+          <button class="btn" id="lhBrowser" title="기본 브라우저로 열기">브라우저로 열기</button>
+        </div>
+        <iframe id="lhFrame" title="라인 통합 HMI" style="width:100%;height:80vh;border:1px solid var(--line,#444);border-radius:6px;background:#141b20"></iframe>
+        <div class="note" id="lhMsg"></div>
+      </div>
+    </section>
+
     <!-- 래더: 뷰어 + PLC 기준 + AI -->
     <section class="tab" id="tab-ladder">
       <div class="panel lad-plc">
         <div class="row wrap">
-          <label class="small">PLC <select id="ladPlc" title="볼 PLC. ST2(PLC30)만 래더 AI로 고칠 수 있고, 다른 팀 PLC는 값 읽기·PLC 읽기 파일 보기만 합니다(쓰기 없음)"></select></label>
+          <label class="small">PLC <select id="ladPlc" title="래더를 볼·고칠 PLC. PLC마다 본 파일·작업본·.gxw 폴더가 따로입니다. 어느 PLC에도 쓰지 않습니다(쓰기는 사람이 GX Works2로)"></select></label>
           <button class="btn" id="ladFind" title="같은 네트워크(/24)에서 미쓰비시 PLC를 찾아 목록에 넣습니다. 접속 확인과 MC 읽기만 하고 쓰지 않습니다">PLC 찾기</button>
           <b id="ladPlcTitle">기준 = PLC30에 지금 들어 있는 래더</b>
-          <button class="btn" id="ladPlcRead" title="PLC30에 들어 있는 프로그램·파라미터를 가져와 지금 본 파일과 비교합니다. PLC30은 MC로 프로그램을 내주지 않아, GX Works2 [PLC 읽기] 후 plc_read 폴더에 저장한 가장 새 .gxw를 씁니다. PLC에는 쓰지 않습니다">PLC에서 읽어 비교</button>
+          <button class="btn" id="ladPlcRead" title="고른 PLC에 들어 있는 프로그램·파라미터를 가져와 지금 본 파일과 비교합니다. PLC들이 MC로 프로그램을 내주지 않아, GX Works2 [PLC 읽기] 후 plc_read 폴더에 저장한 가장 새 .gxw를 씁니다. PLC에는 쓰지 않습니다">PLC에서 읽어 비교</button>
           <button class="btn" id="ladInbox" title="GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더">plc_read 폴더</button>
           <button class="btn primary" id="ladPlcBase" title="PLC에서 읽은 것과 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고, 작업본을 거기서 다시 시작합니다(이전 작업본은 백업)">PLC 기준으로 맞추기</button>
           <button class="btn" id="ladViewReload" title="래더 뷰어 화면 새로 고침">뷰어 새로 고침</button>
@@ -544,7 +561,7 @@
         </div>
         <div class="lad-gutter" id="ladGutter" title="끌어서 뷰어와 AI 창 비율 조절 (두 번 누르면 처음 비율)"></div>
         <div class="panel lad-panel">
-          <h3>래더 AI <small>말하면 작업본을 고치고 → 시뮬레이터 시험 → 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw. PLC에는 쓰지 않습니다</small></h3>
+          <h3>래더 AI <small>위에서 고른 PLC의 작업본을 고치고 → (ST2는 시뮬레이터 시험) → 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw. PLC에는 쓰지 않습니다</small></h3>
           <div class="row wrap">
             <label class="small">연결 <select id="ladProv"><option value="claude_cli">Claude 구독 (Claude Code)</option><option value="anthropic">Claude API 키</option></select></label>
             <button class="btn" id="ladNew">새 대화</button>
@@ -553,7 +570,7 @@
           <div class="lad-log" id="ladLog"></div>
           <div class="row wrap small">예:
             <button class="btn ladEx">PLC에 들어 있는 래더랑 본 파일이 같은지 확인해줘</button>
-            <button class="btn ladEx">지금 PLC30 상태 읽고 왜 멈췄는지 알려줘</button>
+            <button class="btn ladEx">지금 PLC 상태 읽고 왜 멈췄는지 알려줘</button>
             <button class="btn ladEx">검사 위치(X100)에서 1초 더 기다렸다 찍게 바꾸고 시뮬레이터로 시험해서 gxw 만들어줘</button>
             <button class="btn ladEx">본 파일이랑 작업본 뭐가 다른지 정리해줘</button>
           </div>
@@ -561,7 +578,7 @@
             <textarea id="ladInput" rows="3" style="flex:1" placeholder="예: 송출 때 X102 지나고 컨베이어 2초 더 돌게 바꿔줘   (Ctrl+Enter 보내기)"></textarea>
             <div class="col"><button class="btn primary" id="ladSend">보내기</button><button class="btn" id="ladStop" disabled>멈춤</button></div>
           </div>
-          <p class="note">만든 .gxw는 D:\HSJ\Project\ST2_gxw 에 ST2_&lt;영문힌트&gt;_날짜_시각.gxw로 저장되고 변경기록.txt에 한 줄 남습니다. 파라미터(이더넷 포트 등)·코멘트는 본 파일 그대로입니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요.</p>
+          <p class="note" id="ladGxwNote">만든 .gxw는 D:\HSJ\Project\ST2_gxw 에 ST2_&lt;영문힌트&gt;_날짜_시각.gxw로 저장되고 변경기록.txt에 한 줄 남습니다. 파라미터(이더넷 포트 등)·코멘트는 본 파일 그대로입니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요.</p>
         </div>
       </div>
     </section>
@@ -650,6 +667,7 @@
 <div class="toast" id="toast"></div>
 <script src="vision.js"></script>
 <script src="ladder.js"></script>
+<script src="linehmi.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

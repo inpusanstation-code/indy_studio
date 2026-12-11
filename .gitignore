@@ -40,3 +40,6 @@ vision_data/
 # GitHub 업데이트 기록(이 PC가 마지막으로 받은 버전), 래더 뷰어 서버 로그
 .studio_update.json
 ladder_viewer/viewer_server.log
+
+# 통합 HMI 실행 로그
+line_hmi/*.log

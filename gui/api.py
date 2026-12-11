@@ -1229,6 +1229,26 @@ class Api:
     def _shutdown_ladder_viewer(self):
         if getattr(self, "_lv", None) is not None:
             self._lv.stop()
+        if getattr(self, "_lh", None) is not None:     # Studio가 켠 통합 HMI 서버도 같이 끔
+            self._lh.stop()
+
+    # ================================================================ 라인 통합 HMI (Studio 안 탭, 다른 PC는 :8100)
+    @_safe
+    def line_hmi_open(self):
+        """통합 HMI 서버를 켜고(이미 켜져 있으면 그대로) 주소를 준다. 각 역 HMI를 읽기만 함"""
+        if getattr(self, "_lh", None) is None:
+            from core.line_hmi_host import LineHmiHost
+            self._lh = LineHmiHost()
+        return self._lh.ensure()
+
+    @_safe
+    def line_hmi_browser(self):
+        """통합 HMI를 기본 브라우저로 연다"""
+        r = self.line_hmi_open()
+        if r.get("ok"):
+            import webbrowser
+            webbrowser.open(r["url"])
+        return r
 
     # ================================================================ GitHub 업데이트
     @_safe
