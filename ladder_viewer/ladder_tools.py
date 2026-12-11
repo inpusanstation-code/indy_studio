@@ -235,14 +235,20 @@ def _safe_name(s: str) -> str:
     return s[:60]
 
 
+NAME_MAX = 30          # .gxw 이름 길이 한도(확장자 빼고). 넘으면 GX Works2가 열지 못함
+
+
 def gxw_name(out_dir: Path, hint: str, prefix: str = "ST2") -> str:
-    """<접두>_<고친 내용 힌트>_YYYYMMDD_HHMM (ST2·ST1·ST3…) — 같은 이름이 있으면 _2, _3 …"""
+    """<접두>_<고친 내용 힌트>_MMDD_HHMM (ST2·ST1·ST3…), 확장자 빼고 30자 안 — 힌트가 길면 자름. 같은 이름이 있으면 _2, _3 …"""
     if re.search(r"[^\x00-\x7f]", hint or ""):
         raise ToolError("hint는 영어로만 (GX Works2가 한글 파일 이름을 잘 못 읽음). 예: OutExtend2s")
-    h = re.sub(r"[^A-Za-z0-9_-]+", "_", (hint or "").strip()).strip("_")[:20].strip("_")
+    h = re.sub(r"[^A-Za-z0-9_-]+", "_", (hint or "").strip()).strip("_")
     if not h:
         raise ToolError("파일 이름에 넣을 고친 내용 힌트(hint)를 영어로 주세요. 예: OutExtend2s")
-    base = f"{prefix}_{h}_{datetime.now():%Y%m%d_%H%M}"
+    stamp = f"{datetime.now():%m%d_%H%M}"
+    room = NAME_MAX - len(prefix) - len(stamp) - 2 - 2          # GX Works2는 확장자 빼고 30자를 넘으면 못 엶(12/11), _2 자리 남김
+    h = h[:max(room, 4)].strip("_-")
+    base = f"{prefix}_{h}_{stamp}"
     name, k = base, 2
     while (out_dir / (name + ".gxw")).exists():
         name, k = f"{base}_{k}", k + 1
@@ -355,6 +361,11 @@ def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) 
     if not target()["own"]:
         raise ToolError(f"{target()['id']}은(는) 시뮬레이터 모형이 없습니다(ST2만). 바뀐 줄은 diff_program으로 확인")
     sim.BASE_PROGS = _base_progs()
+    try:
+        import plc_program
+        sim.SCAN = plc_program.scan_programs(plc_program.gxw_param(target()["template"])) or None
+    except Exception:  # noqa: BLE001
+        sim.SCAN = None
     pick = [s for s in sim.SCENARIOS if not scenarios or s.name in scenarios]
     if not pick:
         raise ToolError("시나리오 이름: " + ", ".join(s.name for s in sim.SCENARIOS))
@@ -490,15 +501,16 @@ TOOLS = {
                       {"name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"}}),
     "run_sim": (run_sim, "가상 라인 시뮬레이터로 작업본 시험(ST2=PLC30만). scenarios 생략하면 전부",
                 {"scenarios": {"type": "array", "items": {"type": "string"}}, "compare_original": {"type": "boolean"}}),
-    "build_gxw": (build_gxw, "작업본으로 새 .gxw 파일을 만든다. 이름은 <접두>_<hint>_날짜_시각 (PLC30=ST2, PLC10=ST1, PLC40=ST3). "
-                  "hint는 고친 내용을 20자 안의 짧은 영어로(예: OutExtend2s, X100Wait1s, 한글 금지). 지금 본 파일(PLC에 들어 있는 것)에 "
+    "build_gxw": (build_gxw, "작업본으로 새 .gxw 파일을 만든다. 이름은 <접두>_<hint>_MMDD_HHMM, 확장자 빼고 30자 안(GX Works2 한도) (PLC30=ST2, PLC10=ST1, PLC40=ST3). "
+                  "hint는 고친 내용을 12자 안의 짧은 영어로(예: OutExt2s, StopNow, 한글 금지, 길면 잘림). 지금 본 파일(PLC에 들어 있는 것)에 "
                   "바뀐 프로그램만 넣는다(파라미터 그대로). 그 PLC .gxw 폴더의 변경기록.txt에 한 줄 남긴다. PLC에는 쓰지 않는다",
                   {"hint": {"type": "string"}}),
     "set_base": (set_base, "사용자가 어떤 .gxw를 PLC에 썼다고 분명히 말했을 때만, 그 파일을 다음 만들기의 본 파일로 정한다",
                  {"file_name": {"type": "string"}}),
     "read_plc": (read_plc, "대상 PLC 디바이스 값을 읽기만 한다", {"devices": {"type": "array", "items": {"type": "string"}}}),
     "plc_read": (plc_read, "대상 PLC에 지금 들어 있는 프로그램·파라미터를 읽어(읽기 전용) 본 파일과 같은지 비교한다. "
-                 "PLC들은 MC로 프로그램을 못 내주므로, 사용자가 GX Works2 [PLC 읽기] 후 그 PLC의 plc_read 폴더에 저장한 가장 새 .gxw를 가져온다. "
+                 "PLC FTP가 켜져 있으면(포트 21) FTP로 직접 읽고(GX Works2 없이), 아니면 사용자가 GX Works2 [PLC 읽기] 후 "
+                 "그 PLC의 plc_read 폴더에 저장한 가장 새 .gxw를 가져온다(MC로는 프로그램을 못 내줌). "
                  "그런 파일이 없으면 오류에 사용자가 할 일이 적혀 있으니 그대로 안내한다", {}),
     "plc_make_base": (plc_make_base, "최근 PLC 읽기 결과와 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고 작업본을 거기서 다시 시작한다. "
                       "작업본의 고친 내용이 사라지므로(백업은 됨) 사용자가 PLC 기준으로 다시 시작하자고 했을 때만",

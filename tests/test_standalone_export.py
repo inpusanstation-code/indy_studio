@@ -15,6 +15,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 sys.path.insert(0, os.path.join(BASE, "tests"))
 TMP = tempfile.mkdtemp(prefix="sa_test_")
+os.environ["INDY_NO_OPEN"] = "1"                 # Export 뒤 탐색기 창을 띄우지 않음
 import shutil  # noqa: E402
 import core.config as config  # noqa: E402
 
@@ -261,7 +262,10 @@ def main():
     srv2.set("D1064", 2)
     srv2.set("D1060", 1)
     check("--check pass: 자동 PASS 게시", wait(lambda: srv2.get("D1070") == 1 and srv2.get("D1074") == 1, 5))
-    p.send_signal(signal.SIGINT)
+    try:
+        p.send_signal(signal.SIGINT)
+    except ValueError:              # Windows Popen은 SIGINT를 못 보냄 → 단독 실행이 남지 않게 끔 (Ctrl+C 시험은 실패로 남음)
+        p.kill()
     try:
         so, _ = p.communicate(timeout=15)
     except subprocess.TimeoutExpired:

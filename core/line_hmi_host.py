@@ -91,6 +91,58 @@ class LineHmiHost:
                 pass
             return {"ok": False, "msg": "통합 HMI가 켜지지 않았습니다" + (f": {tail}" if tail else "")}
 
+    def _listen_pid(self) -> int:
+        """포트를 쥐고 있는 프로세스 번호 (없으면 0)"""
+        try:
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                                 creationflags=_NO_WINDOW, timeout=10).stdout
+        except Exception:  # noqa: BLE001
+            return 0
+        for ln in out.splitlines():
+            f = ln.split()
+            if len(f) >= 5 and f[3].upper() == "LISTENING" and f[1].endswith(":%d" % self.port()):
+                return int(f[4])
+        return 0
+
+    @staticmethod
+    def _cmdline(pid: int) -> str:
+        try:
+            return subprocess.run(["powershell", "-NoProfile", "-Command",
+                                   f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+                                  capture_output=True, text=True, creationflags=_NO_WINDOW, timeout=15).stdout.strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def restart(self) -> dict:
+        """통합 HMI 서버를 끄고 이 Studio의 line_hmi로 다시 켠다 (코드를 고친 뒤 반영).
+        누가 켰든(실행.bat 포함) 포트의 line_hmi.py 를 끈다. line_hmi.py가 아닌 프로그램이면 건드리지 않음.
+        PLC10 5103 연결이 끊겼다가 다시 붙는다 (보통 30초 안)."""
+        try:  # 시나리오가 도는 중이면 끄지 않음 (전체 정지 없이 끊기면 위험)
+            with urllib.request.urlopen(self.url() + "/api/scn", timeout=1.5) as r:
+                st = json.loads(r.read().decode("utf-8")).get("status", {}).get("state")
+            if st in ("running", "confirm", "aborting"):
+                return {"ok": False, "msg": "시나리오가 실행 중입니다. [시나리오 실행] 탭에서 정지한 뒤 다시 켜세요"}
+        except Exception:  # noqa: BLE001
+            pass
+        with self._lock:
+            killed = ""
+            if self.proc is not None and self.proc.poll() is None:
+                self.stop()
+                killed = "Studio가 켠 서버"
+            pid = self._listen_pid()
+            if pid:
+                cmd = self._cmdline(pid)
+                if "line_hmi" not in cmd:
+                    return {"ok": False, "msg": f"포트 {self.port()}를 다른 프로그램이 쓰고 있어 끄지 않았습니다 (PID {pid}: {cmd[:120]})"}
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=_NO_WINDOW)
+                killed = f"PID {pid} ({cmd[:80]})"
+            t0 = time.time()
+            while self._listen_pid() and time.time() - t0 < 5:
+                time.sleep(0.3)
+        r = self.ensure(wait=15)
+        r["killed"] = killed or "켜져 있던 서버 없음"
+        return r
+
     def stop(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
             try:

@@ -542,7 +542,7 @@ class Api:
         except ValueError as e:
             return {"ok": False, "msg": f"Export 안 됨: {e}"}
         LOG.info(rid, f"단독 실행 스크립트 Export: {out}")
-        if os.name == "nt":
+        if os.name == "nt" and not os.environ.get("INDY_NO_OPEN"):      # 시험·명령줄 실행에서는 탐색기 안 띄움
             try:
                 os.startfile(out)
             except Exception:
@@ -1240,6 +1240,14 @@ class Api:
             from core.line_hmi_host import LineHmiHost
             self._lh = LineHmiHost()
         return self._lh.ensure()
+
+    @_safe
+    def line_hmi_restart(self):
+        """통합 HMI 서버를 끄고 다시 켠다 (코드 고친 뒤 반영). PLC10 연결이 잠깐 끊김"""
+        if getattr(self, "_lh", None) is None:
+            from core.line_hmi_host import LineHmiHost
+            self._lh = LineHmiHost()
+        return self._lh.restart()
 
     @_safe
     def line_hmi_browser(self):

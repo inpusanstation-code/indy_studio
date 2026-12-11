@@ -14,12 +14,23 @@ import os
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = json.load(open(os.path.join(HERE, "line_hmi.json"), encoding="utf-8"))
+CFG = json.load(open(os.environ.get("LINE_HMI_CFG") or os.path.join(HERE, "line_hmi.json"), encoding="utf-8"))
 STATIC = os.path.join(HERE, "static")
+sys.path.insert(0, HERE)
+from st1_plc import St1Plc  # noqa: E402
+import scenario_runner as SR  # noqa: E402
+ST1 = None  # main()에서 켬
+RUN = None  # 시나리오 실행기, main()에서 켬
+WEB = None  # 브라우저에서 시나리오 쓰기·실행
+STUDIO = None
+from line_log import LogHub, StudioTail  # noqa: E402
+LOG = LogHub()
 
 _lock = threading.Lock()
 _summary = {}
@@ -97,6 +108,7 @@ def poller():
                 info.update(ok=True, err="", ms=int((time.time() - t0) * 1000))
                 with _lock:
                     _raw[s["key"]] = {"ok": True, "t": time.time(), "data": j}
+                LOG.from_raw(s["key"], j)
             except Exception as e:  # 연결 실패도 그대로 보여 준다
                 info = {"ok": False, "err": str(e)[:120], "status": "연결 안 됨", "color": "#7f8c8d",
                         "step": "", "detail": "", "alarm": ""}
@@ -104,6 +116,17 @@ def poller():
             info["t"] = time.time()
             with _lock:
                 _summary[s["key"]] = info
+            LOG.from_summary(s["key"], info)
+        if ST1 and ST1.enabled:
+            st = ST1.status()
+            if st["ok"] and "M720" in st["values"]:
+                LOG.change("st1", "mode", st["values"]["M720"], "운전 모드: " + ("자동 (MAIN 명령, M720 켜짐)" if st["values"]["M720"] else "수동 (현장·HMI, M720 꺼짐)"))
+            LOG.change("st1", "plc10", st["ok"], "PLC10 버튼 연결 " + ("됨 (%s)" % st["plc"] if st["ok"] else "끊김: " + st["err"]),
+                       "info" if st["ok"] else "warn")
+        try:
+            STUDIO.poll()
+        except Exception:  # noqa: BLE001  Studio 로그를 못 읽어도 나머지는 계속
+            pass
         time.sleep(CFG.get("poll_s", 1.0))
 
 
@@ -115,6 +138,38 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _vision(self, p):
+        """/vision/live.jpg·last.jpg·state.json: Studio(127.0.0.1:8103)에 물어봄.
+        Studio 가 꺼졌거나 옛 버전이면 last.jpg·state.json 은 판정 사진 폴더에서 직접"""
+        code, body, ctype = 502, "Studio 비전 응답 없음".encode("utf-8"), "text/plain; charset=utf-8"
+        try:
+            with urllib.request.urlopen(CFG.get("vision_url", "http://127.0.0.1:8103") + self.path, timeout=2.5) as r:
+                code, body, ctype = r.status, r.read(), r.headers.get("Content-Type", "application/octet-stream")
+        except urllib.error.HTTPError as e:
+            code, body = e.code, e.read() or body
+        except Exception:  # noqa: BLE001
+            pass
+        if code != 200 and p in ("/vision/last.jpg", "/vision/state.json"):
+            d = next((x for x in (os.path.join(HERE, CFG.get("vision_dir", "../vision_data"), "results"),
+                                  os.path.join(HERE, "../indy_studio/vision_data/results")) if os.path.isdir(x)), "")
+            names = sorted((x for x in os.listdir(d) if x.endswith(".jpg")), reverse=True)[:10] if d else []
+            if p == "/vision/last.jpg" and names:
+                with open(os.path.join(d, names[0]), "rb") as fh:
+                    code, body, ctype = 200, fh.read(), "image/jpeg"
+            elif p == "/vision/state.json":
+                rec = [{"file": x, "time": "%s:%s:%s" % (x[9:11], x[11:13], x[13:15]), "result": x[:-4].split("_")[-1]}
+                       for x in names]
+                code, ctype = 200, "application/json; charset=utf-8"
+                body = json.dumps({"ok": True, "studio": False, "camera": False, "last": None, "check": {},
+                                   "recent": rec}, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -131,6 +186,58 @@ class H(BaseHTTPRequestHandler):
             for v in out.values():
                 v["age_s"] = round(now - v.get("t", now), 1)
             return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/logs":
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            st = set(q["st"][0].split(",")) if q.get("st") and q["st"][0] else None
+            r = LOG.query(int((q.get("after") or ["0"])[0] or 0), st, int((q.get("limit") or ["500"])[0] or 500))
+            return self._send(200, json.dumps(r, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/st1/plc":
+            st = ST1.status() if ST1 else {"enabled": False, "ok": False, "err": "없음", "values": {}}
+            return self._send(200, json.dumps(st, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/scn":
+            out = {"list": SR.list_scenarios(), "status": WEB.status() if WEB else {"state": "off"},
+                   "urls": WEB.live_line.urls if WEB else {}, "key_needed": bool(WEB and WEB.key), "ai": _ai_providers()}
+            return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/scn/ai/helper":      # 각자 PC에서 돌리는 AI 도우미 (이 서버 주소를 기본값으로 넣어서 줌)
+            try:
+                with open(os.path.join(HERE, "ai_helper.py"), encoding="utf-8") as fh:
+                    src = fh.read()
+            except OSError:
+                return self._send(404, "ai_helper.py 없음".encode("utf-8"), "text/plain; charset=utf-8")
+            host = self.headers.get("Host") or ""
+            if host and not host.startswith(("127.", "localhost")):
+                src = src.replace('HMI = "http://192.168.3.42:8100"', 'HMI = "http://%s"' % host.replace('"', ""), 1)
+            data = src.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-python; charset=utf-8")
+            self.send_header("Content-Disposition", "attachment; filename=k2_ai_helper.py")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if p == "/api/scn/ai/status":
+            try:
+                import scenario_ai
+                out = scenario_ai.status(refresh="refresh" in self.path)
+            except Exception as e:  # noqa: BLE001
+                out = {"error": str(e)}
+            return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/scn/guide":
+            try:
+                with open(os.path.join(SR.SCN_DIR, "시나리오_작성_가이드.md"), "rb") as fh:
+                    return self._send(200, fh.read(), "text/plain; charset=utf-8")
+            except OSError:
+                return self._send(404, "가이드 파일 없음".encode("utf-8"), "text/plain; charset=utf-8")
+        if p == "/api/scn/file":
+            import urllib.parse as _up
+            q = _up.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            try:
+                out = {"ok": True, "code": SR.read_scenario((q.get("name") or [""])[0])}
+            except SR.Refused as e:
+                out = {"ok": False, "msg": str(e)}
+            return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p.startswith("/vision/"):       # Studio 비전 화면 중계 (ST2 웹 HMI 의 [비전] 칸)
+            return self._vision(p)
         if p.startswith("/api/raw/"):
             with _lock:
                 r = dict(_raw.get(p[9:]) or {"ok": False, "t": 0, "data": {}})
@@ -149,6 +256,86 @@ class H(BaseHTTPRequestHandler):
               "css": "text/css; charset=utf-8", "json": "application/json; charset=utf-8", "png": "image/png", "jpg": "image/jpeg"}.get(f.rsplit(".", 1)[-1], "application/octet-stream")
         with open(f, "rb") as fh:
             return self._send(200, fh.read(), ct)
+
+
+    def do_POST(self):
+        p = self.path.split("?")[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+        except ValueError:
+            body = {}
+        if p == "/api/st1/press" and ST1:
+            r = ST1.press(body.get("i", -1), who=self.client_address[0])
+            LOG.add("st1", "통합 HMI 버튼", "%s %s (%s)" % ("보냄" if r["ok"] else "실패", r["msg"], self.client_address[0]),
+                    "warn" if not r["ok"] else "info")
+            return self._send(200 if r["ok"] else 409, json.dumps(r, ensure_ascii=False).encode("utf-8"),
+                              "application/json; charset=utf-8")
+        if p.startswith("/api/scn/") and RUN:
+            r = {"ok": True, "msg": ""}
+            try:
+                if p == "/api/scn/start":
+                    f = os.path.basename(str(body.get("file", "")))
+                    mode = str(body.get("mode") or ("nopress" if body.get("nopress") else "live"))
+                    if mode not in ("live", "nopress", "fake"):
+                        raise SR.Refused("모르는 실행 방식: " + mode)
+                    if mode == "live" and body.get("live") is not True:
+                        raise SR.Refused("실제 실행은 확인이 필요합니다")
+                    WEB.start(f, mode, body.get("key"))
+                    r["msg"] = {"live": "실제 라인 실행", "nopress": "누르지 않고 실행", "fake": "가짜 라인 실행"}[mode] + ": " + f
+                    _scn_log("%s %s %s" % (self.client_address[0], mode, f))
+                elif p == "/api/scn/save":
+                    WEB.need_key(body.get("key"))
+                    r["name"] = SR.save_scenario(body.get("name", ""), body.get("code", ""))
+                    r["msg"] = "저장: " + r["name"]
+                    _scn_log("%s 저장 %s" % (self.client_address[0], r["name"]))
+                elif p == "/api/scn/ai":
+                    import scenario_ai
+                    _scn_log("%s AI 요청: %s" % (self.client_address[0], str(body.get("request", ""))[:200]))
+                    r.update(scenario_ai.generate(body.get("request", ""), body.get("code", ""),
+                                                 provider=str(body.get("provider") or "claude")))
+                    r["msg"] = "%s가 썼습니다 (%d초)" % (r["provider"], r["sec"])
+                elif p == "/api/scn/ai/login":
+                    import scenario_ai
+                    _scn_log("%s AI 로그인 창 열기: %s" % (self.client_address[0], body.get("provider")))
+                    r["msg"] = scenario_ai.open_login(str(body.get("provider") or ""))
+                elif p == "/api/scn/ai/prompt":
+                    import scenario_ai
+                    r["prompt"] = scenario_ai.build_prompt(body.get("request", ""), body.get("code", ""))
+                    _scn_log("%s 내 AI용 부탁문: %s" % (self.client_address[0], str(body.get("request", ""))[:200]))
+                elif p == "/api/scn/check":
+                    SR.check_code("check.py", body.get("code", ""))
+                    r["msg"] = "검사 통과 (문법·허용 기능)"
+                elif p == "/api/scn/stop":
+                    RUN.stop("통합 HMI에서 정지 (%s)" % self.client_address[0])
+                    _scn_log("%s 정지" % self.client_address[0])
+                elif p == "/api/scn/confirm":
+                    RUN.confirm()
+                    _scn_log("%s 확인" % self.client_address[0])
+                else:
+                    return self._send(404, b"not found", "text/plain")
+            except (SR.Refused, OSError, ValueError) as e:
+                r = {"ok": False, "msg": str(e)}
+            return self._send(200 if r["ok"] else 409, json.dumps(r, ensure_ascii=False).encode("utf-8"),
+                              "application/json; charset=utf-8")
+        return self._send(404, b"not found", "text/plain")
+
+
+def _ai_providers():
+    try:
+        import scenario_ai
+        return scenario_ai.providers()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _scn_log(text):
+    try:
+        os.makedirs(SR.LOG_DIR, exist_ok=True)
+        with open(os.path.join(SR.LOG_DIR, "scenario_press.log"), "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
+    except OSError:
+        pass
 
 
 def _watch_parent(pid):
@@ -175,6 +362,19 @@ def main():
     if "--parent-pid" in sys.argv:
         pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
         threading.Thread(target=_watch_parent, args=(pid,), daemon=True).start()
+    global ST1
+    ST1 = St1Plc(CFG.get("st1_plc"))
+    global RUN, WEB
+    urls = dict((CFG.get("scenario") or {}).get("urls") or {})
+    urls.setdefault("st1", "http://127.0.0.1:%d" % port)   # ST1 버튼은 이 서버의 PLC10 연결로
+    RUN = SR.Runner(SR.Line(urls), ask=None, echo=False)
+    RUN.on_log = lambda lv, text: LOG.add("line", "시나리오", text,
+                                          level={"e": "alarm", "w": "warn"}.get(lv, "info"))
+    WEB = SR.WebScenarios(RUN, urls, (CFG.get("scenario") or {}).get("edit_key", ""))
+    global STUDIO
+    d = CFG.get("studio_log_dir", "../indy_studio/logs")
+    STUDIO = StudioTail(LOG, d if os.path.isabs(d) else os.path.normpath(os.path.join(HERE, d)))
+    LOG.add("line", "통합 서버", "통합 HMI 서버 시작")
     threading.Thread(target=poller, daemon=True).start()
     srv = ThreadingHTTPServer((host, port), H)
     print("K2 통합 HMI: http://%s:%d  (끄려면 Ctrl+C)" % ("127.0.0.1" if host == "0.0.0.0" else host, port))

@@ -221,6 +221,13 @@ def camera():
     opened.clear()
     vn.start()
     check("번호가 바뀌어도 이름으로 찾아 엶 (1 → 0)", wait(lambda: vn.cfg["index"] == 0) and opened[0] == 0 and vn.cam.name == "D435 RGB", (opened, vn.cfg))
+    vn.stop()
+    names[:] = ["가상 카메라"]                                  # 카메라 USB 가 빠짐
+    opened.clear()
+    vn.start()
+    check("기억한 카메라가 없으면 다른 카메라를 안 열고 알려 줌", wait(lambda: "연결돼 있지 않습니다" in vn.cam.error) and opened == [], (opened, vn.cam.error))
+    names[:] = ["D435 Depth", "D435 RGB", "가상 카메라"]       # 다시 꽂음
+    check("다시 꽂으면 저절로 켜짐", wait(lambda: vn.cam.name == "D435 RGB" and vn.cfg["index"] == 1, 8), (opened, vn.cfg))
     vn.save({"index": 2})
     check("사람이 번호를 바꾸면 그 장치를 새로 기억", wait(lambda: vn.cfg["cam_name"] == "가상 카메라") and vn.cfg["index"] == 2, vn.cfg)
     vn.stop()

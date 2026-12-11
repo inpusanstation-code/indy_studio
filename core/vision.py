@@ -366,6 +366,8 @@ class Camera:
             i = names.index(want)
             LOG.info("VISION", f"카메라 '{want}' 번호가 {index}번 → {i}번으로 바뀌어 {i}번을 엽니다")
             return i, want
+        if want and names and want not in names:
+            return None, want                # 기억한 카메라가 PC에 없음 → 다른 카메라(OBS 등)를 대신 열지 않음
         return index, names[index] if 0 <= index < len(names) else ""
 
     def _loop(self, stop, index, width, height, want=""):
@@ -374,7 +376,10 @@ class Camera:
             while not stop.is_set():
                 if cap is None:
                     i, name = self._pick(index, want)
-                    cap, err = self._open(i, width, height)
+                    if i is None:
+                        cap, err = None, f"카메라 '{name}' 가 PC에 연결돼 있지 않습니다 - USB 선·포트를 확인하세요 (다시 꽂으면 저절로 켜짐)"
+                    else:
+                        cap, err = self._open(i, width, height)
                     if cap is None:
                         if err != self.error:
                             LOG.warn("VISION", err)

@@ -354,7 +354,7 @@
         "vsn_echo_check_id": "D1072",
         "vsn_echo_attempt": "D1073",
         "vsn_result": "D1074",
-        "check_mode": "pass"
+        "check_mode": "vision"
       }
     },
     {

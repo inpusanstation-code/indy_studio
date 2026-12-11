@@ -105,7 +105,8 @@ async function ladBaseInfo() {
     + "파라미터(이더넷 포트 등)·코멘트는 본 파일 그대로입니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요"
     + (LAD.own ? "." : ` (${r.plc}은 다른 팀 PLC라 그 팀과 확인 후). 시뮬레이터는 ST2만 있습니다.`);
   $("#ladHow").textContent = `PLC 읽기: GX Works2로 ${r.plc} [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 ${r.inbox}\\ 에 영문 이름 .gxw로 저장 → [${$("#ladPlcBase").textContent}].`
-    + " 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다.";
+    + " 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다."
+    + ` GX Works2 없이 읽으려면: ${r.plc} PLC 파라미터 [내장 이더넷 포트 설정]→[FTP 설정]을 '사용'으로 한 번 써 두면 [PLC에서 읽어 비교]가 FTP로 직접 읽습니다.`;
   const t = (r.template || "").split(/[\\/]/).pop();
   const v = r.base_verified || {};
   $("#ladBase").innerHTML = v.file === t

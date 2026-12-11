@@ -1,6 +1,9 @@
 r"""PLC30에 지금 들어 있는 래더 프로그램을 읽어 와서, 그것을 기준(본 파일)으로 삼는다. PLC에는 쓰지 않는다.
 
-읽는 방법 두 가지 (둘 다 PLC에 쓰지 않는다):
+읽는 방법 세 가지 (모두 PLC에 쓰지 않는다):
+  ㄷ) FTP (GX Works2 없이) — Q03UDV 내장 이더넷의 FTP 서버. PLC 파라미터 [내장 이더넷 포트 설정]→[FTP 설정]에서 '사용'으로
+     해 두어야 열린다(기본 로그인 MELSEC/MELSEC). 프로그램 메모리(드라이브 0)의 *.QPG·PARAM.QPA를 get으로 받는다.
+     FtpReader는 USER/PASS/TYPE/PORT/NLST/LIST/RETR/QUIT만 보낸다(액티브 모드, PLC가 PASV를 안 받음)(put·delete·quote run/stop 등은 코드에서 막음).
   ㄱ) GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)로 읽어 ST2_gxw\plc_read\ 에 .gxw로 저장한 파일을 가져온다 (import_gxw).
      PLC30(Q03UDV 내장 이더넷)은 MC 파일 명령을 받지 않아(종료 코드 C059, 2026-12-11 확인) 지금은 이 방법을 쓴다.
   ㄴ) MC 프로토콜(3E 바이너리) 파일 명령 — 이더넷 모듈(QJ71E71 등)처럼 파일 명령을 받는 곳에서만 된다. 모두 '읽기'다.
@@ -12,13 +15,14 @@ r"""PLC30에 지금 들어 있는 래더 프로그램을 읽어 와서, 그것�
     1) read_plc()       PLC 파일을 읽어 ST2_gxw\\plc_read\\<시각>\\ 에 그대로 저장(+ 해독한 IL 글, info.json)
     2) compare()        읽은 프로그램을 .gxw 안 프로그램과 명령 하나하나 비교 (설명문 NOTE는 빼고)
     3) make_base()      ST2_gxw의 .gxw 중 PLC와 가장 많이 같은 것을 골라, 다른 프로그램만 PLC 것으로 바꿔
-                        ST2_PLCRead_YYYYMMDD_HHMM.gxw 를 만들고 다시 읽어 PLC와 같은지 검증 → 래더 AI 본 파일로 지정
+                        ST2_PLCRead_MMDD_HHMM.gxw 를 만들고 다시 읽어 PLC와 같은지 검증 → 래더 AI 본 파일로 지정
     4) start_work()     작업본(work\\)을 본 파일 내용으로 다시 시작 (이전 작업본은 work\\_backup\\ 에)
 
     python plc_program.py import [파일]   # ㄱ) GX Works2로 읽어 저장한 .gxw 가져오기 (파일 생략 = plc_read\ 의 가장 새 .gxw)
     python plc_program.py read            # 1) + 2) (본 파일과 비교)
     python plc_program.py base            # 1) ~ 4)
-    python plc_program.py files           # PLC 파일 목록만
+    python plc_program.py files           # PLC 파일 목록만 (MC)
+    python plc_program.py ftp [PLC]       # ㄷ) FTP로 읽기 (PLC FTP 설정 '사용'일 때)
     python plc_program.py decode <폴더>   # 저장해 둔 읽기 결과를 다시 해독
 """
 from __future__ import annotations
@@ -66,6 +70,118 @@ def work_key(plc_name: str) -> str:
 
 
 # ---------------------------------------------------------------- MC 파일 읽기 (읽기 전용)
+class FtpReader:
+    """PLC FTP 서버에서 파일을 받기만 한다. 보낼 수 있는 명령을 읽기용으로 막아 둔다(쓰기·지우기·RUN/STOP 불가)"""
+    ALLOWED = {"USER", "PASS", "TYPE", "PORT", "NLST", "LIST", "RETR", "QUIT", "PWD", "SYST", "NOOP"}
+
+    def __init__(self, host: str, user: str = "MELSEC", password: str = "MELSEC", port: int = 21, timeout: float = 8.0):
+        import ftplib
+
+        allowed = self.ALLOWED
+
+        class _Ftp(ftplib.FTP):
+            def putcmd(self, line):
+                verb = line.split(" ", 1)[0].upper()
+                if verb not in allowed:
+                    raise PlcReadError(f"읽기 전용: FTP 명령 {verb}은(는) 보내지 않습니다")
+                return super().putcmd(line)
+
+        self.host = host
+        self.ftp = _Ftp(timeout=timeout)
+        self.ftp.encoding = "latin-1"
+        try:
+            self.ftp.connect(host, port, timeout=timeout)
+        except OSError as e:
+            raise PlcReadError(f"{host}:{port} FTP에 연결하지 못했습니다: {e}") from e
+        try:
+            self.ftp.login(user, password)
+        except ftplib.error_perm as e:
+            self.close()
+            raise PlcReadError(f"{host} FTP 로그인 거절({e}). PLC 파라미터 FTP 설정의 로그인 이름·비밀번호를 "
+                               "Studio PLC 설정(ftp_user, ftp_pw)에 넣어 주세요") from e
+        self.ftp.voidcmd("TYPE I")
+        self.ftp.set_pasv(False)        # QnUDVCPU FTP는 PASV를 안 받음(502, 12/11 PLC30 확인) → 액티브(PORT)
+
+    def list_files(self, drive: int = 0) -> list[str]:
+        import ftplib
+        try:
+            names = self.ftp.nlst(f"{drive}:\\")
+        except ftplib.error_perm as e:
+            if "550" in str(e) or "no files" in str(e).lower():
+                return []
+            raise PlcReadError(f"FTP 파일 목록 실패: {e}") from e
+        out = []
+        for n in names:
+            n = n.strip().replace("/", "\\").split("\\")[-1]
+            if n and n not in out:
+                out.append(n)
+        return out
+
+    def read_file(self, name: str, drive: int = 0) -> bytes:
+        import ftplib
+        buf = bytearray()
+        try:
+            self.ftp.retrbinary(f"RETR {drive}:\\{name}", buf.extend)
+        except ftplib.error_perm as e:
+            raise PlcReadError(f"{name} 받기 실패: {e} (블록 암호 '실행 프로그램 보호'가 걸린 파일은 못 받습니다)") from e
+        return bytes(buf)
+
+    def close(self) -> None:
+        try:
+            self.ftp.quit()
+        except Exception:  # noqa: BLE001
+            try:
+                self.ftp.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def ftp_open(host: str, port: int = 21, timeout: float = 1.5) -> bool:
+    """PLC FTP 포트가 열려 있나 (접속만 해 보고 바로 닫음)"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def read_plc_ftp(plc_id: str | None = None, out_root: Path | None = None, host: str | None = None,
+                 port: int = 21) -> dict:
+    """GX Works2 없이: PLC FTP 서버에서 프로그램 메모리(드라이브 0)의 *.QPG·PARAM.QPA(·*.QCD)를 받아 저장·해독"""
+    c = _cfg(plc_id)
+    p = plc_info(c["id"])
+    host = host or c["host"]
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = (out_root or c["inbox"]) / stamp
+    with FtpReader(host, p.get("ftp_user") or "MELSEC", p.get("ftp_pw") or "MELSEC", port) as f:
+        names = f.list_files(0)
+        want = [n for n in names if n.upper().endswith((".QPG", ".QPA", ".QCD"))]
+        if not [n for n in want if n.upper().endswith(".QPG")]:
+            raise PlcReadError("PLC 프로그램 메모리(드라이브 0)에 프로그램(.QPG)이 없습니다. 목록: " + ", ".join(names))
+        out.mkdir(parents=True, exist_ok=True)
+        files = []
+        for n in want:
+            data = f.read_file(n, 0)
+            (out / n.upper()).write_bytes(data)
+            files.append({"name": n.upper(), "size": len(data)})
+    info = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "host": f"{host}:{port}", "via": "FTP (GX Works2 없이)",
+            "cpu": c.get("cpu") or "Q03UDV", "plc": c["id"], "files": files}
+    (out / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+    res = decode(out)
+    res.update(files=files, via=info["via"], source=f"ftp://{host}/0:")
+    return res
+
+
 class McFileReader:
     """3E 바이너리 프레임. 네트워크 0, PC FF, 요구 모듈 03FF, 국번 0."""
     ALLOWED = {0x0101, 0x1810, 0x1827, 0x1828, 0x182A}      # 형명 읽기, 파일 정보, 열기(읽기), 읽기, 닫기
@@ -231,6 +347,7 @@ PLCS = [
      "note": "ST3 팀 PLC. MC 5100(12/10 읽기용으로 엶)"},
 ]
 OWN = "PLC30"
+# FTP 로그인: config.json plcs의 ftp_user / ftp_pw (없으면 Q03UDV 기본 MELSEC / MELSEC)
 
 
 def plcs() -> list[dict]:
@@ -347,13 +464,15 @@ def decode(folder: Path | str) -> dict:
     """저장된 *.QPG를 해독해 <이름>.txt(IL 글)로 남긴다."""
     import core
     from gxw_ladder.decoder import decode_program
+    from gxw_ladder.qpg import decode_plc_qpg, is_plc_qpg
     folder = Path(folder)
     info = json.loads((folder / "info.json").read_text(encoding="utf-8")) if (folder / "info.json").exists() else {}
     cpu = info.get("cpu") or "Q03UDV"
     progs, bad = {}, {}
     for f in sorted(folder.glob("*.QPG")):
         try:
-            ins = decode_program(f.read_bytes(), cpu)
+            data = f.read_bytes()
+            ins = decode_plc_qpg(data) if is_plc_qpg(data) else decode_program(data, cpu)   # FTP로 받은 PLC 형식 / .gxw에서 꺼낸 것
             if not _ins(ins):
                 raise ValueError("명령이 하나도 없음")
             unk = sorted({i.op for i in ins if not i.known})
@@ -421,10 +540,10 @@ def import_gxw(path: Path | str | None = None, plc_id: str | None = None) -> dic
         name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
         copy = c["gxw_dir"] / f"{name}.gxw"
     else:                                          # 다른 팀 PLC: 그 PLC 폴더에 <ID>_PLCRead_날짜_시각.gxw (보기용)
-        copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%Y%m%d_%H%M}.gxw"
+        copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%m%d_%H%M}.gxw"
         k = 2
         while copy.exists():
-            copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%Y%m%d_%H%M}_{k}.gxw"
+            copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%m%d_%H%M}_{k}.gxw"
             k += 1
     shutil.copy2(f, copy)
     st = f.stat()
@@ -493,11 +612,39 @@ def gxw_param(gxw: Path | str) -> bytes:
     return load_gxw(gxw).files.get(PARAM_STREAM, b"")
 
 
+def qpa_to_wpa(qpa: bytes) -> bytes:
+    """FTP로 받은 PARAM.QPA(PLC 형식) → .gxw 안 Param.wpa 형식. 이미 Param.wpa 형식이면 그대로.
+    PLC 형식은 0x28~0x40 머리가 다르고(04 07 10 C0 앞에 8바이트 더) 끝에 82바이트쯤 꼬리(44 08 …, 합계)가 붙는다.
+    레코드는 0x40부터 [길이 2바이트][…]로 같다(12/11 PLC30 PARAM.QPA ↔ f본 Param.wpa로 확인: 다른 곳은 FTP 사용·스캔 프로그램 목록뿐)."""
+    if len(qpa) < 0x48 or qpa[0x2C:0x40] == b"\xff" * 20:
+        return qpa
+    if qpa[:4] != b"\x40\x00\x22\x01" or qpa[0x30:0x33] != b"\x04\x07\x10":
+        return qpa
+    i = 0x40
+    while i + 2 <= len(qpa):
+        n = qpa[i] | qpa[i + 1] << 8
+        if n == 0xFFFF:                  # 레코드 끝 표시(Param.wpa에도 있음)
+            i += 2
+            break
+        if n < 4 or i + n > len(qpa):
+            break
+        i += n
+    return qpa[:0x28] + b"\x04\x07\x10\x00" + b"\xff" * 20 + qpa[0x40:i]
+
+
+def scan_programs(param: bytes) -> list[str]:
+    """파라미터의 [프로그램 설정]에 들어 있는(실행하는) 프로그램 이름. 항목은 [0E 00][이름 8바이트, 빈칸 채움][00 01 00 00]"""
+    import re
+    w = qpa_to_wpa(param)
+    return [m.group(1).decode("ascii").strip() for m in re.finditer(rb"\x0e\x00([A-Z0-9_ ]{8})\x00[\x00-\x03]\x00", w)]
+
+
 def param_state(qpa: bytes, wpa: bytes) -> str:
     """same = 같음, differ = 같은 형식인데 내용이 다름(바꿔 넣을 수 있음), unknown = 형식을 몰라 비교 못 함, none = PLC에서 못 읽음.
     Param.wpa는 GX Developer PARAM.WPA와 같은 형식([40 00 22 01][제목 32][04 02 길이 04 07 …][FF×20] 뒤 레코드, 0x40부터)."""
     if not qpa:
         return "none"
+    qpa = qpa_to_wpa(qpa)
     if qpa == wpa or (len(qpa) > 0x40 and qpa[0x40:] == wpa[0x40:]):
         return "same"
     if wpa and qpa[:4] == wpa[:4] and qpa[0x2C:0x40] == b"\xff" * 20:
@@ -514,6 +661,7 @@ def replace_param(src: Path, dst: Path, qpa: bytes) -> None:
     ids = _stream_ids(outer)
     if PARAM_STREAM not in ids:
         raise PlcReadError(f"{Path(src).name}에 {PARAM_STREAM}이(가) 없습니다")
+    qpa = qpa_to_wpa(qpa)
     inner.set(ids[PARAM_STREAM], qpa)
     outer.set("history.xml", _fix_history(outer.get("history.xml"), {ids[PARAM_STREAM]: qpa}))
     outer.set("_hdb", write_cfb(inner))
@@ -562,9 +710,9 @@ def make_base(snapshot: Path | str | None = None, template: Path | str | None = 
     from gxw_ladder.gxw import load_gxw
     from gxwp.gxwwrite import GxwWriteError, write_gxw
     c = _cfg(plc_id or OWN)
-    if not c["own"]:
-        return view_base(c["id"], snapshot)
     snap = Path(snapshot) if snapshot else latest(plc_id=c["id"])
+    if not c["own"] and snap and json.loads((snap / "info.json").read_text(encoding="utf-8")).get("copy"):
+        return view_base(c["id"], snap)              # GX Works2로 읽은 .gxw 그대로
     if not snap:
         raise PlcReadError("PLC에서 읽은 결과가 없습니다. 먼저 [PLC에서 읽기]")
     dec = decode(snap)
@@ -576,7 +724,8 @@ def make_base(snapshot: Path | str | None = None, template: Path | str | None = 
     cands = best_gxw(plc, c["gxw_dir"], qpa) if not template else []
     tmpl = Path(template) if template else (c["gxw_dir"] / cands[0]["file"] if cands else None)
     if not tmpl or not tmpl.exists():
-        raise PlcReadError("본으로 쓸 .gxw가 ST2_gxw에 없습니다")
+        raise PlcReadError(f"본으로 쓸 .gxw가 {c['gxw_dir']}에 없습니다. 처음 한 번은 GX Works2로 {c['id']}를 [PLC 읽기] 해서 "
+                           f"{c['inbox']}\\ 에 .gxw로 저장해 주세요(그다음부터는 FTP로 읽은 내용으로 맞춥니다)")
     cmp = compare(plc, tmpl)
     pstate = param_state(qpa, gxw_param(tmpl))
     log = []
@@ -585,10 +734,15 @@ def make_base(snapshot: Path | str | None = None, template: Path | str | None = 
         log.append(f"{tmpl.name}이(가) PLC와 프로그램이 모두 같아 그대로 본 파일로 씁니다")
     else:
         missing = [r["name"] for r in cmp["rows"] if r["state"] == "plc_only"]
+        scan = scan_programs(qpa) if qpa else []
+        idle = [n for n in missing if scan and n not in scan]          # PLC 메모리에 남아 있지만 실행하지 않는 프로그램
+        if idle:
+            log.append(f"PLC에만 있는 {', '.join(idle)}은(는) 파라미터에서 실행하지 않는 프로그램이라 넣지 않음")
+            missing = [n for n in missing if n not in idle]
         if missing:
             raise PlcReadError(f"PLC에는 있고 {tmpl.name}에는 없는 프로그램: {', '.join(missing)} — "
                                "GX Works2에서 [PLC 읽기] 후 .gxw로 한 번 저장해 ST2_gxw에 넣어 주세요")
-        name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
+        name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead", c.get("prefix") or "ST2")
         out = c["gxw_dir"] / f"{name}.gxw"
         cur, tmps = tmpl, []
         try:
@@ -618,17 +772,25 @@ def make_base(snapshot: Path | str | None = None, template: Path | str | None = 
     elif pfinal == "none":
         log.append("주의: PLC에서 파라미터 파일을 읽지 못해 .gxw 파라미터와 같은지 확인하지 못했습니다")
     chk = compare(plc, out)
-    if not chk["same"]:
+    idle_skip = [r["name"] for r in chk["rows"] if r["state"] == "plc_only" and qpa and r["name"] not in scan_programs(qpa)]
+    if not all(r["state"] in ("same", "file_only") or r["name"] in idle_skip for r in chk["rows"]):
         raise PlcReadError(f"{out.name}을(를) 만들었지만 다시 읽어 보니 PLC와 다릅니다 — 본 파일로 쓰지 않습니다")
-    ladder_tools.set_base(out.name)
     if pfinal != "same" and qpa and pfinal != "unknown":
         raise PlcReadError(f"{out.name}의 파라미터가 PLC와 다릅니다 — 본 파일로 쓰지 않습니다")
-    ladder_tools.save_cfg_extra({"base_verified": {"file": out.name, "snapshot": str(snap), "at": dec["at"],
-                                                    "programs": dec["programs"], "param": pfinal}})
+    ver = {"file": out.name, "snapshot": str(snap), "at": dec["at"], "programs": dec["programs"], "param": pfinal}
+    if c["own"]:
+        ladder_tools.set_base(out.name)
+        ladder_tools.save_cfg_extra({"base_verified": ver})
+    else:
+        import core
+        ladder_tools.set_target_base(c["id"], str(out), ver)
+        vc = core.load_cfg()
+        vc.setdefault("plc_state", {})[c["id"]] = {"base": str(out), "at": dec["at"], "snapshot": str(snap)}
+        core.save_cfg(vc)
     if out != tmpl:
         try:
             with open(c["gxw_dir"] / "변경기록.txt", "a", encoding="utf-8") as f:
-                f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  PLC30에서 읽은 프로그램으로 맞춤"
+                f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  {c['id']}에서 읽은 프로그램으로 맞춤"
                         f" ({'; '.join(log)})\n")
         except OSError:
             pass
@@ -676,15 +838,24 @@ def start_work(base: Path | str | None = None, plc_id: str | None = None) -> dic
 
 
 def read_any(plc_id: str | None = None) -> dict:
-    """MC 파일 읽기 → 안 되면(C059·포트 없음) plc_read 폴더에 새로 저장된 GX Works2 .gxw 가져오기"""
-    pid = _cfg(plc_id)["id"]
+    """GX Works2로 새로 저장한 .gxw가 plc_read 폴더에 있으면 그것 → 없으면 FTP(포트 21이 열려 있을 때) →
+    MC 파일 읽기 → 다 안 되면 할 일 안내"""
+    c = _cfg(plc_id)
+    pid = c["id"]
+    f = newest_inbox_gxw(pid)
+    if f:
+        return import_gxw(f, pid)
+    if ftp_open(c["host"]):
+        return read_plc_ftp(pid)
     try:
         return read_plc(plc_id=pid)
-    except McFileUnsupported:
-        f = newest_inbox_gxw(pid)
-        if not f:
-            raise
-        return import_gxw(f, pid)
+    except McFileUnsupported as e:
+        raise McFileUnsupported(f"{e} {ftp_hint(c)}") from e
+
+
+def ftp_hint(c: dict) -> str:
+    return (f"GX Works2 없이 읽으려면 {c['id']} PLC 파라미터 [내장 이더넷 포트 설정]→[FTP 설정]에서 FTP '사용'으로 해 두면 "
+            "Studio가 FTP로 직접 읽습니다(파라미터 쓰기·PLC 리셋은 사람이 한 번).")
 
 
 def read_and_base(plc_id: str | None = None) -> dict:
@@ -726,6 +897,9 @@ def _main(argv: list[str]) -> int:
             progs = r.pop("_progs")
             t = ladder_tools_template()
             res = dict(r, compare=compare(progs, t) if t else None)
+        elif cmd == "ftp":
+            res = read_plc_ftp(argv[2] if len(argv) > 2 else None)
+            res.pop("_progs")
         elif cmd == "import":
             res = import_gxw(argv[2] if len(argv) > 2 else None)
             res.pop("_progs")

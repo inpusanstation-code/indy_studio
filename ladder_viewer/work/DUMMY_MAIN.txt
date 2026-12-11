@@ -1,17 +1,12 @@
-; DUMMY_MAIN 작업본 — 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE "설명")
-; ';' 뒤는 메모. 고친 뒤 뷰어의 [CSV 만들기]로 GX Works2용 CSV를 만든다
-; 12/10 변경: 시작 두 가지
-;   M3001 연계 운전  — ST1 송출 준비(D7010=1)를 보고 인수 GO, ST3 인수 준비(D7011=1)를 보고 송출 GO,
-;                      ST3 도착(D7011 0)을 보고 송출 COMMIT. 정지(M3003)까지 계속 반복
-;   M3004 ST2 단독 시험 — ST1·ST3 신호를 건너뜀. D302회 반복(0이면 정지까지), 송출 COMMIT은 이탈 뒤 D304
-;   D1010·D1011은 MAIN(또는 중계)이 쓰는 칸으로 제안한 주소다. 팀 합의 필요
+; DUMMY_MAIN 작업본 — PLC30과 같은 본 파일 ST2_PLCRead_1211_1558.gxw에서 시작 (2026-12-11 15:58)
+; 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE "설명"), ';' 뒤는 메모
 NOTE "첫 스캔 초기값"
 LD SM402
 MOV K1 D7002
 MOV K1 D311
 MOV K0 Z9
-MOV K1 D302           ; [12/10] 단독 시험 반복 횟수 (0이면 정지할 때까지)
-MOV K10 D304          ; [12/10] 단독 시험: 송출 이탈 뒤 COMMIT까지 1 s (ST3 도착 확인 대신)
+MOV K1 D302
+MOV K10 D304
 NOTE "Dummy OFF면 명령 블록 비우기 (꺼지는 순간 한 번만)"
 LDF M3000
 FMOV K0 D7000 K7
@@ -35,7 +30,6 @@ LD= D7024 D7002
 AND= D7025 D7003
 AND= D7026 D7004
 OUT M3010
-NOTE "[12/10] 스텝 0: 시작 M3001 = 연계 운전 (M3005 ON)"
 LD M3000
 AND= D300 K0
 ANI M3003
@@ -44,7 +38,6 @@ SET M3005
 MOV K0 D301
 MOV K1 D7002
 MOV K10 D300
-NOTE "[12/10] 스텝 0: 시작 M3004 = ST2 단독 시험 (M3005 OFF, ST1·ST3 신호 안 봄)"
 LD M3000
 AND= D300 K0
 ANI M3003
@@ -63,7 +56,6 @@ INC D7003
 MOV K3 D7005
 MOV K2 D7006
 MOV K11 D300
-NOTE "[12/10] 11: ACCEPTED → GO. 연계면 ST1 송출 준비(D7010=1)까지 기다림"
 LD= D300 K11
 AND= D7027 K1
 AND M3010
@@ -121,7 +113,6 @@ INC D7003
 MOV K2 D7005
 MOV K2 D7006
 MOV K31 D300
-NOTE "[12/10] 31: ACCEPTED → GO. 연계면 ST3 인수 준비(D7011=1)까지 기다림"
 LD= D300 K31
 AND= D7027 K1
 AND M3010
@@ -130,7 +121,6 @@ OR= D7011 K1
 ANB
 MOV K3 D7006
 MOV K32 D300
-NOTE "[12/10] 32: OBSERVED(이탈) → COMMIT. 연계면 ST3 도착(D7011 0), 단독이면 D304 뒤"
 LD= D300 K32
 AND= D7027 K2
 AND M3010
@@ -168,7 +158,6 @@ MOV D300 D310
 MOV K0 D7005
 MOV K0 D7006
 MOV K0 D300
-NOTE "[12/10] 40: 사이클 +1. 연계는 계속, 단독은 D302회(0이면 계속)"
 LD= D300 K40
 INC D301
 LD= D300 K40

@@ -31,6 +31,49 @@
   .cell .shield { position:absolute; inset:0; z-index:3; cursor:zoom-in; }
   .cell.hide { display:none; }
   .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--sub); text-align:center; line-height:1.7; }
+  #scn { position:absolute; inset:0; display:none; grid-template-columns:260px 1.5fr 1fr; gap:10px; padding:10px; z-index:5; background:var(--bg); }
+  #scn.on { display:grid; }
+  #scn .box { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; min-height:0; }
+  #scn h3 { margin:0 0 8px; font-size:15px; }
+  #scn label.f { display:block; padding:6px 8px; border-radius:4px; cursor:pointer; border:1px solid transparent; }
+  #scn label.f:hover { border-color:var(--line); }
+  #scn label.f small { display:block; color:var(--sub); font-size:12px; line-height:1.4; }
+  #scn button.b { font:inherit; font-size:14px; padding:8px 12px; border-radius:5px; border:1px solid var(--line); background:#26343d; color:var(--ink); cursor:pointer; margin:4px 4px 0 0; }
+  #scn button.b:disabled { opacity:.4; cursor:default; }
+  #scn button.run { background:#1f6f43; border-color:#2e9e60; }
+  #scn button.stop { background:#8e2a22; border-color:#c0392b; font-weight:700; }
+  #scn .state { margin-top:10px; font-weight:700; }
+  #scn .wait { color:var(--sub); font-size:13px; margin-top:6px; word-break:break-all; }
+  #scn .ask { display:none; margin-top:10px; background:#5c4a10; border:1px solid #f0c419; border-radius:6px; padding:10px; }
+  #scn .ask.on { display:block; }
+  #scn ol { margin:0; padding-left:26px; }
+  #scn ol li { padding:3px 0; color:var(--sub); }
+  #scn ol li.run { color:#fff; font-weight:700; }
+  #scn ol li.ok { color:#7dcea0; } #scn ol li.skip { color:#93a4ae; text-decoration:line-through; } #scn ol li.dry { color:var(--ink); }
+  #scn .ed { display:flex; flex-direction:column; gap:6px; }
+  #scn .edbar { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+  #scn .edbar button.b { margin:0; padding:6px 10px; font-size:13px; }
+  #scn textarea { flex:1; min-height:200px; resize:none; background:#0e1418; color:#e8eef2; border:1px solid var(--line); border-radius:4px; padding:8px; font:13px/1.5 Consolas,"D2Coding",monospace; tab-size:4; white-space:pre; }
+  #scn .ai { display:flex; gap:6px; }
+  #scn .ai textarea { flex:1; min-height:0; white-space:pre-wrap; font:13px/1.4 inherit; }
+  #scn .ai button.b { margin:0; }
+  #scn .aist { font-size:12.5px; display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; color:var(--dim); }
+  #scn .aist .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; background:#777; }
+  #scn .aist .ok .dot { background:#4cc38a; } #scn .aist .login .dot { background:#f0b429; } #scn .aist .missing .dot { background:#ff7b6b; }
+  #scn .aist a { color:var(--acc); cursor:pointer; text-decoration:underline; }
+  #scn .aimsg { font-size:13px; white-space:pre-wrap; padding:6px 8px; border-radius:4px; background:#1d2830; display:none; }
+  #scn .aimsg.err { color:#ff7b6b; border:1px solid #6b3530; } #scn .aimsg.busy { color:var(--ink); border:1px solid var(--line); }
+  #scn .aimsg.done { color:#4cc38a; border:1px solid #2f5a45; }
+  #scnAiGuide { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:50; }
+  #scnAiGuide .box { max-width:640px; margin:60px auto; background:#1f2b33; border:1px solid var(--line); border-radius:8px; padding:18px 22px; color:var(--ink); max-height:80vh; overflow:auto; }
+  #scnAiGuide h3 { margin:0 0 10px; } #scnAiGuide ol { padding-left:20px; line-height:1.6; } #scnAiGuide li { margin-bottom:8px; }
+  #scnAiGuide code { background:#11191e; padding:2px 6px; border-radius:3px; user-select:all; }
+  #scnAiGuide textarea { width:100%; box-sizing:border-box; background:#11191e; color:var(--ink); border:1px solid var(--line); border-radius:4px; font:12.5px/1.4 Consolas, monospace; padding:6px; }
+  #scnAiGuide a.ext { color:var(--acc); margin-right:12px; }
+  #scnAiGuide .row { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+  #scn label.f.on { border-color:var(--acc); background:#22313a; }
+  #scn .log div { font:12px/1.5 Consolas,monospace; white-space:pre-wrap; }
+  #scn .log .e { color:#ff7b6b; } #scn .log .w { color:#f5d76e; } #scn .log .ok { color:#7dcea0; } #scn .log .s { color:#7fc8f8; font-weight:700; }
   .foot { color:var(--sub); font-size:12px; padding:4px 12px; border-top:1px solid var(--line); }
 </style>
 </head>
@@ -38,7 +81,35 @@
 <header><h1>K2 라인 통합 HMI</h1><span id="hint" style="color:var(--sub);font-size:13px">전체 보기는 보기만 됩니다 · 조작은 역 탭에서 (각 역 HMI 규칙 그대로)</span><span class="clock" id="clock"></span></header>
 <div id="cards"></div>
 <nav id="tabs"></nav>
-<div id="stage"></div>
+<div id="stage"><div id="scn">
+  <div class="box">
+    <h3>시나리오 (scenarios/*.py)</h3><div id="scnList"></div>
+    <div style="margin-top:6px"><button class="b" id="scnNew">+ 새로 만들기</button><button class="b" id="scnLoad" title="다른 곳에서 짠 .py 파일을 불러와서 저장">.py 불러오기</button><input type="file" id="scnFileIn" accept=".py" style="display:none"></div>
+    <div class="wait"><a href="/api/scn/guide" target="_blank" style="color:var(--acc)">시나리오 작성 가이드</a> (AI에게 부탁할 때 같이 붙여 넣기)</div>
+    <div class="state" id="scnState">-</div>
+    <div class="wait" id="scnWait"></div>
+    <div class="ask" id="scnAsk"><div id="scnAskT"></div><button class="b run" id="scnOk">확인, 계속</button><button class="b stop" id="scnNo">정지</button></div>
+    <div class="wait" id="scnUrls"></div>
+  </div>
+  <div class="box ed">
+    <div class="edbar"><b id="scnFile">파일을 고르세요</b><span id="scnDirty"></span>
+      <span style="margin-left:auto"></span>
+      <button class="b" id="scnSave" title="문법 검사 후 저장 (이전 판은 scenarios/.history)">저장</button>
+      <button class="b" id="scnFake" title="이 PC 안의 가짜 라인으로 실행 (실제 라인은 안 건드림)">가짜 라인으로 실행</button>
+      <button class="b" id="scnDry" title="실제 값을 읽으며 흐름만, 버튼은 누르지 않음">누르지 않고 실행</button>
+      <button class="b run" id="scnRun" title="실제 라인 버튼을 누름">실제 라인 실행</button>
+      <button class="b" id="scnReset" title="세 역을 처음 상태로 (ST1 1010 · ST2 스텝 0 · ST3 준비 완료). 시나리오 실행 때도 시작 전에 자동으로 함">처음부터 다시</button>
+      <button class="b stop" id="scnStop">정지 (전체 정지)</button></div>
+    <div class="ai"><textarea id="scnAiReq" rows="2" placeholder="AI에게 부탁: 원하는 공정을 적기 (예: 제품 2개 연속, 두 번째는 첫 번째가 ST2 송출을 끝낸 뒤 ST1에서 넘기기). 편집기에 코드가 있으면 그걸 고쳐 씁니다."></textarea><div style="display:flex;flex-direction:column;gap:4px"><select id="scnAiProv" style="font:inherit;font-size:13px;background:#26343d;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:4px"><option value="local_claude">내 PC Claude (자동)</option><option value="local_codex">내 PC Codex (자동)</option><option value="mine">내 AI (복사·붙여넣기)</option><option value="claude">.42 서버 Claude</option><option value="codex">.42 서버 Codex</option></select><button class="b run" id="scnAi">AI에게 부탁</button></div></div>
+    <div class="aist" id="scnAiSt">AI 연결 확인 중…</div>
+    <div class="aimsg" id="scnAiMsg"></div>
+    <div id="scnAiGuide"><div class="box" id="scnAiGuideBox"></div></div>
+    <textarea id="scnCode" spellcheck="false" placeholder="왼쪽에서 시나리오를 고르거나 [+ 새로 만들기]"></textarea>
+    <div class="wait" id="scnEdMsg" style="white-space:pre-wrap"></div>
+  </div>
+  <div class="box log"><h3 id="scnTitle">기록</h3><div id="scnLog"></div></div>
+</div></div>
+</div></div>
 <div class="foot" id="foot">각 역 화면은 원래 HMI 주소를 그대로 띄웁니다. 요약은 이 PC의 통합 서버가 1초마다 읽기만 합니다.</div>
 <script>
 let ST = [], view = "all", frames = {};
@@ -64,6 +135,9 @@ async function init() {
       $("#stage").appendChild(cell); frames[s.key] = cell;
     }
   }
+  const lb = document.createElement("button"); lb.textContent = "로그"; lb.dataset.k = "log"; lb.id = "logTab"; tabs.appendChild(lb);
+  const sb = document.createElement("button"); sb.textContent = "시나리오 실행"; sb.dataset.k = "scn"; tabs.appendChild(sb);
+  scnInit();
   tabs.onclick = e => { const k = e.target.dataset && e.target.dataset.k; if (k && !e.target.disabled) show(k); };
   window.onresize = layout;
   show(location.hash.slice(1) || "all");
@@ -72,7 +146,8 @@ async function init() {
 }
 
 function show(k) {
-  if (k !== "all" && !frames[k]) k = "all";
+  if (k !== "all" && k !== "log" && k !== "scn" && !frames[k]) k = "all";
+  $("#scn").classList.toggle("on", k === "scn");
   view = k; history.replaceState(null, "", "#" + k);
   for (const b of $("#tabs").children) b.classList.toggle("on", b.dataset.k === k);
   layout();
@@ -81,6 +156,7 @@ function show(k) {
 function layout() {
   const stage = $("#stage"), W = stage.clientWidth, H = stage.clientHeight, gap = 8;
   const old = stage.querySelector(".empty"); if (old) old.remove();
+  if (window.logShow) logShow(view === "log");
   const keys = Object.keys(frames).filter(k => (ST.find(x => x.key === k) || {}).overview);
   for (const [k, cell] of Object.entries(frames)) {
     const s = ST.find(x => x.key === k), ifr = cell.querySelector("iframe");
@@ -89,6 +165,7 @@ function layout() {
       const i = keys.indexOf(k);
       if (i >= 0) { const n = keys.length, cw = (W - gap * (n + 1)) / n; box = {x: gap + i * (cw + gap), y: gap, w: cw, h: H - gap * 2}; }
     } else if (view === k) box = {x: 0, y: 0, w: W, h: H};
+    if (view === "scn") box = null;
     cell.classList.toggle("hide", !box);
     if (!box) continue;
     Object.assign(cell.style, {left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px"});
@@ -125,7 +202,360 @@ async function poll() {
   }
   $("#foot").textContent = "각 역 화면은 원래 HMI 주소를 그대로 띄웁니다. 요약은 이 PC의 통합 서버가 1초마다 읽기만 합니다. 마지막 갱신 " + new Date().toLocaleTimeString("ko-KR", {hour12:false});
 }
+// ---- 시나리오 쓰기·실행 (scenario_runner.py, 통합 서버가 돌림)
+let scnSel = "", scnLast = null, scnSaved = "";
+const scnKey = () => localStorage.getItem("scnKey") || "";
+async function scnPost(path, body, quiet) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({key: scnKey()}, body || {}))});
+  const j = await r.json().catch(() => ({ok: false, msg: "응답 없음"}));
+  if (!j.ok && /비밀번호/.test(j.msg || "")) {
+    const k = prompt("편집 비밀번호 (저장·실제 라인 실행용)");
+    if (k !== null) { localStorage.setItem("scnKey", k); return scnPost(path, body, quiet); }
+  }
+  if (!j.ok && !quiet) alert(j.msg || "거절");
+  scnPoll();
+  return j;
+}
+function scnDirty() { const d = $("#scnCode").value !== scnSaved; $("#scnDirty").textContent = d ? " · 고침 (저장 안 됨)" : ""; return d; }
+async function scnOpen(f) {
+  if (scnSel && scnDirty() && !confirm("저장하지 않은 내용이 있습니다. 버릴까요?")) return false;
+  const j = await (await fetch("/api/scn/file?name=" + encodeURIComponent(f), {cache: "no-store"})).json();
+  if (!j.ok) { alert(j.msg); return false; }
+  scnSel = f.startsWith("_") ? "" : f; $("#scnCode").value = scnSaved = j.code;
+  $("#scnFile").textContent = scnSel || "(새 시나리오)"; scnDirty(); scnMarkList(); $("#scnEdMsg").textContent = "";
+  return true;
+}
+function scnMarkList() { $("#scnList").querySelectorAll("label").forEach(l => l.classList.toggle("on", l.dataset.f === scnSel)); }
+// ---- AI 연결 (scenario_ai.py: 통합 서버 PC에 로그인된 claude / codex 를 씀)
+const AI_NAME = {claude: "Claude", codex: "Codex", mine: "내 AI", local_claude: "내 PC Claude", local_codex: "내 PC Codex"};
+let aiLocal = null;   // 이 PC의 AI 도우미(ai_helper.py)가 이 페이지를 중계 중이면 그 상태
+async function aiLocalCheck() {
+  try { const r = await fetch("/__local_ai/status", {cache: "no-store"}); aiLocal = r.ok ? await r.json() : null; }
+  catch (e) { aiLocal = null; }
+  return aiLocal;
+}
+function aiCode(text) {
+  const m = String(text || "").match(/```(?:python|py)?[^\n]*\n([\s\S]*?)```/);
+  return m ? m[1].replace(/\s+$/, "") + "\n" : "";
+}
+function aiLocalGuide(prov) {
+  const which = prov === "local_codex" ? "codex" : "claude", name = which === "codex" ? "Codex" : "Claude";
+  const st = aiLocal && aiLocal[which];
+  let body;
+  if (!aiLocal) {
+    body = `<p>지금 이 브라우저에 <b>AI 도우미</b>가 연결돼 있지 않습니다. 도우미는 이 PC에서 돌면서, 이 PC에 로그인된 ${name}가 쓴 코드를 편집기에 바로 넣어 줍니다. (PC마다 처음 한 번만 준비)</p>
+    <ol>
+      <li>이 PC에 <b>Python</b>이 있어야 합니다 (PowerShell에서 <code>python --version</code>). 없으면 python.org에서 설치.</li>
+      <li>이 PC에 <b>${name}</b>가 설치·로그인돼 있어야 합니다.<br>
+        ${which === "claude" ? "Claude Code 설치 후 PowerShell에서 <code>claude</code> → <code>/login</code> (Claude 구독 계정)" : "Codex 설치 후 PowerShell에서 <code>codex login</code> → Sign in with ChatGPT"}</li>
+      <li><a class="ext" href="/api/scn/ai/helper" download="k2_ai_helper.py">도우미 받기 (k2_ai_helper.py)</a> → 받은 폴더에서 PowerShell을 열고 실행:<br><code>python k2_ai_helper.py</code></li>
+      <li>자동으로 <b>http://127.0.0.1:8791</b> 이 열립니다. 앞으로는 그 주소로 통합 HMI를 쓰면 됩니다 (화면은 똑같고, 도우미 창을 닫으면 AI 자동 작성만 꺼짐).</li>
+    </ol>
+    <p style="color:var(--dim);font-size:12.5px">도우미는 이 PC 안(127.0.0.1)에서만 받고, AI에게 파일·명령 도구를 주지 않습니다. 사용량은 이 PC에 로그인한 각자의 구독에서 나갑니다. 설치가 어렵다면 [내 AI (복사·붙여넣기)]를 쓰세요.</p>`;
+  } else if (!st || st.state === "missing") {
+    body = `<p>도우미는 연결됐지만 이 PC에 <b>${name}</b>가 설치돼 있지 않습니다.</p><ol>
+      <li>${which === "claude" ? "Claude Code를 설치 (https://claude.com/claude-code)" : "Codex 앱 또는 Codex CLI를 설치"}</li>
+      <li>${which === "claude" ? "PowerShell에서 <code>claude</code> → <code>/login</code>" : "PowerShell에서 <code>codex login</code> → Sign in with ChatGPT"}</li>
+      <li>[다시 확인]</li></ol>`;
+  } else if (st.state !== "ok") {
+    body = `<p>도우미는 연결됐지만 이 PC의 <b>${name}</b>가 로그인돼 있지 않습니다 (${st.text}).</p><ol>
+      <li>이 PC에서 PowerShell을 엽니다.</li>
+      <li>${which === "claude" ? "<code>claude</code> 를 치고, 열린 화면에서 <code>/login</code> → 브라우저에서 Claude 구독 계정으로 로그인" : "<code>codex login</code> → 브라우저에서 Sign in with ChatGPT"}</li>
+      <li>끝나면 [다시 확인]</li></ol>`;
+  } else {
+    body = `<p>✓ 도우미와 이 PC의 ${name}가 연결돼 있습니다. 위 칸에 원하는 공정을 적고 [AI에게 부탁]을 누르세요.</p>`;
+  }
+  $("#scnAiGuideBox").innerHTML = `<h3>${AI_NAME[prov]} 연결 안내</h3>${body}<div class="aimsg" id="aiGMsg"></div>
+    <div class="row"><button class="b" id="aiGRe">다시 확인</button><button class="b" id="aiGClose">닫기</button></div>`;
+  $("#scnAiGuide").style.display = "block";
+  $("#aiGClose").onclick = () => { $("#scnAiGuide").style.display = "none"; };
+  $("#aiGRe").onclick = async () => { await aiLocalCheck(); aiShowSt(); aiLocalGuide(prov); };
+}
+async function aiLocalRun(prov) {
+  const which = prov === "local_codex" ? "codex" : "claude", name = AI_NAME[prov];
+  await aiLocalCheck(); aiShowSt();
+  if (!aiLocal || !aiLocal[which] || aiLocal[which].state !== "ok") { aiLocalGuide(prov); return; }
+  const req = $("#scnAiReq").value.trim();
+  if (!req) { aiMsg("err", "위 칸에 원하는 공정을 먼저 적어 주세요."); $("#scnAiReq").focus(); return; }
+  const b = $("#scnAi"); b.disabled = true; b.textContent = "작성 중…";
+  const t0 = Date.now(); let stage = "가이드대로 쓰는 중";
+  const tick = () => aiMsg("busy", `⏳ ${name}가 ${stage}… ${Math.round((Date.now() - t0) / 1000)}초 (보통 20초~2분)`);
+  tick(); const tm = setInterval(tick, 1000);
+  const post = async (url, body) => { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}); return r.json(); };
+  try {
+    let pr = await post("/api/scn/ai/prompt", {request: req, code: $("#scnCode").value});
+    if (!pr.ok) { aiMsg("err", "⚠ " + pr.msg); return; }
+    let a = await post("/__local_ai/ask", {provider: which, prompt: pr.prompt});
+    if (!a.ok) { aiMsg("err", "⚠ " + a.msg); if (/로그인|login/i.test(a.msg)) { await aiLocalCheck(); aiShowSt(); } return; }
+    let code = aiCode(a.text), fixed = false;
+    if (!code) { aiMsg("err", "⚠ AI 답에 코드가 없습니다:\n" + String(a.text).slice(0, 400)); return; }
+    let c = await post("/api/scn/check", {code});
+    if (!c.ok) {                       // 검사에 걸리면 이유를 붙여 한 번 더
+      stage = "검사에 걸린 곳을 고치는 중"; fixed = true;
+      a = await post("/__local_ai/ask", {provider: which, prompt: pr.prompt + "\n\n네가 쓴 코드가 검사에 걸렸어. 가이드대로 고쳐서 전체를 다시 써 줘.\n검사 결과:\n" + c.msg + "\n\n네 코드:\n```python\n" + code + "```"});
+      if (a.ok && aiCode(a.text)) { code = aiCode(a.text); c = await post("/api/scn/check", {code}); }
+    }
+    $("#scnCode").value = code; scnDirty();
+    if (!scnSel) $("#scnFile").textContent = "(새 시나리오 · " + name + ")";
+    const sec = Math.round((Date.now() - t0) / 1000);
+    const note = String(a.text || "").split("```").pop().trim().slice(0, 600);
+    if (c.ok) aiMsg("done", `✓ ${name}가 썼습니다 (${sec}초)` + (fixed ? " · 검사에 걸려 한 번 고침" : " · 검사 통과") + "\n편집기 내용을 확인하고 [저장] → [가짜 라인으로 실행]" + (note ? "\n\n" + note : ""));
+    else aiMsg("err", "⚠ 코드는 편집기에 넣었지만 검사에 걸렸습니다. 고쳐서 저장하거나 다시 부탁하세요.\n" + c.msg);
+  } catch (e) {
+    aiMsg("err", "⚠ 도우미와 연결이 끊겼습니다 (도우미 창이 닫혔는지 확인): " + e);
+  } finally { clearInterval(tm); b.disabled = false; b.textContent = "AI에게 부탁"; }
+}
+// 내 AI: 이 PC 브라우저에서 각자 로그인한 claude.ai / ChatGPT 등에 부탁문을 붙여 넣고, 답을 다시 붙여 넣음
+function aiCopy(ta) {
+  ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  if (!ok && navigator.clipboard) { navigator.clipboard.writeText(ta.value).then(() => {}, () => {}); ok = true; }
+  return ok;
+}
+async function aiMine() {
+  const req = $("#scnAiReq").value.trim();
+  if (!req) { aiMsg("err", "위 칸에 원하는 공정을 먼저 적어 주세요."); $("#scnAiReq").focus(); return; }
+  let j;
+  try {
+    const r = await fetch("/api/scn/ai/prompt", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({request: req, code: $("#scnCode").value})});
+    j = await r.json().catch(() => ({ok: false, msg: r.status === 404 ? "통합 서버가 옛날 버전입니다. 서버를 다시 켜 주세요." : "HTTP " + r.status}));
+  } catch (e) { j = {ok: false, msg: String(e)}; }
+  if (!j.ok) { aiMsg("err", "⚠ " + j.msg); return; }
+  $("#scnAiGuideBox").innerHTML = `<h3>내 AI로 시나리오 쓰기</h3>
+    <p style="color:var(--dim);font-size:12.5px;margin-top:0">이 PC 브라우저에서 각자 로그인한 AI를 씁니다. 가이드와 규칙은 부탁문에 다 들어 있어서 AI에게 따로 줄 것은 없습니다.</p>
+    <ol>
+      <li><button class="b run" id="aiMCopy">① 부탁문 복사</button> <span id="aiMCopied" style="color:#4cc38a"></span>
+        <details style="margin-top:4px"><summary style="cursor:pointer;color:var(--dim);font-size:12.5px">복사가 안 되면 여기서 직접 전체 선택(Ctrl+A) → 복사(Ctrl+C)</summary>
+        <textarea id="aiMPrompt" rows="5" readonly></textarea></details></li>
+      <li>② 내 AI를 열고(로그인돼 있지 않으면 로그인) 새 대화에 붙여 넣기(Ctrl+V) → 보내기<br>
+        <a class="ext" href="https://claude.ai/new" target="_blank" rel="noopener">Claude 열기</a><a class="ext" href="https://chatgpt.com/" target="_blank" rel="noopener">ChatGPT 열기</a><span style="color:var(--dim);font-size:12.5px">(다른 AI도 됨)</span></li>
+      <li>③ AI 답을 통째로 복사해서 아래에 붙여 넣기 (설명이 섞여 있어도 코드만 골라 씀)<br>
+        <textarea id="aiMAns" rows="8" placeholder="여기에 AI 답 붙여 넣기"></textarea></li>
+      <li>④ <button class="b run" id="aiMPut">편집기에 넣고 검사</button> → 통과하면 [저장] → [가짜 라인으로 실행]</li>
+    </ol>
+    <div class="aimsg" id="aiGMsg"></div>
+    <div class="row"><button class="b" id="aiGClose">닫기</button></div>`;
+  $("#aiMPrompt").value = j.prompt;
+  $("#scnAiGuide").style.display = "block";
+  const gm = (k, t) => { const m = $("#aiGMsg"); m.className = "aimsg " + k; m.textContent = t; m.style.display = "block"; };
+  $("#aiGClose").onclick = () => { $("#scnAiGuide").style.display = "none"; };
+  $("#aiMCopy").onclick = () => {
+    const d = $("#scnAiGuideBox").querySelector("details"); const was = d.open; d.open = true;
+    const ok = aiCopy($("#aiMPrompt")); d.open = was || !ok;
+    $("#aiMCopied").textContent = ok ? "복사됨 (" + j.prompt.length.toLocaleString() + "자). 이제 ②" : "";
+    if (!ok) gm("err", "자동 복사가 막혔습니다. 펼쳐진 칸에서 Ctrl+A, Ctrl+C로 복사하세요.");
+  };
+  $("#aiMPut").onclick = async () => {
+    const ans = $("#aiMAns").value;
+    if (!ans.trim()) { gm("err", "③ 칸에 AI 답을 붙여 넣어 주세요."); return; }
+    const m = ans.match(/```(?:python|py)?[^\n]*\n([\s\S]*?)```/);
+    const code = (m ? m[1] : ans).replace(/\s+$/, "") + "\n";
+    if (!/def\s+run\s*\(/.test(code)) { gm("err", "붙여 넣은 글에서 run(line) 함수가 든 코드를 못 찾았습니다. AI 답의 코드 블록 전체를 붙여 넣었는지 확인하세요."); return; }
+    $("#scnCode").value = code; scnDirty();
+    if (!scnSel) $("#scnFile").textContent = "(새 시나리오 · 내 AI)";
+    let c;
+    try {
+      const r = await fetch("/api/scn/check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code})});
+      c = await r.json();
+    } catch (e) { c = {ok: false, msg: "검사 요청 실패: " + e}; }
+    if (c.ok) {
+      gm("done", "✓ 편집기에 넣었고 검사 통과. 창을 닫고 내용을 확인한 뒤 [저장] → [가짜 라인으로 실행]");
+      aiMsg("done", "✓ 내 AI 코드 넣음 · 검사 통과 · [저장] → [가짜 라인으로 실행]");
+    } else {
+      gm("err", "⚠ 편집기에 넣었지만 검사에 걸렸습니다. 아래 내용을 AI에게 그대로 보내 고쳐 달라고 한 뒤, 새 답을 ③에 다시 붙여 넣으세요.\n\n" + c.msg);
+      aiMsg("err", "⚠ 내 AI 코드가 검사에 걸림\n" + c.msg);
+    }
+  };
+}
+let aiSt = null;
+function aiMsg(kind, text) { const m = $("#scnAiMsg"); m.className = "aimsg " + kind; m.textContent = text; m.style.display = text ? "block" : "none"; }
+async function aiCheck(refresh) {
+  $("#scnAiSt").textContent = "AI 연결 확인 중…";
+  try {
+    const r = await fetch("/api/scn/ai/status" + (refresh ? "?refresh=1" : ""));
+    aiSt = r.ok ? await r.json() : {error: r.status === 404 ? "통합 서버가 옛날 버전입니다. 서버를 다시 켜 주세요." : "HTTP " + r.status};
+  } catch (e) { aiSt = {error: String(e)}; }
+  aiShowSt();
+  return aiSt;
+}
+function aiShowSt() {
+  const el = $("#scnAiSt");
+  if (!aiSt || aiSt.error) { el.innerHTML = '<span class="missing"><span class="dot"></span>AI 연결 상태 모름</span> <a id="aiRe">다시 확인</a>'; }
+  else {
+    el.innerHTML = ["claude", "codex"].map(p => { const v = aiSt[p] || {state: "missing", text: "?"};
+      return `<span class="${v.state}"><span class="dot"></span>.42 서버 ${AI_NAME[p]}: ${v.text}</span>`; }).join("") +
+      (aiLocal ? ["claude", "codex"].map(p => { const v = aiLocal[p] || {state: "missing", text: "?"};
+        return `<span class="${v.state}"><span class="dot"></span>내 PC ${AI_NAME[p]}: ${v.text}</span>`; }).join("")
+        : '<span class="missing"><span class="dot"></span>내 PC AI: 도우미 없음 (자동 쓰려면 연결 안내)</span>') +
+      ` <a id="aiHow">연결 안내</a> <a id="aiRe">다시 확인</a>`;
+    const h = $("#aiHow"); if (h) h.onclick = () => { const v = $("#scnAiProv").value; v === "mine" ? aiMine() : v.startsWith("local_") ? aiLocalGuide(v) : aiGuide(v); };
+  }
+  $("#aiRe").onclick = async () => { await aiLocalCheck(); aiCheck(true); };
+}
+function aiGuide(prov) {
+  const name = AI_NAME[prov], v = (aiSt && aiSt[prov]) || {state: "missing", text: "모름"};
+  const host = (aiSt && aiSt.host) || "통합 서버 PC", ip = (aiSt && aiSt.ips && aiSt.ips[0]) || "";
+  const pc = `<b>${host}${ip ? " (" + ip + ")" : ""}</b>`;
+  const cmd = prov === "claude" ? "claude auth login" : (aiSt && aiSt.codex && aiSt.codex.exe ? `& "${aiSt.codex.exe}" login` : "codex login");
+  const acct = prov === "claude" ? "Claude 구독 계정 (claude.ai, Pro/Max)" : "ChatGPT 계정 (Plus/Pro 등)";
+  let steps;
+  if (v.state === "ok") {
+    steps = `<p>✓ ${name}는 이미 연결돼 있습니다 (${v.text}). 위 칸에 원하는 공정을 적고 [AI에게 부탁]을 누르면 됩니다.</p>`;
+  } else if (v.state === "missing") {
+    steps = `<ol>
+      <li>${name}는 AI가 일하는 PC인 ${pc}에 설치돼 있어야 합니다. 지금은 그 PC에서 찾지 못했습니다.</li>
+      <li>${pc}에 ${prov === "claude" ? "Claude Code (https://claude.com/claude-code, 설치 후 <code>claude</code> 명령)" : "Codex 앱 또는 Codex CLI (OpenAI)"}를 설치합니다.</li>
+      <li>설치가 끝나면 이 창의 [다시 확인]을 누르고, 로그인 안내를 따라 합니다.</li></ol>`;
+  } else {
+    steps = `<p>${name}는 설치돼 있지만 <b>로그인이 안 돼 있습니다</b> (${v.text}). AI는 브라우저를 보는 이 PC가 아니라 통합 서버가 도는 ${pc}에서 일하므로, 로그인도 그 PC에서 한 번 해야 합니다.</p>
+    <ol>
+      <li>${pc} 앞으로 갑니다 (원격 데스크톱도 됨).</li>
+      <li>아래 [그 PC에 로그인 창 띄우기]를 누릅니다. 그 PC 화면에 검은 "${name} 로그인" 창이 뜹니다.<br>
+          <span style="color:var(--dim)">버튼이 안 되면 그 PC에서 PowerShell을 열고 직접 입력: <code>${cmd.replace(/</g, "&lt;")}</code></span></li>
+      <li>그 PC에서 웹브라우저가 열리면 <b>${acct}</b>으로 로그인하고 허용을 누릅니다.${prov === "codex" ? " (\"Sign in with ChatGPT\"를 고르세요. API 키 방식은 쓰지 않습니다.)" : ""}</li>
+      <li>"로그인 완료/Login successful"이 보이면 검은 창을 닫습니다.</li>
+      <li>여기로 돌아와 [다시 확인]을 누릅니다. ${name} 옆이 <span style="color:#4cc38a">● 연결됨</span>이면 끝입니다.</li>
+    </ol>
+    <p style="color:var(--dim);font-size:12.5px">사용량은 그 PC에 로그인한 계정의 구독에서 나갑니다. AI는 파일·명령 도구 없이 글만 쓰고, 저장과 실행은 사람이 합니다.</p>`;
+  }
+  $("#scnAiGuideBox").innerHTML = `<h3>${name} 연결 안내</h3>${steps}<div class="aimsg" id="aiGMsg"></div>
+    <div class="row">${v.state === "login" ? '<button class="b run" id="aiGLogin">그 PC에 로그인 창 띄우기</button>' : ""}
+    <button class="b" id="aiGRe">다시 확인</button><button class="b" id="aiGClose">닫기</button></div>`;
+  $("#scnAiGuide").style.display = "block";
+  const gm = (k, t) => { const m = $("#aiGMsg"); m.className = "aimsg " + k; m.textContent = t; m.style.display = "block"; };
+  $("#aiGClose").onclick = () => { $("#scnAiGuide").style.display = "none"; };
+  $("#aiGRe").onclick = async () => {
+    gm("busy", "확인 중…"); await aiCheck(true);
+    const nv = (aiSt && aiSt[prov]) || {};
+    if (nv.state === "ok") { gm("done", "✓ " + name + " 연결됨. 창을 닫고 [AI에게 부탁]을 누르세요."); }
+    else gm("err", "아직 " + (nv.text || "연결 안 됨") + ". 위 단계를 끝까지 했는지 확인하세요.");
+  };
+  const lb = $("#aiGLogin");
+  if (lb) lb.onclick = async () => {
+    lb.disabled = true; gm("busy", "로그인 창 띄우는 중…");
+    try {
+      const r = await fetch("/api/scn/ai/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({provider: prov})});
+      const j = await r.json().catch(() => ({ok: false, msg: "HTTP " + r.status + " (서버를 다시 켜 주세요)"}));
+      gm(j.ok ? "done" : "err", j.ok ? "✓ " + j.msg + ". 그 PC에서 3~4단계를 마친 뒤 [다시 확인]." : "⚠ " + j.msg);
+    } catch (e) { gm("err", "⚠ " + e); } finally { lb.disabled = false; }
+  };
+}
+$("#scnAiGuide") && ($("#scnAiGuide").onclick = e => { if (e.target.id === "scnAiGuide") e.target.style.display = "none"; });
+async function scnSave() {
+  let name = scnSel;
+  if (!name) { name = prompt("파일 이름 (예: 20_제품2개)"); if (!name) return false; }
+  const j = await scnPost("/api/scn/save", {name, code: $("#scnCode").value}, true);
+  if (!j.ok) { $("#scnEdMsg").textContent = "⚠ " + j.msg; $("#scnEdMsg").style.color = "#ff7b6b"; return false; }
+  scnSel = j.name; scnSaved = $("#scnCode").value; $("#scnFile").textContent = scnSel; scnDirty();
+  $("#scnEdMsg").textContent = "저장함 " + new Date().toLocaleTimeString("ko-KR", {hour12: false}); $("#scnEdMsg").style.color = "";
+  $("#scnList").dataset.n = ""; scnPoll(); return true;
+}
+async function scnStart(mode) {
+  if (scnDirty() && !(await scnSave())) return;
+  if (!scnSel) { alert("먼저 시나리오를 고르거나 저장하세요"); return; }
+  if (mode === "live") {
+    const u = scnLast ? scnLast.urls : {};
+    if (!confirm(`실제 라인에서 실행합니다: ${scnSel}\n\n시작 전에 세 역을 처음 상태로 되돌립니다 (남은 단계·정지·이상 지우고 원점).\nST1 ${u.st1}\nST2 ${u.st2}\nST3 ${u.st3}\n\n현장에 사람이 있고 비상정지를 누를 수 있나요?`)) return;
+  }
+  scnPost("/api/scn/start", {file: scnSel, mode, live: mode === "live"});
+}
+function scnReset() {
+  const u = scnLast ? scnLast.urls : {};
+  if (!confirm(`세 역을 처음 상태로 되돌립니다 (실제 라인).\nST1: 수동 → 리셋·원점 → 1010\nST2: 제어 끔 → 리셋 → 처음으로 → 스텝 0\nST3: 비상정지 해제 → 리셋 → 준비 완료\n\nST1 ${u.st1}\nST2 ${u.st2}\nST3 ${u.st3}\n\n현장에 사람이 있고 비상정지를 누를 수 있나요?`)) return;
+  scnPost("/api/scn/start", {file: "01_라인_처음으로.py", mode: "live", live: true});
+}
+function scnInit() {
+  $("#scnNew").onclick = async () => { if (await scnOpen("_템플릿.py")) { scnSel = ""; scnSaved = ""; $("#scnFile").textContent = "(새 시나리오)"; scnDirty(); scnMarkList(); } };
+  $("#scnSave").onclick = scnSave;
+  $("#scnReset").onclick = scnReset;
+  $("#scnAiProv").value = localStorage.getItem("scnAiProv") || "local_claude";
+  $("#scnAiProv").onchange = () => { localStorage.setItem("scnAiProv", $("#scnAiProv").value); aiShowSt(); };
+  aiLocalCheck().then(() => aiCheck(false));
+  $("#scnAi").onclick = async () => {
+    const prov = $("#scnAiProv").value, name = AI_NAME[prov];
+    if (prov === "mine") { aiMine(); return; }
+    if (prov.startsWith("local_")) { aiLocalRun(prov); return; }
+    if (!aiSt) await aiCheck(false);
+    if (!aiSt || aiSt.error) { aiMsg("err", "⚠ 통합 서버에서 AI 연결 상태를 못 읽었습니다. 서버를 다시 켜고(F5) 다시 해 보세요." + (aiSt && aiSt.error ? "\n" + aiSt.error : "")); return; }
+    if ((aiSt[prov] || {}).state !== "ok") { aiGuide(prov); return; }
+    const req = $("#scnAiReq").value.trim();
+    if (!req) { aiMsg("err", "위 칸에 원하는 공정을 먼저 적어 주세요."); $("#scnAiReq").focus(); return; }
+    const b = $("#scnAi"); b.disabled = true; b.textContent = "작성 중…";
+    const t0 = Date.now();
+    const tick = () => aiMsg("busy", `⏳ ${name}가 가이드대로 쓰는 중… ${Math.round((Date.now() - t0) / 1000)}초 (보통 20초~2분, 최대 4분)`);
+    tick(); const tm = setInterval(tick, 1000);
+    try {
+      const r = await fetch("/api/scn/ai", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({request: req, code: $("#scnCode").value, provider: prov})});
+      let j; try { j = await r.json(); } catch (e) { j = {ok: false, msg: r.status === 404 ? "통합 서버가 옛날 버전입니다. 서버를 다시 켜 주세요 (Studio [서버 다시 켜기])." : "서버 응답을 못 읽음 (HTTP " + r.status + ")"}; }
+      if (!j.ok) {
+        const m = j.msg || "거절";
+        if (/로그인|login|401|API key/i.test(m)) { aiSt = null; aiCheck(true); aiMsg("err", "⚠ " + name + " 연결이 끊겼거나 로그인이 필요합니다. [연결 안내]를 따라 해 주세요.\n" + m); }
+        else aiMsg("err", "⚠ " + m);
+        return;
+      }
+      $("#scnCode").value = j.code; scnDirty();
+      if (!scnSel) $("#scnFile").textContent = "(새 시나리오 · " + name + ")";
+      if (j.error) aiMsg("err", "⚠ 코드는 편집기에 넣었지만 검사에 걸렸습니다. 고쳐서 저장하거나 다시 부탁하세요.\n" + j.error);
+      else aiMsg("done", "✓ " + j.msg + (j.fixed ? " · 검사에 걸려 한 번 고침" : " · 검사 통과") + "\n편집기 내용을 확인하고 [저장] → [가짜 라인으로 실행]" + (j.note ? "\n\n" + j.note : ""));
+    } catch (e) {
+      aiMsg("err", "⚠ 통합 서버에 연결 안 됨: " + e);
+    } finally { clearInterval(tm); b.disabled = false; b.textContent = "AI에게 부탁"; }
+  };
+  $("#scnLoad").onclick = () => { if (scnSel && scnDirty() && !confirm("저장하지 않은 내용이 있습니다. 버릴까요?")) return; $("#scnFileIn").value = ""; $("#scnFileIn").click(); };
+  $("#scnFileIn").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const code = await f.text();
+    const exists = (scnLast ? scnLast.list : []).some(x => x.file === f.name);
+    if (exists && !confirm(`${f.name} 이(가) 이미 있습니다. 덮어쓸까요? (이전 판은 .history에 남음)`)) return;
+    scnSel = ""; scnSaved = ""; $("#scnCode").value = code;
+    const j = await scnPost("/api/scn/save", {name: f.name, code}, true);
+    if (!j.ok) { $("#scnFile").textContent = f.name + " (저장 안 됨)"; $("#scnEdMsg").textContent = "⚠ " + j.msg; $("#scnEdMsg").style.color = "#ff7b6b"; scnDirty(); return; }
+    scnSel = j.name; scnSaved = code; $("#scnFile").textContent = scnSel; scnDirty();
+    $("#scnEdMsg").textContent = "불러와서 저장함: " + j.name; $("#scnEdMsg").style.color = "";
+    $("#scnList").dataset.n = ""; scnPoll();
+  };
+  $("#scnFake").onclick = () => scnStart("fake");
+  $("#scnDry").onclick = () => scnStart("nopress");
+  $("#scnRun").onclick = () => scnStart("live");
+  $("#scnStop").onclick = () => scnPost("/api/scn/stop");
+  $("#scnOk").onclick = () => scnPost("/api/scn/confirm");
+  $("#scnNo").onclick = () => scnPost("/api/scn/stop");
+  const ta = $("#scnCode");
+  ta.oninput = scnDirty;
+  ta.onkeydown = e => {
+    if (e.key === "Tab") { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText("    ", s, ta.selectionEnd, "end"); scnDirty(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); scnSave(); }
+  };
+  window.addEventListener("beforeunload", e => { if (scnDirty()) { e.preventDefault(); e.returnValue = ""; } });
+  scnPoll(); setInterval(() => { if (view === "scn") scnPoll(); }, 500);
+}
+const SCN_STATE = {idle: "대기", running: "실행 중", confirm: "사람 확인 기다림", aborting: "전체 정지 누르는 중", done: "완료", stopped: "정지됨", failed: "실패로 멈춤", off: "실행기 꺼짐"};
+async function scnPoll() {
+  let d; try { d = await (await fetch("/api/scn", {cache: "no-store"})).json(); } catch (e) { return; }
+  scnLast = d; const s = d.status, busy = ["running", "confirm", "aborting"].includes(s.state);
+  const L = $("#scnList");
+  if (L.dataset.n !== JSON.stringify(d.list)) {
+    L.dataset.n = JSON.stringify(d.list);
+    L.innerHTML = d.list.map(x => `<label class="f" data-f="${x.file}">${x.name}<small>${x.file}<br>${(x.desc || "").split("\n")[0]}</small></label>`).join("") || "scenarios 폴더에 .py가 없습니다";
+    L.querySelectorAll("label").forEach(l => l.onclick = () => scnOpen(l.dataset.f));
+    scnMarkList();
+  }
+  for (const id of ["#scnFake", "#scnDry", "#scnRun", "#scnReset", "#scnSave", "#scnNew", "#scnLoad"]) $(id).disabled = busy;
+  $("#scnStop").disabled = !busy;
+  $("#scnState").textContent = (SCN_STATE[s.state] || s.state) + (s.name ? ` · ${s.target || ""}${s.live === false ? " (누르지 않음)" : ""} · ${s.name}` : "");
+  $("#scnState").style.color = {failed: "#ff7b6b", stopped: "#f5d76e", done: "#7dcea0"}[s.state] || "";
+  $("#scnWait").textContent = s.waiting ? "기다리는 중: " + s.waiting : (s.msg || "");
+  $("#scnAsk").classList.toggle("on", s.state === "confirm");
+  $("#scnAskT").textContent = s.confirm || "";
+  $("#scnUrls").textContent = `실제 라인: ST1 ${d.urls.st1} · ST2 ${d.urls.st2} · ST3 ${d.urls.st3}` + (d.key_needed ? " · 저장·실제 실행은 편집 비밀번호" : "");
+  $("#scnTitle").textContent = s.name ? "기록 · " + s.name + (s.started ? " · " + s.started : "") : "기록";
+  const box = $("#scnLog").parentElement, atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  $("#scnLog").innerHTML = (s.log || []).map(x => `<div class="${x.lv}">${x.t} ${x.text.replace(/</g, "&lt;")}</div>`).join("");
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
 init();
 </script>
+<script src="logview.js"></script>
 </body>
 </html>

@@ -36,7 +36,8 @@ plc_read, plc_make_base. PLC에 쓰는 도구는 없다. PLC 쓰기·GX Works2 [
 build_gxw는 그 본 파일의 파라미터(이더넷 포트 5010·5100 등)·코멘트를 그대로 두고 바뀐 프로그램만 바꿔 넣는다.
 list_programs의 base가 '확인 안 함'이면, 고치기 전에 plc_read로 PLC와 같은지 먼저 확인하고 다르면 사용자에게 알린 뒤
 사용자가 원하면 plc_make_base로 PLC 기준으로 다시 맞춘다(작업본이 백업 후 새로 시작된다는 점을 말한다).
-PLC30은 MC 프로토콜로 프로그램 파일을 내주지 않는다. 그래서 'PLC에서 읽기'는 사용자가 GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)
+PLC30은 MC 프로토콜로 프로그램 파일을 내주지 않는다. PLC 파라미터에서 FTP를 '사용'으로 해 두었으면 plc_read가 FTP로 직접 읽는다.
+그렇지 않으면 'PLC에서 읽기'는 사용자가 GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)
 → [다른 이름으로 저장]으로 D:\\HSJ\\Project\\ST2_gxw\\plc_read\\ 에 영문 이름으로 저장한 파일을 가져오는 것이다. 없으면 이 순서를 안내한다.
 
 래더 구성 (PLC 실행 순서): ST2_SOLO(작업본 이름 DUMMY_MAIN, MAIN 대신 단독·연계 시험) → ST2_ALM(초기값·알람·감시)
@@ -60,7 +61,7 @@ D1010(ST1 송출 준비)·D1011(ST3 인수 준비)은 팀 합의 전 제안 주�
 - 새 디바이스를 쓰기 전에 read_program으로 다른 프로그램에서 쓰는지 확인한다.
 
 일하는 순서: 바꿔 달라는 요청이면 ① read_program으로 지금 것을 읽고 ② 바꾼 이유를 짧게 말하고 write_program
-③ run_sim으로 시험(관련 시나리오, 필요하면 compare_original=true) ④ 결과가 맞으면 build_gxw(hint에 고친 내용을 20자 안의 영어로, 예 OutExtend2s → ST2_OutExtend2s_날짜_시각.gxw. 한글 금지.
+③ run_sim으로 시험(관련 시나리오, 필요하면 compare_original=true) ④ 결과가 맞으면 build_gxw(hint에 고친 내용을 12자 안의 영어로, 예 OutExt2s → ST2_OutExt2s_1211_1530.gxw. 이름은 확장자 빼고 30자 안이어야 GX Works2가 엶(길면 잘림). 한글 금지.
 본 파일은 PLC에 들어 있는 파일이고, 사용자가 새 파일을 PLC에 썼다고 말하면 그때 set_base로 바꾼다) ⑤ 무엇이 바뀌었는지, 파일 경로, 사용자가 GX Works2에서 할 일(프로그램 체크 → STOP → 쓰기)을 알려 준다.
 현장 상태를 물으면 read_plc로 읽고(D200, D212, D1027, D1029, X·Y 센서 등) 원인과 할 일을 말한다.
 모르는 것은 추측하지 말고 모른다고 하거나 읽어서 확인한다.

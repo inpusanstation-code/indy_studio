@@ -43,6 +43,11 @@ STOP_ASM, STOP_INSP = 760.0, 400.0
 
 
 BASE_PROGS: dict | None = None     # 기준 프로그램(본 .gxw, PLC와 같은 것) — 있으면 data 폴더 대신
+SCAN: list[str] | None = None      # 본 파일 파라미터에서 실행하는 프로그램(있으면 거기 없는 ST2_SOLO=DUMMY_MAIN은 돌리지 않음)
+
+
+def solo_scanned() -> bool:
+    return not SCAN or "ST2_SOLO" in SCAN or "DUMMY" in SCAN
 
 
 def build(kind: str) -> tuple[list[Instruction], list[str]]:
@@ -52,6 +57,8 @@ def build(kind: str) -> tuple[list[Instruction], list[str]]:
         progs.update({k: v for k, v in BASE_PROGS.items() if k in progs})
     out, used = [], []
     for name in ORDER:
+        if name == "DUMMY_MAIN" and not solo_scanned():
+            continue                    # 12/11 담당자 래더: 단독 상위(ST2_SOLO)를 실행하지 않고 ST2_HS가 M3000일 때 스스로 명령
         ins = progs[name]
         if kind == "work":
             w = core.load_work(name)
@@ -134,6 +141,8 @@ WATCH = ["D200", "D300", "D1027", "D1029", "D212", "D1006", "D1005", "Y20", "Y12
 def run(sc: Scenario, kind: str, dt_ms: float = 20.0, verbose: bool = False) -> dict:
     instrs, used = build(kind)
     start = sc.start if (kind == "work" or BASE_PROGS) else "M3001"      # data 원본에는 시작이 M3001 하나뿐
+    if start == "M3004" and not solo_scanned():
+        start = "M3001"                 # ST2_SOLO가 없으면 [시작] 하나(M3000 켜고 M3001)
     plc = PLC(instrs)
     line = Line(sc, plc)
     plc.set_word("D311", sc.check_result)

@@ -44,6 +44,12 @@ class RobotManager:
         self.vision = Vision()
         self.router = SignalRouter(self)
         self.k2 = K2JobGateway(self)
+        try:                                     # 비전 화면을 ST2 웹 HMI·통합 HMI 로 (127.0.0.1:8103, 읽기 전용)
+            from .vision_http import VisionHttp
+            self.vision_http = VisionHttp(self)
+            self.vision_http.start()
+        except Exception as e:
+            LOG.warn("VISION", f"비전 화면 서버 시작 실패: {e}")
         if virtual_plc:
             self.plc.connect(self.settings.data.plc)
         elif self.settings.data.plc.enabled:

@@ -2,20 +2,28 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<title>ST1 HMI (보기 전용)</title>
+<title>ST1 HMI</title>
 <style>
   html,body { margin:0; height:100%; background:#0e1418; overflow:hidden; }
   canvas { display:block; margin:0 auto; }
+  #ask { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; font-family:"Malgun Gothic","맑은 고딕",sans-serif; }
+  #ask .box { background:#1e282f; color:#e8eef2; border:2px solid #f0a030; border-radius:10px; padding:22px 28px; min-width:340px; text-align:center; }
+  #ask .t { font-size:22px; font-weight:700; margin-bottom:6px; }
+  #ask .s { color:#93a4ae; font-size:14px; margin-bottom:18px; }
+  #ask button { font:inherit; font-size:18px; font-weight:700; padding:10px 26px; margin:0 8px; border-radius:8px; border:0; cursor:pointer; }
+  #ask .go { background:#d35400; color:#fff; } #ask .no { background:#46545c; color:#fff; }
 </style>
 </head>
 <body>
 <canvas id="c" width="1024" height="768"></canvas>
+<div id="ask"><div class="box"><div class="t" id="askT"></div><div class="s" id="askS"></div><button class="go" id="askGo">보내기</button><button class="no" id="askNo">취소</button></div></div>
 <script>
 // ST1 현장 HMI(GP-Pro EX, stations/st1/hmi)의 배경 7장과 부품 위치표를 그대로 웹에 그린다.
-// 값은 ST1 모니터(.11:8077 /state)를 통합 서버가 읽어 준 것. 버튼은 누르지 않는다(보기 전용).
+// 값은 ST1 모니터(.11:8077 /state) + PLC10 직접 읽기(통합 서버, 5103). 버튼은 확인 창을 거쳐 통합 서버가 PLC10에 쓴다
+// (패널 스위치 주소·값만 허용, 비트는 잠깐 ON 뒤 OFF, 워드는 상수 한 번).
 const cv = document.getElementById("c"), g = cv.getContext("2d");
 const C = { ink: "#17323c", on: { 초록: "#2ecc71", 노랑: "#f1c40f", 빨강: "#e74c3c" }, off: "#3c4a52", rd: "#c0392b", gr: "#2ecc71" };
-let parts = [], texts = {}, bg = {}, scr = 1, data = { ok: false }, vals = {}, hist = [], lastReason = null, note = "", noteT = 0;
+let parts = [], texts = {}, bg = {}, scr = 1, data = { ok: false }, vals = {}, plc = { ok: false }, busy = false, hist = [], lastReason = null, note = "", noteT = 0;
 
 for (let i = 1; i <= 7; i++) { bg[i] = new Image(); bg[i].src = "B" + i + ".png"; }
 fetch("st1_screen.json").then(r => r.json()).then(j => { parts = j.parts; texts = j.texts; });
@@ -33,6 +41,8 @@ async function poll() {
     const d = data.data || {}, v = {};
     for (const row of (d.plc || []).concat(d.py || [])) v[row[0]] = row[2];
     for (const [k, b] of Object.entries(d.bits || {})) v[k] = b ? 1 : 0;
+    try { plc = await (await fetch("/api/st1/plc", { cache: "no-store" })).json(); } catch (e) { plc = { ok: false }; }
+    if (plc.ok) Object.assign(v, plc.values);
     vals = v;
     if (data.ok && v.D7205 !== undefined && v.D7205 !== lastReason) {   // 화면 5 알람 이력: 이 화면을 연 뒤 사유가 바뀐 것
       const t = new Date().toTimeString().slice(0, 8);
@@ -83,7 +93,7 @@ function num(p, v) {
 function draw() {
   g.clearRect(0, 0, 1024, 768);
   if (bg[scr] && bg[scr].complete) g.drawImage(bg[scr], 0, 0, 1024, 768);
-  const v = vals, ok = data.ok;
+  const v = vals, ok = data.ok || plc.ok;
   for (const p of parts) {
     if (p.scr !== scr) continue;
     const x = v[p.addr], has = ok && x !== undefined;
@@ -108,8 +118,19 @@ function draw() {
     str("ST1 값 없음 (ST1 모니터 192.168.3.11:8077) · " + (data.err || ""), { x: 8, y: 116, w: 1008, h: 40 }, 15, "#fff", false);
   }
   g.fillStyle = "rgba(14,20,24,0.8)"; g.fillRect(372, 52, 280, 20);
-  str("보기 전용 · 조작은 ST1 현장 패널에서", { x: 372, y: 52, w: 280, h: 20 }, 12, "#f5b041", true);
-  if (note && Date.now() - noteT < 2500) { g.fillStyle = "rgba(14,20,24,0.9)"; g.fillRect(262, 330, 500, 60); str(note, { x: 262, y: 330, w: 500, h: 60 }, 17, "#fff", true); }
+  str(plc.ok ? "● PLC10 직접 연결 · 버튼 동작 (확인 후 전송)" : "보기 전용 · PLC10 버튼 연결 안 됨" + (plc.plc ? " (" + plc.plc + ")" : ""),
+      { x: 372, y: 52, w: 280, h: 20 }, 12, plc.ok ? "#2ecc71" : "#f5b041", true);
+  if (scr === 1 && v.M720 !== undefined && (plc.ok || data.ok)) {   // 운전 모드를 색으로: 수동 = 주황, 자동 = 파랑 (M720 1 자동, 0 수동)
+    const auto = !!v.M720, col = auto ? "#2e6fd8" : "#e67e22";
+    g.fillStyle = col; g.fillRect(960, 607, 40, 24);                        // 램프 칸 → 글자 있는 색 표시
+    str(auto ? "자동" : "수동", { x: 960, y: 607, w: 40, h: 24 }, 13, "#fff", true);
+    for (const [k, x, on] of [["수동", 852, !auto], ["자동", 928, auto]]) {  // 고른 버튼은 꽉 채움, 다른 쪽은 흐리게
+      if (on) { g.fillStyle = col; g.fillRect(x, 636, 68, 46); g.strokeStyle = "#fff"; g.lineWidth = 3; g.strokeRect(x + 1.5, 637.5, 65, 43);
+        str("● " + k, { x, y: 640, w: 68, h: 24 }, 15, "#fff", true); str("지금", { x, y: 662, w: 68, h: 16 }, 11, "#fff", true); }
+      else { g.fillStyle = "rgba(255,255,255,0.55)"; g.fillRect(x, 636, 68, 46); }
+    }
+  }
+  if (note && Date.now() - noteT < (note.length > 40 ? 6000 : 2500)) { g.fillStyle = "rgba(14,20,24,0.9)"; g.fillRect(262, 330, 500, 60); str(note, { x: 262, y: 330, w: 500, h: 60 }, 17, "#fff", true); }
   requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
@@ -119,9 +140,49 @@ cv.addEventListener("click", e => {
   for (const p of parts) {
     if (p.scr !== scr || x < p.x || x > p.x + p.w || y < p.y || y > p.y + p.h) continue;
     if (p.kind === "화면 전환") { scr = parseInt(p.addr.replace(/\D/g, "")) || 1; return; }
-    if (p.kind.includes("스위치")) { note = "보기 전용 화면입니다 (버튼은 ST1 현장 패널에서)"; noteT = Date.now(); return; }
+    if (p.kind.includes("스위치")) { askPress(parts.indexOf(p), p); return; }
   }
 });
+const BIT_NAME = { M680: "시작", M681: "정지", M682: "리셋", M684: "원점", M683: "ST2 넘김", M694: "수동 모드", M693: "자동 모드" };
+const D7225_NAME = { 1: "로봇 복구+원점", 2: "그리퍼 열기", 4: "로봇 정지", 10: "직접 교시 켜기", 11: "직접 교시 끄기", 12: "지금 위치 저장",
+  13: "그리퍼 잡기", 14: "그리퍼 놓기", 15: "충돌·위반 해제", 21: "X+ 이동", 22: "X- 이동", 23: "Y+ 이동", 24: "Y- 이동", 25: "Z+ 이동", 26: "Z- 이동",
+  31: "점 1 위로 이동", 32: "점 2 위로 이동", 33: "점 3 위로 이동", 34: "고른 점 그 자리로 이동" };
+function pressName(p) {
+  const m = p.note.match(/상수 쓰기 (\d+)/), n = m ? +m[1] : null;
+  if (p.kind === "비트 스위치") return [BIT_NAME[p.addr] || p.addr, p.addr + " 잠깐 ON" + (p.note.includes("1초") ? " (1초)" : "")];
+  if (p.addr === "D7229") return ["이동 간격 " + (n / 10) + " mm", "D7229 = " + n];
+  return [D7225_NAME[n] || ("명령 " + n), p.addr + " = " + n];
+}
+let pending = null;
+function askPress(i, p) {
+  if (!plc.ok) { note = "PLC10 버튼 연결 안 됨 · " + (plc.err || "통합 서버 확인"); noteT = Date.now(); return; }
+  if (busy) { note = "앞 버튼 보내는 중…"; noteT = Date.now(); return; }
+  const [t, s] = pressName(p);
+  const now = vals.M720, want = { M694: 0, M693: 1 }[p.addr];
+  if (want !== undefined && now === want) { note = "이미 " + (want ? "자동" : "수동") + " 모드입니다 (M720 " + (want ? "켜짐" : "꺼짐") + ")"; noteT = Date.now(); return; }
+  pending = i;
+  document.getElementById("askT").textContent = "ST1 " + t;
+  document.getElementById("askS").textContent = "PLC10에 " + s + " 을(를) 보냅니다. 장비를 보면서 누르세요.";
+  document.getElementById("ask").style.display = "flex";
+}
+document.getElementById("askNo").onclick = () => { pending = null; document.getElementById("ask").style.display = "none"; };
+document.getElementById("askGo").onclick = async () => {
+  const i = pending; pending = null; document.getElementById("ask").style.display = "none";
+  if (i === null) return;
+  busy = true; note = "보내는 중…"; noteT = Date.now();
+  try {
+    const r = await (await fetch("/api/st1/press", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ i }) })).json();
+    note = (r.ok ? "보냄: " : "⚠ ") + r.msg;
+    const want = { M694: 0, M693: 1 }[(parts[i] || {}).addr];
+    if (r.ok && want !== undefined) {                      // 모드 버튼은 바뀌었는지 PLC 값으로 확인해서 알려 줌
+      noteT = Date.now(); await new Promise(res => setTimeout(res, 1500));
+      note = vals.M720 === want ? (want ? "자동" : "수동") + " 모드로 바뀜 (M720 " + (want ? "켜짐" : "꺼짐") + ")"
+        : want ? "자동으로 안 바뀜: 대기(1000·1010)이고 정지·오류·MAIN 거래가 없을 때만 됩니다 (단계 " + vals.D7203 + ")"
+               : "수동으로 안 바뀜: 대기(1000·1010)·정지·오류일 때만 됩니다 (단계 " + vals.D7203 + ")";
+    }
+  } catch (e) { note = "⚠ 통합 서버 응답 없음"; }
+  busy = false; noteT = Date.now();
+};
 </script>
 </body>
 </html>

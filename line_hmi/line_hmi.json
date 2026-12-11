@@ -2,6 +2,9 @@
   "port": 8100,
   "host": "0.0.0.0",
   "poll_s": 1.0,
+  "studio_log_dir": "../indy_studio/logs",
+  "st1_plc": {"enabled": true, "host": "192.168.3.10", "port": 5103, "note": "ST1 패널 버튼용 PLC10 MC 포트 (TCP, 바이너리). 읽기 D7200~D7239·M664·M720, 쓰기는 ST1 패널 스위치 주소만"},
+  "scenario": {"urls": {"st2": "http://192.168.3.36:8102", "st3": "http://192.168.3.41:8080"}, "edit_key": "", "note": "시나리오 실행기가 누르고 읽는 HMI 주소(st1은 이 통합 서버 자신). edit_key = 브라우저에서 시나리오 저장·실제 라인 실행 비밀번호 (빈칸이면 비밀번호 없음)"},
   "stations": [
     {"key": "st1", "name": "ST1 차체 조립", "url": "/st1/", "state": "http://192.168.3.11:8077/state", "w": 1024, "h": 768, "overview": true},
     {"key": "st2", "name": "ST2 파워팩 조립", "url": "http://192.168.3.36:8102/", "state": "http://192.168.3.36:8102/api/st2/values", "w": 1024, "h": 768, "overview": true},

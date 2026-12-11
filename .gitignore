@@ -43,3 +43,7 @@ ladder_viewer/viewer_server.log
 
 # 통합 HMI 실행 로그
 line_hmi/*.log
+line_hmi/logs/
+
+# 래더 작업본 백업
+ladder_viewer/work/_backup/

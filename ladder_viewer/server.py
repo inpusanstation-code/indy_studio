@@ -67,7 +67,7 @@ class State:
 
 
 S = State()
-VIEWER_VER = "2026-12-11c"      # Studio가 이 값으로 예전 코드로 떠 있는 뷰어를 알아보고 다시 켠다
+VIEWER_VER = "2026-12-11e"      # Studio가 이 값으로 예전 코드로 떠 있는 뷰어를 알아보고 다시 켠다
 SRV = {}
 
 

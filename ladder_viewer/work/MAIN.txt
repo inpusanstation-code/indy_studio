@@ -1,0 +1,13 @@
+; MAIN 작업본 — PLC30과 같은 본 파일 ST2_PLCRead_1211_1558.gxw에서 시작 (2026-12-11 15:58)
+; 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE "설명"), ';' 뒤는 메모
+LD X1
+OR Y120
+ANI X0
+ANI Y121
+OUT Y120
+LD X2
+OR Y121
+ANI X0
+ANI Y120
+OUT Y121
+END
