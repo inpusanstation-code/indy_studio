@@ -67,6 +67,8 @@ class State:
 
 
 S = State()
+VIEWER_VER = "2026-12-11b"      # Studio가 이 값으로 예전 코드로 떠 있는 뷰어를 알아보고 다시 켠다
+SRV = {}
 
 
 def work_mtime(name):
@@ -101,7 +103,7 @@ class H(BaseHTTPRequestHandler):
                     for n, ins in src["programs"].items():
                         progs.append({"name": n, "steps": len(ins), "work": work_mtime(n)})
                 return self._send(200, {
-                    "source": S.cfg["source"], "kind": src and src["kind"], "cpu": src and src["cpu"],
+                    "ver": VIEWER_VER, "source": S.cfg["source"], "kind": src and src["kind"], "cpu": src and src["cpu"],
                     "name": src and src["name"], "loaded_at": src and src.get("loaded_at"),
                     "key": [str(S.src_key), [p["work"] for p in progs]],
                     "unknown": src["unknown"] if src else [], "programs": progs, "error": S.err,
@@ -278,6 +280,21 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, **res})
                 except (ladder_tools.ToolError, plc_program.PlcReadError) as e:
                     return self._send(200, {"ok": False, "error": str(e)})
+            if u.path == "/api/shutdown":
+                # Studio가 끌 때·새 코드로 다시 켤 때 (127.0.0.1에서만 받음)
+                self._send(200, {"ok": True})
+                threading.Thread(target=SRV["srv"].shutdown, daemon=True).start()
+                return None
+            if u.path == "/api/plc/add":
+                # 네트워크에서 찾은 PLC를 목록에 넣기 (보기만. config.json plcs)
+                import plc_program
+                try:
+                    p = plc_program.add_plc(req.get("host"), req.get("port"), req.get("name"), req.get("cpu"))
+                except plc_program.PlcReadError as e:
+                    return self._send(200, {"ok": False, "error": str(e)})
+                with S.lock:
+                    S.cfg["plcs"] = core.load_cfg().get("plcs", [])
+                return self._send(200, {"ok": True, "plc": p})
             if u.path == "/api/plc/select":
                 # 볼 PLC 바꾸기: 값 읽기(MC, 읽기만)와 화면에 띄울 래더를 그 PLC 것으로. ST2가 아닌 PLC는 보기만
                 import plc_program
@@ -372,6 +389,41 @@ def pick_file() -> str:
     return p or ""
 
 
+def _watch_parent(srv):
+    """--parent-pid N: Studio가 꺼지면(창을 그냥 닫아도) 뷰어도 끈다. 남은 뷰어가 예전 코드로 계속 응답하지 않게"""
+    if "--parent-pid" not in sys.argv:
+        return
+    try:
+        pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
+    except (IndexError, ValueError):
+        return
+
+    def alive() -> bool:
+        if os.name == "nt":
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)   # QUERY_LIMITED | SYNCHRONIZE
+            if not h:
+                return False
+            try:
+                return ctypes.windll.kernel32.WaitForSingleObject(h, 0) == 0x102            # WAIT_TIMEOUT = 아직 살아 있음
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def loop():
+        while True:
+            time.sleep(3)
+            if not alive():
+                print(f"Studio(pid {pid})가 꺼져서 뷰어도 끕니다")
+                srv.shutdown()
+                return
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main():
     core._utf8()
     port = int(S.cfg.get("port", 8780))
@@ -381,6 +433,8 @@ def main():
     except OSError as e:
         print(f"포트 {port}를 이미 쓰는 중입니다 (뷰어가 이미 켜져 있음): {e}")
         sys.exit(3)
+    SRV["srv"] = srv
+    _watch_parent(srv)
     url = f"http://127.0.0.1:{port}/"
     print(f"ST2 래더 뷰어: {url}  (이 창을 닫으면 꺼집니다)")
     if "--no-browser" not in sys.argv:

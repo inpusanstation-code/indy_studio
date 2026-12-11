@@ -240,6 +240,43 @@ def plcs() -> list[dict]:
     return out + [dict({"port": 0, "inbox": ""}, **x) for x in over.values() if x.get("id") and x.get("host")]
 
 
+def add_plc(host, port=0, name="", cpu="") -> dict:
+    """네트워크에서 찾은 PLC를 목록에 넣는다(config.json plcs). 다른 팀 PLC로 보고 보기만 한다"""
+    import ipaddress
+    import core
+    try:
+        host = str(ipaddress.ip_address(str(host or "").strip()))
+    except ValueError:
+        raise PlcReadError(f"IP가 이상합니다: {host}")
+    port = int(port or 0)
+    for p in plcs():
+        if p["host"] == host:                              # 이미 있으면 MC 포트만 채운다
+            if port and not p.get("port") and not p.get("own"):
+                _save_plc_over(dict(id=p["id"], port=port))
+            return plc_info(p["id"])
+    pid = "PLC" + host.rsplit(".", 1)[1]
+    if any(p["id"].upper() == pid for p in plcs()):
+        pid = "PLC_" + host.replace(".", "_")
+    _save_plc_over({"id": pid, "name": (name or cpu or "찾은 PLC")[:30], "host": host, "port": port,
+                    "inbox": str(Path(PLCS[0]["inbox"]).parent / pid),
+                    "note": f"네트워크에서 찾음{(' · ' + cpu) if cpu else ''}. 보기만"})
+    return plc_info(pid)
+
+
+def _save_plc_over(d: dict) -> None:
+    import core
+    c = core.load_cfg()
+    lst = [x for x in c.get("plcs", []) if isinstance(x, dict)]
+    for x in lst:
+        if x.get("id") == d["id"]:
+            x.update(d)
+            break
+    else:
+        lst.append(d)
+    c["plcs"] = lst
+    core.save_cfg(c)
+
+
 def current_id() -> str:
     import core
     return core.load_cfg().get("plc") or OWN

@@ -1183,6 +1183,38 @@ class Api:
         return r
 
     @_safe
+    def ladder_plc_discover(self, ranges=""):
+        """[래더] 탭 'PLC 찾기': 같은 네트워크(/24)에서 미쓰비시 PLC를 찾는다. 접속 확인과 MC 읽기(SM400·CPU 형명)만,
+        쓰기 없음. 로봇·이 PC에는 MC 시험을 보내지 않고, Studio가 연결 중인 PLC 포트는 건너뛴다"""
+        from plc.discover import discover
+        cfg = self._m.settings.data.plc
+        known = {r.ip: f"로봇 {r.rid}" for r in self._m.settings.data.robots}
+        skip = (cfg.ip, int(cfg.port)) if self._m.plc.connected and not getattr(self._m.plc, "is_virtual", False) else None
+        st = self._lvh().call("/api/plc/status")
+        listed = {p.get("host"): p for p in st.get("plcs", [])}
+        extra = sorted({int(p.get("port") or 0) for p in listed.values() if p.get("port")} | {1028, 5100, 5101, 5102})
+        r = discover(ranges, int(cfg.port), cfg.plctype, skip, known, extra_ports=extra)
+        rows = []
+        for f in r["found"]:
+            if not f["is_plc"]:
+                continue
+            mc = f["mc"][0] if f["mc"] else {}
+            have = listed.get(f["ip"])
+            rows.append({"ip": f["ip"], "open": f["open"], "melsoft": f["melsoft"], "cpu": mc.get("cpu", ""),
+                         "mc_port": mc.get("port", 0), "mc_ports": [m["port"] for m in f["mc"]],
+                         "connected_port": f.get("connected_port"), "listed": have["id"] if have else ""})
+        LOG.info("PLC", f"래더 탭 PLC 찾기 {r['ranges']}: PLC {len(rows)}대 ({', '.join(x['ip'] for x in rows)})")
+        return {"ok": True, "ranges": r["ranges"], "hosts": r["hosts"], "plcs": rows}
+
+    @_safe
+    def ladder_plc_add(self, host, port=0, cpu=""):
+        """찾은 PLC를 [래더] 탭 목록에 넣는다(보기만)"""
+        r = self._lvh().call("/api/plc/add", {"host": host, "port": int(port or 0), "cpu": cpu or ""})
+        if not r.get("ok"):
+            r["msg"] = r.get("error") or r.get("msg") or "PLC 넣기 실패"
+        return r
+
+    @_safe
     def ladder_open_inbox(self):
         """GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더(ST2_gxw\\plc_read)를 탐색기로 연다"""
         import os

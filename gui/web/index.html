@@ -526,6 +526,7 @@
       <div class="panel lad-plc">
         <div class="row wrap">
           <label class="small">PLC <select id="ladPlc" title="볼 PLC. ST2(PLC30)만 래더 AI로 고칠 수 있고, 다른 팀 PLC는 값 읽기·PLC 읽기 파일 보기만 합니다(쓰기 없음)"></select></label>
+          <button class="btn" id="ladFind" title="같은 네트워크(/24)에서 미쓰비시 PLC를 찾아 목록에 넣습니다. 접속 확인과 MC 읽기만 하고 쓰지 않습니다">PLC 찾기</button>
           <b id="ladPlcTitle">기준 = PLC30에 지금 들어 있는 래더</b>
           <button class="btn" id="ladPlcRead" title="PLC30에 들어 있는 프로그램·파라미터를 가져와 지금 본 파일과 비교합니다. PLC30은 MC로 프로그램을 내주지 않아, GX Works2 [PLC 읽기] 후 plc_read 폴더에 저장한 가장 새 .gxw를 씁니다. PLC에는 쓰지 않습니다">PLC에서 읽어 비교</button>
           <button class="btn" id="ladInbox" title="GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더">plc_read 폴더</button>

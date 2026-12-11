@@ -16,6 +16,7 @@ function buildLadder() {
   $("#ladInbox").onclick = () => act("ladder_open_inbox");
   $("#ladViewReload").onclick = () => ladViewer(true);
   $("#ladPlc").onchange = ladSelectPlc;
+  $("#ladFind").onclick = ladFind;
   ladGutter();
 }
 // 뷰어 | AI 경계선 끌기 — 비율은 localStorage에 기억
@@ -45,12 +46,40 @@ async function ladSelectPlc() {
   $("#ladPlcOut").textContent = r.has_ladder ? "" : `${id}: 아직 PLC에서 읽은 래더 파일이 없습니다. GX Works2로 [PLC 읽기] 후 [plc_read 폴더]에 저장하고 [PLC에서 가져오기]를 누르세요. 값 읽기는 바로 됩니다(읽기만).`;
   await ladBaseInfo(); ladViewer(true);
 }
+// 네트워크에서 PLC 찾기 → 고르면 목록에 넣고 바로 그 PLC 보기 (쓰기 없음)
+async function ladFind() {
+  const b = $("#ladFind"), out = $("#ladPlcOut");
+  b.disabled = true; out.textContent = "같은 네트워크에서 PLC 찾는 중… (10~30초, 접속 확인과 읽기만)";
+  try {
+    const r = await call("ladder_plc_discover");
+    if (!r.ok) { out.textContent = "⚠ " + r.msg; return; }
+    if (!r.plcs.length) { out.textContent = `${r.ranges}에서 PLC를 못 찾았습니다.`; return; }
+    out.innerHTML = `<b>${esc(r.ranges)}에서 찾은 PLC ${r.plcs.length}대</b> — 눌러서 보기 (MC 포트가 없으면 값은 안 나오고, 래더는 GX Works2 PLC 읽기 파일로 봅니다)<br>` +
+      r.plcs.map((p, i) => `<button class="btn small ladFound" data-i="${i}">${esc(p.listed || p.ip)}</button> ${esc(p.ip)}` +
+        ` ${p.cpu ? esc(p.cpu) : ""} · ${p.mc_port ? "MC " + p.mc_port : "MC 포트 못 찾음"}${p.melsoft ? " · GX 5007" : ""}` +
+        `${p.connected_port ? " · Studio 연결 중 " + p.connected_port : ""}`).join("<br>");
+    document.querySelectorAll(".ladFound").forEach(x => x.onclick = async () => {
+      const p = r.plcs[+x.dataset.i];
+      let id = p.listed;
+      if (!id) {
+        const a = await call("ladder_plc_add", p.ip, p.mc_port || 0, p.cpu || "");
+        if (!a.ok) { toast(a.msg, "err"); return; }
+        id = a.plc.id;
+      }
+      $("#ladPlc").dataset.ids = "";
+      await ladBaseInfo();
+      $("#ladPlc").value = id;
+      await ladSelectPlc();
+    });
+  } finally { b.disabled = false; }
+}
 async function ladViewer(reload) {
   const f = $("#ladFrame");
   if (f.src && !reload) return;
   $("#ladViewMsg").textContent = "래더 뷰어 켜는 중…";
   const r = await call("ladder_viewer_open");
   if (!r.ok) { $("#ladViewMsg").textContent = "⚠ " + r.msg; return; }
+  if (r.warn) toast(r.warn, "err");
   $("#ladViewMsg").textContent = "";
   f.src = r.url + "/?t=" + Date.now();
 }
@@ -64,6 +93,10 @@ async function ladBaseInfo() {
       sel.dataset.ids = want;
     }
     sel.value = r.plc;
+  }
+  if (!r.plcs) {                                          // 예전 뷰어가 응답함 (보통 다시 열면 해결)
+    $("#ladPlcTitle").textContent = "래더 뷰어가 예전 버전입니다 — [뷰어 새로 고침]을 누르거나 Studio를 다시 켜 주세요";
+    $("#ladHow").textContent = ""; return;
   }
   LAD.own = r.own !== false; LAD.plc = r.plc;
   $("#ladPlcTitle").textContent = LAD.own ? `기준 = ${r.plc || "PLC30"}에 지금 들어 있는 래더` : `${r.plc} 보기 (다른 팀 PLC — 읽기만, 고치기·gxw 만들기 없음)`;
