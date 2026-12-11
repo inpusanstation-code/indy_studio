@@ -11,6 +11,7 @@
         "ip": "192.168.3.4",
         "index": 0,
         "simulation": false,
+        "auto_connect": false,
         "model": "Indy7",
         "home_jpos": [
           0.0,
@@ -177,6 +178,7 @@
         "ip": "192.168.3.3",
         "index": 0,
         "simulation": false,
+        "auto_connect": true,
         "model": "Indy7",
         "home_jpos": [
           0,
@@ -366,6 +368,7 @@
         "ip": "192.168.3.6",
         "index": 0,
         "simulation": false,
+        "auto_connect": false,
         "model": "Indy7",
         "home_jpos": [
           0.0,
@@ -2239,7 +2242,7 @@
       ]
     }
   },
-  "modified": "2026-12-11T09:23:32",
+  "modified": "2026-12-11T09:35:22",
   "approach_mm": 100.0,
   "tcp": {
     "R2": [
