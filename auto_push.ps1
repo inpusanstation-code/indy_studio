@@ -1,4 +1,4 @@
-# Studio 폴더 변경을 GitHub main(inpusanstation-code/indy_studio)에 자동으로 올림.
+﻿# Studio 폴더 변경을 GitHub main(inpusanstation-code/indy_studio)에 자동으로 올림.
 # 작업 스케줄러 "Studio_자동올리기"가 10분마다 실행. 바뀐 게 없으면 아무것도 안 함.
 # 로그: logs\auto_push.log
 $ErrorActionPreference = "Continue"
