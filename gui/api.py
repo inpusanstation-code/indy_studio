@@ -1140,3 +1140,70 @@ class Api:
     @_safe
     def ladder_cancel(self, job):
         return self._ladder().cancel(job)
+
+    # ================================================================ 래더 뷰어 (Studio 안 탭) · PLC에 들어 있는 프로그램 읽기 (쓰기 없음)
+    def _lvh(self):
+        if getattr(self, "_lv", None) is None:
+            from core.ladder_viewer_host import LadderViewerHost
+            self._lv = LadderViewerHost()
+        return self._lv
+
+    @_safe
+    def ladder_viewer_open(self):
+        """래더 뷰어 서버를 켜고(이미 켜져 있으면 그대로) 주소를 준다"""
+        return self._lvh().ensure()
+
+    @_safe
+    def ladder_plc_status(self):
+        r = self._lvh().call("/api/plc/status")
+        return dict(r, ok=r.get("ok", True))
+
+    @_safe
+    def ladder_plc_read(self):
+        """PLC30 프로그램 메모리의 프로그램·파라미터를 MC 파일 읽기로 가져와 본 파일과 비교 (PLC 쓰기 없음)"""
+        r = self._lvh().call("/api/plc/read", {})
+        if not r.get("ok"):
+            r["msg"] = r.get("error") or r.get("msg") or "PLC 읽기 실패"
+        return r
+
+    @_safe
+    def ladder_plc_base(self, start_work=True):
+        """최근 PLC 읽기와 똑같은 .gxw(프로그램+파라미터)를 래더 AI 본 파일로 정하고 작업본을 거기서 다시 시작"""
+        r = self._lvh().call("/api/plc/base", {"start_work": bool(start_work)})
+        if not r.get("ok"):
+            r["msg"] = r.get("error") or r.get("msg") or "본 파일 맞추기 실패"
+        return r
+
+    @_safe
+    def ladder_open_inbox(self):
+        """GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더(ST2_gxw\\plc_read)를 탐색기로 연다"""
+        import os
+        r = self._lvh().call("/api/plc/status")
+        p = r.get("inbox")
+        if not p:
+            return {"ok": False, "msg": r.get("msg") or "폴더를 모릅니다"}
+        os.makedirs(p, exist_ok=True)
+        os.startfile(p)
+        return {"ok": True, "msg": p}
+
+    def _shutdown_ladder_viewer(self):
+        if getattr(self, "_lv", None) is not None:
+            self._lv.stop()
+
+    # ================================================================ GitHub 업데이트
+    @_safe
+    def update_check(self):
+        from core import updater
+        return updater.check()
+
+    @_safe
+    def update_preview(self):
+        from core import updater
+        return updater.preview()
+
+    @_safe
+    def update_apply(self):
+        from core import updater
+        r = updater.apply()
+        LOG.info("UPDATE", r.get("msg", ""))
+        return r

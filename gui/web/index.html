@@ -14,6 +14,7 @@
   <div class="pill" id="alarmPill" title="공정 로그 탭에서 자세히" style="cursor:pointer">알람 0</div>
   <div class="pill" id="projPill" title="사용 중인 프로젝트 프로필 (프로젝트 탭)">프로젝트</div>
   <div class="spacer"></div>
+  <button class="btn" id="btnUpdate" title="GitHub에서 Studio 최신본 확인·받기 (이 PC 설정·프로젝트·래더 작업본은 그대로)">업데이트</button>
   <button class="btn home-all" id="btnHomeAll" title="연결된 모든 로봇: 정지 → DO 전체 OFF → HOME">전체 HOME</button>
   <button class="btn estop" id="btnEstop" title="모든 로봇 감속 정지 · 단축키 Esc (하드웨어 비상정지를 대체하지 않음)">■ 전체 정지 (Esc)</button>
 </header>
@@ -29,7 +30,7 @@
     <button data-tab="safety">안전 설정</button>
     <button data-tab="vision">비전</button>
     <button data-tab="plc">PLC</button>
-    <button data-tab="ladder">래더 AI</button>
+    <button data-tab="ladder">래더</button>
     <button data-tab="log">로그</button>
   </nav>
 
@@ -520,26 +521,45 @@
       </div>
     </section>
 
-    <!-- 래더 AI -->
+    <!-- 래더: 뷰어 + PLC 기준 + AI -->
     <section class="tab" id="tab-ladder">
-      <div class="panel lad-panel">
-        <h3>래더 AI <small>한국어로 말하면 ST2 래더 작업본을 고치고 → 시뮬레이터로 시험 → 새 .gxw 파일을 만듭니다. PLC에는 쓰지 않습니다(값 읽기만)</small></h3>
+      <div class="panel lad-plc">
         <div class="row wrap">
-          <label class="small">연결 <select id="ladProv"><option value="claude_cli">Claude 구독 (Claude Code)</option><option value="anthropic">Claude API 키</option></select></label>
-          <button class="btn" id="ladNew">새 대화</button>
-          <span class="note" id="ladWarn" style="color:var(--warn)"></span>
+          <b>기준 = PLC30에 지금 들어 있는 래더</b>
+          <button class="btn" id="ladPlcRead" title="PLC30에 들어 있는 프로그램·파라미터를 가져와 지금 본 파일과 비교합니다. PLC30은 MC로 프로그램을 내주지 않아, GX Works2 [PLC 읽기] 후 plc_read 폴더에 저장한 가장 새 .gxw를 씁니다. PLC에는 쓰지 않습니다">PLC에서 읽어 비교</button>
+          <button class="btn" id="ladInbox" title="GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더">plc_read 폴더</button>
+          <button class="btn primary" id="ladPlcBase" title="PLC에서 읽은 것과 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고, 작업본을 거기서 다시 시작합니다(이전 작업본은 백업)">PLC 기준으로 맞추기</button>
+          <button class="btn" id="ladViewReload" title="래더 뷰어 화면 새로 고침">뷰어 새로 고침</button>
+          <span class="note" id="ladBase"></span>
         </div>
-        <div class="lad-log" id="ladLog"></div>
-        <div class="row wrap small">예:
-          <button class="btn ladEx">지금 PLC30 상태 읽고 왜 멈췄는지 알려줘</button>
-          <button class="btn ladEx">검사 위치(X100)에서 1초 더 기다렸다 찍게 바꾸고 시뮬레이터로 시험해서 gxw 만들어줘</button>
-          <button class="btn ladEx">원본이랑 작업본 뭐가 다른지 정리해줘</button>
+        <div class="note">PLC 읽기: GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 D:\HSJ\Project\ST2_gxw\plc_read\ 에 영문 이름 .gxw로 저장 → [PLC 기준으로 맞추기]. 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다.</div>
+        <div class="lad-plc-out note" id="ladPlcOut"></div>
+      </div>
+      <div class="lad-split">
+        <div class="panel lad-view">
+          <iframe id="ladFrame" title="래더 뷰어"></iframe>
+          <div class="note" id="ladViewMsg"></div>
         </div>
-        <div class="row">
-          <textarea id="ladInput" rows="3" style="flex:1" placeholder="예: 송출 때 X102 지나고 컨베이어 2초 더 돌게 바꿔줘   (Ctrl+Enter 보내기)"></textarea>
-          <div class="col"><button class="btn primary" id="ladSend">보내기</button><button class="btn" id="ladStop" disabled>멈춤</button></div>
+        <div class="panel lad-panel">
+          <h3>래더 AI <small>말하면 작업본을 고치고 → 시뮬레이터 시험 → 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw. PLC에는 쓰지 않습니다</small></h3>
+          <div class="row wrap">
+            <label class="small">연결 <select id="ladProv"><option value="claude_cli">Claude 구독 (Claude Code)</option><option value="anthropic">Claude API 키</option></select></label>
+            <button class="btn" id="ladNew">새 대화</button>
+            <span class="note" id="ladWarn" style="color:var(--warn)"></span>
+          </div>
+          <div class="lad-log" id="ladLog"></div>
+          <div class="row wrap small">예:
+            <button class="btn ladEx">PLC에 들어 있는 래더랑 본 파일이 같은지 확인해줘</button>
+            <button class="btn ladEx">지금 PLC30 상태 읽고 왜 멈췄는지 알려줘</button>
+            <button class="btn ladEx">검사 위치(X100)에서 1초 더 기다렸다 찍게 바꾸고 시뮬레이터로 시험해서 gxw 만들어줘</button>
+            <button class="btn ladEx">본 파일이랑 작업본 뭐가 다른지 정리해줘</button>
+          </div>
+          <div class="row">
+            <textarea id="ladInput" rows="3" style="flex:1" placeholder="예: 송출 때 X102 지나고 컨베이어 2초 더 돌게 바꿔줘   (Ctrl+Enter 보내기)"></textarea>
+            <div class="col"><button class="btn primary" id="ladSend">보내기</button><button class="btn" id="ladStop" disabled>멈춤</button></div>
+          </div>
+          <p class="note">만든 .gxw는 D:\HSJ\Project\ST2_gxw 에 ST2_&lt;영문힌트&gt;_날짜_시각.gxw로 저장되고 변경기록.txt에 한 줄 남습니다. 파라미터(이더넷 포트 등)·코멘트는 본 파일 그대로입니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요.</p>
         </div>
-        <p class="note">만든 .gxw는 D:\HSJ\Project\ST2_gxw 에 새 이름으로 저장됩니다. GX Works2에서 열어 [프로그램 체크] → PLC STOP → 쓰기는 직접 하세요. 고치기 전 작업본은 래더 뷰어 work\_backup 에 남습니다.</p>
       </div>
     </section>
 

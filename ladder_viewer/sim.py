@@ -42,9 +42,14 @@ S_X100, S_X101, S_X10, S_X102, ST2_END, ST3_ARRIVE = 300, 700, 757, 1100, 1300, 
 STOP_ASM, STOP_INSP = 760.0, 400.0
 
 
+BASE_PROGS: dict | None = None     # 기준 프로그램(본 .gxw, PLC와 같은 것) — 있으면 data 폴더 대신
+
+
 def build(kind: str) -> tuple[list[Instruction], list[str]]:
-    """kind 'orig' = data 폴더 원본, 'work' = 작업본이 있으면 작업본"""
-    progs = core.load_source(str(core.BASE / "data"))["programs"]
+    """kind 'orig' = 기준(BASE_PROGS, 없으면 data 폴더 원본), 'work' = 작업본이 있으면 작업본"""
+    progs = dict(core.load_source(str(core.BASE / "data"))["programs"])
+    if BASE_PROGS:
+        progs.update({k: v for k, v in BASE_PROGS.items() if k in progs})
     out, used = [], []
     for name in ORDER:
         ins = progs[name]
@@ -128,7 +133,7 @@ WATCH = ["D200", "D300", "D1027", "D1029", "D212", "D1006", "D1005", "Y20", "Y12
 
 def run(sc: Scenario, kind: str, dt_ms: float = 20.0, verbose: bool = False) -> dict:
     instrs, used = build(kind)
-    start = sc.start if kind == "work" else "M3001"      # 원본에는 시작이 M3001 하나뿐
+    start = sc.start if (kind == "work" or BASE_PROGS) else "M3001"      # data 원본에는 시작이 M3001 하나뿐
     plc = PLC(instrs)
     line = Line(sc, plc)
     plc.set_word("D311", sc.check_result)
@@ -145,10 +150,14 @@ def run(sc: Scenario, kind: str, dt_ms: float = 20.0, verbose: bool = False) -> 
         if k == 1:
             plc.set_word("D311", sc.check_result)
         if sc.st1_ready_at is not None:
-            plc.set_word("D1010", 1 if t >= sc.st1_ready_at and plc.get_word("D300") <= 12 and plc.get_word("D301") == 0 else 0)   # 팔레트는 한 개뿐
+            v = 1 if t >= sc.st1_ready_at and plc.get_word("D300") <= 12 and plc.get_word("D301") == 0 else 0   # 팔레트는 한 개뿐
+            plc.set_word("D1010", v)
+            plc.set_word("D7010", v)                     # 12/10부터 인계 블록 D7000번대
         if sc.st3_ready_at is not None:
             arrived = line.p is not None and line.p >= ST3_ARRIVE or (line.p is None and plc.get_word("D300") >= 32)
-            plc.set_word("D1011", 1 if t >= sc.st3_ready_at and not arrived else 0)
+            v = 1 if t >= sc.st3_ready_at and not arrived else 0
+            plc.set_word("D1011", v)
+            plc.set_word("D7011", v)
         line.sensors()
         plc.scan(dt_ms)
         line.move(dt_ms / 1000.0)

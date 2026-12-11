@@ -52,6 +52,9 @@ def load_cfg() -> dict:
             cfg.update(json.loads(CFG_PATH.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             pass
+    for k in ("source", "comments"):          # 폴더를 옮겨 옛 경로가 없으면 이 폴더 data\ 로
+        if not cfg.get(k) or not Path(cfg[k]).exists():
+            cfg[k] = DEFAULT_CFG[k]
     return cfg
 
 
@@ -88,7 +91,8 @@ def load_source(src: str) -> dict:
     if p.suffix.lower() == ".gxw":
         from gxw_ladder.gxw import load_gxw
         proj = load_gxw(p)
-        progs = {pr.name: pr.instructions for pr in proj.programs}
+        alias = {"ST2_SOLO": "DUMMY_MAIN", "DUMMY": "DUMMY_MAIN"}    # 작업본·시뮬레이터 이름에 맞춤
+        progs = {alias.get(pr.name.upper(), pr.name): pr.instructions for pr in proj.programs}
         unk = sorted({i.op for ins in progs.values() for i in ins if not i.known})
         return {"name": proj.name or p.stem, "cpu": proj.cpu, "programs": progs, "unknown": unk, "kind": "gxw"}
     if p.suffix.lower() in (".csv", ".txt", ".il"):
@@ -450,6 +454,15 @@ class McSource:
         if end:
             raise ValueError(f"PLC 거절 0x{end:04X} ({code}{head})")
         return list(struct.unpack("<%dH" % n, rest[2:2 + 2 * n]))
+
+    def close(self):
+        """연결을 놓는다(같은 포트로 PLC 파일 읽기를 하려면 먼저 놓아야 함 — 포트 하나에 연결 하나). 다음 읽기 때 다시 연결"""
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
 
     def _recv(self, n):
         buf = b""

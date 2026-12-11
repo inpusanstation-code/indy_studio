@@ -16,7 +16,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 CFG_FILE = BASE / "ladder_chat.json"
 DEFAULT = {"viewer_dir": "", "provider": "claude_cli", "model": ""}
-# viewer_dir 빈칸 = 자동: 예전 폴더(D:\HSJ\Project\ST2_래더뷰어)가 있으면 그것, 없으면 저장소 안 ladder_viewer\
+# viewer_dir 빈칸 = 자동: Studio 안 ladder_viewer\ (GitHub 업데이트로 같이 받음). 없으면 예전 따로 쓰던 폴더
 OLD_VIEWER = Path(r"D:\HSJ\Project\ST2_래더뷰어")
 REPO_VIEWER = BASE / "ladder_viewer"
 
@@ -24,7 +24,7 @@ REPO_VIEWER = BASE / "ladder_viewer"
 def viewer_dir(c: dict) -> Path:
     if c.get("viewer_dir"):
         return Path(c["viewer_dir"])
-    return OLD_VIEWER if (OLD_VIEWER / "ladder_agent.py").exists() else REPO_VIEWER
+    return REPO_VIEWER if (REPO_VIEWER / "ladder_agent.py").exists() else OLD_VIEWER
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -44,10 +44,13 @@ def save_cfg(c: dict) -> None:
 
 
 def _python(viewer: Path) -> str:
-    for p in (viewer / ".venv" / "Scripts" / "python.exe", viewer / ".venv" / "bin" / "python"):
-        if p.exists():
-            return str(p)
-    return "python"
+    """뷰어 폴더의 .venv → 예전 뷰어 폴더의 .venv → Studio를 돌리는 파이썬 (olefile 등은 requirements.txt)"""
+    for v in (viewer, OLD_VIEWER):
+        for p in (v / ".venv" / "Scripts" / "python.exe", v / ".venv" / "bin" / "python"):
+            if p.exists():
+                return str(p)
+    import sys
+    return sys.executable or "python"
 
 
 class Job:

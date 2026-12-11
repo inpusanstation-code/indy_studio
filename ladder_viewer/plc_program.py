@@ -1,0 +1,615 @@
+r"""PLC30에 지금 들어 있는 래더 프로그램을 읽어 와서, 그것을 기준(본 파일)으로 삼는다. PLC에는 쓰지 않는다.
+
+읽는 방법 두 가지 (둘 다 PLC에 쓰지 않는다):
+  ㄱ) GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)로 읽어 ST2_gxw\plc_read\ 에 .gxw로 저장한 파일을 가져온다 (import_gxw).
+     PLC30(Q03UDV 내장 이더넷)은 MC 파일 명령을 받지 않아(종료 코드 C059, 2026-12-11 확인) 지금은 이 방법을 쓴다.
+  ㄴ) MC 프로토콜(3E 바이너리) 파일 명령 — 이더넷 모듈(QJ71E71 등)처럼 파일 명령을 받는 곳에서만 된다. 모두 '읽기'다.
+    1810 디렉터리/파일 정보 읽기 → 프로그램 메모리(드라이브 0)의 *.QPG, PARAM.QPA … 목록
+    1827 파일 열기(읽기 모드 0000) → 1828 파일 읽기(1920바이트씩) → 182A 파일 닫기
+쓰기 명령(1829 쓰기, 1822 만들기, 1824 지우기, 원격 RUN/STOP …)은 이 파일에 일부러 없다.
+
+흐름:
+    1) read_plc()       PLC 파일을 읽어 ST2_gxw\\plc_read\\<시각>\\ 에 그대로 저장(+ 해독한 IL 글, info.json)
+    2) compare()        읽은 프로그램을 .gxw 안 프로그램과 명령 하나하나 비교 (설명문 NOTE는 빼고)
+    3) make_base()      ST2_gxw의 .gxw 중 PLC와 가장 많이 같은 것을 골라, 다른 프로그램만 PLC 것으로 바꿔
+                        ST2_PLCRead_YYYYMMDD_HHMM.gxw 를 만들고 다시 읽어 PLC와 같은지 검증 → 래더 AI 본 파일로 지정
+    4) start_work()     작업본(work\\)을 본 파일 내용으로 다시 시작 (이전 작업본은 work\\_backup\\ 에)
+
+    python plc_program.py import [파일]   # ㄱ) GX Works2로 읽어 저장한 .gxw 가져오기 (파일 생략 = plc_read\ 의 가장 새 .gxw)
+    python plc_program.py read            # 1) + 2) (본 파일과 비교)
+    python plc_program.py base            # 1) ~ 4)
+    python plc_program.py files           # PLC 파일 목록만
+    python plc_program.py decode <폴더>   # 저장해 둔 읽기 결과를 다시 해독
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import socket
+import struct
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+
+# PLC 프로그램 이름 → 작업본 이름 (뷰어·시뮬레이터가 예전부터 DUMMY_MAIN으로 부름)
+WORK_KEY = {"ST2_SOLO": "DUMMY_MAIN", "DUMMY": "DUMMY_MAIN"}
+CHUNK = 1920                        # 1828 한 번에 읽을 수 있는 최대 바이트
+
+
+class PlcReadError(Exception):
+    pass
+
+
+class McFileUnsupported(PlcReadError):
+    pass
+
+
+GX_STEPS_PREFIX = "이 PLC(내장 이더넷 포트)는 MC 프로토콜로 프로그램 파일을 내주지 않습니다(C059). "
+GX_STEPS = ("GX Works2에서 [온라인]→[PLC 읽기]→ 파라미터+프로그램 선택→[실행]으로 읽은 뒤 "
+            "[프로젝트]→[다른 이름으로 저장]으로 D:\\HSJ\\Project\\ST2_gxw\\plc_read\\ 에 영문 이름(.gxw)으로 저장하고 "
+            "다시 [PLC 기준으로 맞추기]를 누르세요. PLC에 쓰는 단계는 없습니다.")
+
+
+def work_key(plc_name: str) -> str:
+    return WORK_KEY.get(plc_name.upper(), plc_name.upper())
+
+
+# ---------------------------------------------------------------- MC 파일 읽기 (읽기 전용)
+class McFileReader:
+    """3E 바이너리 프레임. 네트워크 0, PC FF, 요구 모듈 03FF, 국번 0."""
+    ALLOWED = {0x0101, 0x1810, 0x1827, 0x1828, 0x182A}      # 형명 읽기, 파일 정보, 열기(읽기), 읽기, 닫기
+
+    def __init__(self, host: str, port: int, timeout: float = 5.0):
+        self.host, self.port, self.timeout = host, int(port), timeout
+        self.s: socket.socket | None = None
+
+    def __enter__(self):
+        try:
+            self.s = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        except OSError as e:
+            raise PlcReadError(f"PLC {self.host}:{self.port}에 연결하지 못했습니다 ({e}). "
+                               "PLC 전원·랜선, GX Works2 이더넷 설정의 MC 포트(TCP, 바이너리)를 확인하세요") from e
+        return self
+
+    def __exit__(self, *a):
+        if self.s:
+            try:
+                self.s.close()
+            except OSError:
+                pass
+            self.s = None
+
+    def _recv(self, n: int) -> bytes:
+        d = b""
+        while len(d) < n:
+            c = self.s.recv(n - len(d))
+            if not c:
+                raise PlcReadError("PLC가 연결을 끊었습니다")
+            d += c
+        return d
+
+    def request(self, cmd: int, sub: int, data: bytes = b"") -> bytes:
+        if cmd not in self.ALLOWED:                       # 실수로라도 쓰기 명령이 나가지 않게
+            raise PlcReadError(f"읽기 전용: 명령 {cmd:04X}는 보내지 않습니다")
+        body = struct.pack("<HHH", 16, cmd, sub) + data   # 감시 타이머 16×250ms
+        pkt = struct.pack("<HBBHBH", 0x50, 0, 0xFF, 0x03FF, 0, len(body)) + body
+        try:
+            self.s.sendall(pkt)
+            hdr = self._recv(9)
+        except OSError as e:
+            raise PlcReadError(f"PLC {self.host}:{self.port} 응답 없음 ({e or type(e).__name__}) — 다른 프로그램이 이 MC 포트를 "
+                               "쓰는 중이거나(포트 하나에 연결 하나), 포트가 바이너리 MC가 아닐 수 있습니다") from e
+        if hdr[0:2] != b"\xd0\x00":
+            raise PlcReadError(f"MC 응답이 이상합니다: {hdr.hex()}")
+        n = struct.unpack_from("<H", hdr, 7)[0]
+        try:
+            d = self._recv(n)
+        except OSError as e:
+            raise PlcReadError(f"PLC 응답이 끊겼습니다 ({e})") from e
+        end = struct.unpack_from("<H", d, 0)[0]
+        if end:
+            raise PlcReadError(f"PLC가 명령 {cmd:04X}을(를) 거절했습니다 (종료 코드 {end:04X}){_hint(end)}")
+        return d[2:]
+
+    def cpu_model(self) -> str:
+        try:
+            d = self.request(0x0101, 0)
+            return d[:16].decode("ascii", "replace").strip()
+        except PlcReadError:
+            return ""
+
+    def list_files(self, drive: int = 0) -> list[dict]:
+        out, head = [], 1
+        while head < 512:
+            d = self.request(0x1810, 0, b"0000" + struct.pack("<HHHH", drive, head, 36, 0))
+            cnt = struct.unpack_from("<H", d, 0)[0]
+            if cnt == 0:
+                break
+            out += _parse_dir(d[2:], cnt)
+            if cnt < 36:
+                break
+            head += cnt
+        return out
+
+    def read_file(self, name: str, size: int, drive: int = 0, password: bytes = b"\x20" * 4) -> bytes:
+        fn = name.encode("ascii")
+        fp = None
+        last = None
+        for pw in (password, b"0000"):       # 비밀번호가 없을 때 PLC마다 받는 값이 달라 두 가지 시험
+            try:
+                d = self.request(0x1827, 0, pw + struct.pack("<HHH", 0x0000, drive, len(fn)) + fn)
+                fp = struct.unpack_from("<H", d, 0)[0]
+                break
+            except PlcReadError as e:
+                last = e
+        if fp is None:
+            raise last
+        try:
+            buf = bytearray()
+            while len(buf) < size:
+                n = min(CHUNK, size - len(buf))
+                if n % 2:                            # 오프셋·길이는 짝수로
+                    n += 1
+                d = self.request(0x1828, 0, struct.pack("<HIH", fp, len(buf), n))
+                got = struct.unpack_from("<H", d, 0)[0]
+                if got == 0:
+                    break
+                buf += d[2:2 + got]
+            return bytes(buf[:size])
+        finally:
+            try:
+                self.request(0x182A, 0, struct.pack("<HH", fp, 0))
+            except PlcReadError:
+                pass
+
+
+def _hint(end: int) -> str:
+    return {0xC059: " — 이 포트에서 쓸 수 없는 명령(파일 명령 미지원일 수 있음)",
+            0xC05C: " — 요청 형식 오류", 0xC061: " — 요청 길이 오류",
+            0x4031: " — 파일이 다른 곳에서 열려 있음(GX Works2 읽기·쓰기 중이면 끝난 뒤 다시)",
+            0x4041: " — 파일이 없음", 0x4080: " — 비밀번호/파일 보호"}.get(end, "")
+
+
+def _date(v: int) -> str:
+    return f"{1980 + (v >> 9)}-{(v >> 5) & 15:02d}-{v & 31:02d}"
+
+
+def _time(v: int) -> str:
+    return f"{v >> 11:02d}:{(v >> 5) & 63:02d}:{(v & 31) * 2:02d}"
+
+
+def _parse_dir(d: bytes, cnt: int) -> list[dict]:
+    """파일 정보 한 개 = 이름 8 + 확장자 3 + 속성 + 예비 9 + 시각 2 + 날짜 2 + 예비 2 + 크기 4.
+    속성 칸 크기가 문서마다 1·2바이트로 달라 보여, 이름이 글자로 읽히는 쪽을 고른다."""
+    def ok(stride):
+        if len(d) < stride * cnt:
+            return False
+        for i in range(cnt):
+            nm = d[i * stride:i * stride + 11]
+            if not all(32 <= c < 127 for c in nm) or nm[:1] == b" ":
+                return False
+        return True
+    for stride, attr in ((32, 2), (31, 1)):
+        if ok(stride):
+            break
+    else:
+        raise PlcReadError(f"파일 목록 형식을 읽지 못했습니다: {d[:64].hex()}")
+    out = []
+    for i in range(cnt):
+        r = d[i * stride:(i + 1) * stride]
+        p = 11 + attr + 9
+        t, dt = struct.unpack_from("<HH", r, p)
+        size = struct.unpack_from("<I", r, p + 6)[0]
+        name, ext = r[:8].decode("ascii").rstrip(), r[8:11].decode("ascii").rstrip()
+        out.append({"name": f"{name}.{ext}" if ext else name, "size": size, "date": f"{_date(dt)} {_time(t)}",
+                    "attr": r[11]})
+    return out
+
+
+# ---------------------------------------------------------------- 설정
+def _cfg() -> dict:
+    import core
+    import ladder_tools
+    vc, tc = core.load_cfg(), ladder_tools.cfg()
+    return {"host": vc.get("mc_host", "192.168.3.30"), "port": int(vc.get("mc_port", 5100)),
+            "gxw_dir": Path(tc["gxw_dir"]), "template": tc["template"], "cpu": vc.get("cpu", "Q03UDV")}
+
+
+def _ins(seq) -> list[str]:
+    return [str(i) for i in seq if i.op not in ("NOTE", "END", "FEND")]
+
+
+# ---------------------------------------------------------------- 1) 읽기
+def read_plc(host: str | None = None, port: int | None = None, out_root: Path | None = None) -> dict:
+    """PLC 프로그램 메모리의 파일을 읽어 저장하고 해독한다."""
+    c = _cfg()
+    host, port = host or c["host"], int(port or c["port"])
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = (out_root or c["gxw_dir"] / "plc_read") / stamp
+    with McFileReader(host, port) as m:
+        model = m.cpu_model()
+        try:
+            files = m.list_files(0)
+        except PlcReadError as e:
+            if "C059" in str(e):
+                raise McFileUnsupported(GX_STEPS_PREFIX + GX_STEPS) from e
+            raise
+        want = [f for f in files if f["name"].upper().endswith((".QPG", ".QPA", ".QCD"))]
+        if not [f for f in want if f["name"].upper().endswith(".QPG")]:
+            raise PlcReadError("PLC 프로그램 메모리에 프로그램(.QPG)이 없습니다. 목록: "
+                               + ", ".join(f["name"] for f in files))
+        out.mkdir(parents=True, exist_ok=True)
+        for f in want:
+            data = m.read_file(f["name"], f["size"])
+            (out / f["name"]).write_bytes(data)
+            f["read"] = len(data)
+    info = {"at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "host": f"{host}:{port}", "cpu": model,
+            "files": files}
+    (out / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+    res = decode(out)
+    res["files"] = files
+    return res
+
+
+def decode(folder: Path | str) -> dict:
+    """저장된 *.QPG를 해독해 <이름>.txt(IL 글)로 남긴다."""
+    import core
+    from gxw_ladder.decoder import decode_program
+    folder = Path(folder)
+    info = json.loads((folder / "info.json").read_text(encoding="utf-8")) if (folder / "info.json").exists() else {}
+    cpu = info.get("cpu") or "Q03UDV"
+    progs, bad = {}, {}
+    for f in sorted(folder.glob("*.QPG")):
+        try:
+            ins = decode_program(f.read_bytes(), cpu)
+            if not _ins(ins):
+                raise ValueError("명령이 하나도 없음")
+            unk = sorted({i.op for i in ins if not i.known})
+            progs[f.stem.upper()] = ins
+            (folder / f"{f.stem.upper()}.txt").write_text(
+                f"; {f.stem} — PLC에서 읽음 {info.get('at', '')}\n" + core.to_text(ins), encoding="utf-8")
+            if unk:
+                bad[f.stem.upper()] = "모르는 명령 코드: " + ", ".join(unk[:8])
+        except Exception as e:  # noqa: BLE001
+            bad[f.stem.upper()] = f"해독 실패: {e}"
+    return {"folder": str(folder), "at": info.get("at", ""), "cpu": cpu,
+            "programs": {k: len(_ins(v)) for k, v in progs.items()}, "problems": bad, "_progs": progs}
+
+
+def latest(root: Path | None = None) -> Path | None:
+    root = root or _cfg()["gxw_dir"] / "plc_read"
+    ds = sorted([d for d in root.glob("2*") if (d / "info.json").exists()]) if root.exists() else []
+    return ds[-1] if ds else None
+
+
+def inbox() -> Path:
+    return _cfg()["gxw_dir"] / "plc_read"
+
+
+def newest_inbox_gxw() -> Path | None:
+    """plc_read\\ 에 사람이 GX Works2로 저장한 .gxw 중 가장 새것 (이미 가져온 것보다 새것만)"""
+    root = inbox()
+    fs = sorted(root.glob("*.gxw"), key=lambda p: p.stat().st_mtime) if root.exists() else []
+    if not fs:
+        return None
+    f = fs[-1]
+    snap = latest()
+    if snap:
+        info = json.loads((snap / "info.json").read_text(encoding="utf-8"))
+        if info.get("source_file") == str(f) and info.get("source_mtime") == f.stat().st_mtime:
+            return None
+    return f
+
+
+def import_gxw(path: Path | str | None = None) -> dict:
+    """GX Works2 [PLC 읽기]로 읽어 저장한 .gxw를 'PLC에서 읽은 것'으로 가져온다.
+    읽기 결과 폴더(plc_read\\<시각>\\)에 프로그램마다 <이름>.QPG(프로그램 데이터), PARAM.QPA(파라미터)를 꺼내 두므로
+    뒤의 비교·본 파일 맞추기는 MC로 읽은 것과 똑같이 돈다. 파일 자체는 ST2_gxw\\ST2_PLCRead_날짜_시각.gxw로 복사."""
+    import ladder_tools
+    from gxw_ladder.gxw import load_gxw
+    c = _cfg()
+    f = Path(path) if path else newest_inbox_gxw()
+    if not f:
+        raise PlcReadError("가져올 .gxw가 없습니다. " + GX_STEPS)
+    if not f.exists():
+        raise PlcReadError(f"파일이 없습니다: {f}")
+    if re.search(r"[^\x00-\x7f]", f.name):
+        raise PlcReadError("파일 이름에 한글이 있으면 GX Works2가 다시 열지 못합니다 — 영문 이름으로 저장해 주세요")
+    proj = load_gxw(f)
+    if not proj.programs:
+        raise PlcReadError(f"{f.name}에 프로그램이 없습니다")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = inbox() / stamp
+    out.mkdir(parents=True, exist_ok=True)
+    for p in proj.programs:
+        (out / f"{p.name.upper()}.QPG").write_bytes(p.raw)
+    if proj.files.get(PARAM_STREAM):
+        (out / "PARAM.QPA").write_bytes(proj.files[PARAM_STREAM])
+    name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
+    copy = c["gxw_dir"] / f"{name}.gxw"
+    shutil.copy2(f, copy)
+    st = f.stat()
+    info = {"at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"), "via": "GX Works2 PLC 읽기 후 저장",
+            "cpu": proj.cpu or "Q03UDV", "source_file": str(f), "source_mtime": st.st_mtime, "copy": str(copy),
+            "files": [{"name": x.name} for x in out.glob("*.Q*")]}
+    (out / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        with open(c["gxw_dir"] / "변경기록.txt", "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M}  {copy.name}  PLC30에서 GX Works2로 읽은 파일({f.name}) 복사 — 파라미터·프로그램 PLC 그대로\n")
+    except OSError:
+        pass
+    res = decode(out)
+    res.update(via=info["via"], source=str(f), copy=str(copy))
+    return res
+
+
+# ---------------------------------------------------------------- 2) 비교
+def compare(plc_progs: dict, gxw: Path | str) -> dict:
+    """{프로그램: same | diff | plc_only | file_only}, 다른 줄 수"""
+    from gxw_ladder.gxw import load_gxw
+    import difflib
+    g = {p.name.upper(): p.instructions for p in load_gxw(gxw).programs}
+    rows = []
+    for n in sorted(set(plc_progs) | set(g)):
+        if n not in g:
+            rows.append({"name": n, "state": "plc_only"})
+        elif n not in plc_progs:
+            rows.append({"name": n, "state": "file_only"})
+        else:
+            a, b = _ins(g[n]), _ins(plc_progs[n])
+            if a == b:
+                rows.append({"name": n, "state": "same", "count": len(a)})
+            else:
+                d = [ln for ln in difflib.unified_diff(a, b, "파일", "PLC", lineterm="", n=1)]
+                rows.append({"name": n, "state": "diff", "changed": sum(1 for ln in d if ln[:1] in "+-") - 2,
+                             "diff": "\n".join(d[:80])})
+    plc_side = [r for r in rows if r["state"] != "file_only"]
+    return {"gxw": str(gxw), "rows": rows, "same": all(r["state"] == "same" for r in plc_side),
+            "score": sum(1 for r in rows if r["state"] == "same")}
+
+
+def best_gxw(plc_progs: dict, gxw_dir: Path, qpa: bytes = b"") -> list[dict]:
+    """ST2_gxw 안 .gxw를 PLC와 같은 순으로: 프로그램 모두 같음 → 같은 프로그램 수 → 파라미터 같음 → 새 파일"""
+    res = []
+    for f in sorted(gxw_dir.glob("*.gxw"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if f.name.startswith("_tmp"):
+            continue
+        try:
+            r = compare(plc_progs, f)
+        except Exception:  # noqa: BLE001
+            continue
+        ps = param_state(qpa, gxw_param(f)) if qpa else "none"
+        res.append({"file": f.name, "score": r["score"], "same": r["same"], "param": ps, "cmp": r})
+    res.sort(key=lambda r: (r["same"], r["score"], r["param"] == "same"), reverse=True)
+    return res
+
+
+# ---------------------------------------------------------------- 파라미터 (PARAM.QPA ↔ .gxw 안 Param.wpa)
+PARAM_STREAM = "Param.wpa"
+
+
+def gxw_param(gxw: Path | str) -> bytes:
+    from gxw_ladder.gxw import load_gxw
+    return load_gxw(gxw).files.get(PARAM_STREAM, b"")
+
+
+def param_state(qpa: bytes, wpa: bytes) -> str:
+    """same = 같음, differ = 같은 형식인데 내용이 다름(바꿔 넣을 수 있음), unknown = 형식을 몰라 비교 못 함, none = PLC에서 못 읽음.
+    Param.wpa는 GX Developer PARAM.WPA와 같은 형식([40 00 22 01][제목 32][04 02 길이 04 07 …][FF×20] 뒤 레코드, 0x40부터)."""
+    if not qpa:
+        return "none"
+    if qpa == wpa or (len(qpa) > 0x40 and qpa[0x40:] == wpa[0x40:]):
+        return "same"
+    if wpa and qpa[:4] == wpa[:4] and qpa[0x2C:0x40] == b"\xff" * 20:
+        return "differ"
+    return "unknown"
+
+
+def replace_param(src: Path, dst: Path, qpa: bytes) -> None:
+    """src .gxw의 파라미터 스트림만 PLC에서 읽은 내용으로 바꿔 dst로 (history.xml 크기·MD5도 고침)"""
+    from gxwp.cfb import read_cfb, write_cfb
+    from gxwp.gxwwrite import _fix_history, _stream_ids
+    outer = read_cfb(Path(src).read_bytes())
+    inner = read_cfb(outer.get("_hdb"))
+    ids = _stream_ids(outer)
+    if PARAM_STREAM not in ids:
+        raise PlcReadError(f"{Path(src).name}에 {PARAM_STREAM}이(가) 없습니다")
+    inner.set(ids[PARAM_STREAM], qpa)
+    outer.set("history.xml", _fix_history(outer.get("history.xml"), {ids[PARAM_STREAM]: qpa}))
+    outer.set("_hdb", write_cfb(inner))
+    Path(dst).write_bytes(write_cfb(outer))
+
+
+# ---------------------------------------------------------------- 3) PLC와 같은 본 .gxw
+def make_base(snapshot: Path | str | None = None, template: Path | str | None = None) -> dict:
+    """PLC에서 읽은 프로그램과 똑같은 .gxw를 본 파일로 정한다(필요하면 새로 만든다)."""
+    import ladder_tools
+    from gxw_ladder.gxw import load_gxw
+    from gxwp.gxwwrite import GxwWriteError, write_gxw
+    c = _cfg()
+    snap = Path(snapshot) if snapshot else latest()
+    if not snap:
+        raise PlcReadError("PLC에서 읽은 결과가 없습니다. 먼저 [PLC에서 읽기]")
+    dec = decode(snap)
+    plc = dec["_progs"]
+    if dec["problems"]:
+        raise PlcReadError("PLC 프로그램을 다 해독하지 못해 본 파일을 만들지 않았습니다: "
+                           + "; ".join(f"{k} {v}" for k, v in dec["problems"].items()))
+    qpa = (snap / "PARAM.QPA").read_bytes() if (snap / "PARAM.QPA").exists() else b""
+    cands = best_gxw(plc, c["gxw_dir"], qpa) if not template else []
+    tmpl = Path(template) if template else (c["gxw_dir"] / cands[0]["file"] if cands else None)
+    if not tmpl or not tmpl.exists():
+        raise PlcReadError("본으로 쓸 .gxw가 ST2_gxw에 없습니다")
+    cmp = compare(plc, tmpl)
+    pstate = param_state(qpa, gxw_param(tmpl))
+    log = []
+    if cmp["same"] and pstate in ("same", "unknown", "none"):
+        out = tmpl
+        log.append(f"{tmpl.name}이(가) PLC와 프로그램이 모두 같아 그대로 본 파일로 씁니다")
+    else:
+        missing = [r["name"] for r in cmp["rows"] if r["state"] == "plc_only"]
+        if missing:
+            raise PlcReadError(f"PLC에는 있고 {tmpl.name}에는 없는 프로그램: {', '.join(missing)} — "
+                               "GX Works2에서 [PLC 읽기] 후 .gxw로 한 번 저장해 ST2_gxw에 넣어 주세요")
+        name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
+        out = c["gxw_dir"] / f"{name}.gxw"
+        cur, tmps = tmpl, []
+        try:
+            for i, r in enumerate([r for r in cmp["rows"] if r["state"] == "diff"]):
+                dst = out.with_name(f"_tmp{i}_{out.name}")
+                tmps.append(dst)
+                try:
+                    w = write_gxw(cur, dst, plc[r["name"]], program=_gxw_prog_name(tmpl, r["name"]))
+                except GxwWriteError as e:
+                    raise PlcReadError(f"{r['name']}: {e}") from e
+                log.append(f"{r['name']}: 파일과 {r['changed']}줄 달라 PLC 것으로 바꿈 ({w['steps']}스텝)")
+                cur = dst
+            if pstate == "differ":
+                dst = out.with_name(f"_tmpP_{out.name}")
+                tmps.append(dst)
+                replace_param(cur, dst, qpa)
+                log.append("파라미터(이더넷 포트 등)가 파일과 달라 PLC에서 읽은 PARAM.QPA로 바꿈")
+                cur = dst
+            shutil.copy2(cur, out)
+        finally:
+            for f in tmps:
+                if f.exists():
+                    f.unlink()
+    pfinal = param_state(qpa, gxw_param(out))
+    if pfinal == "unknown":
+        log.append("주의: PLC 파라미터(PARAM.QPA) 형식을 몰라 .gxw 파라미터와 같은지 확인하지 못했습니다")
+    elif pfinal == "none":
+        log.append("주의: PLC에서 파라미터 파일을 읽지 못해 .gxw 파라미터와 같은지 확인하지 못했습니다")
+    chk = compare(plc, out)
+    if not chk["same"]:
+        raise PlcReadError(f"{out.name}을(를) 만들었지만 다시 읽어 보니 PLC와 다릅니다 — 본 파일로 쓰지 않습니다")
+    ladder_tools.set_base(out.name)
+    if pfinal != "same" and qpa and pfinal != "unknown":
+        raise PlcReadError(f"{out.name}의 파라미터가 PLC와 다릅니다 — 본 파일로 쓰지 않습니다")
+    ladder_tools.save_cfg_extra({"base_verified": {"file": out.name, "snapshot": str(snap), "at": dec["at"],
+                                                    "programs": dec["programs"], "param": pfinal}})
+    if out != tmpl:
+        try:
+            with open(c["gxw_dir"] / "변경기록.txt", "a", encoding="utf-8") as f:
+                f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  PLC30에서 읽은 프로그램으로 맞춤"
+                        f" ({'; '.join(log)})\n")
+        except OSError:
+            pass
+    skipped = [r["name"] for r in chk["rows"] if r["state"] == "file_only"]
+    return {"base": str(out), "template": tmpl.name, "verified": True, "param": pfinal, "snapshot": str(snap), "log": log,
+            "programs": dec["programs"], "not_in_plc": skipped,
+            "candidates": [{"file": x["file"], "same_programs": x["score"], "all_same": x["same"], "param": x["param"]}
+                           for x in cands[:5]]}
+
+
+def _gxw_prog_name(gxw: Path, upper: str) -> str:
+    from gxw_ladder.gxw import load_gxw
+    for p in load_gxw(gxw).programs:
+        if p.name.upper() == upper:
+            return p.name
+    return upper
+
+
+# ---------------------------------------------------------------- 4) 작업본을 본 파일에서 다시 시작
+def start_work(base: Path | str | None = None) -> dict:
+    import core
+    import ladder_tools
+    from gxw_ladder.gxw import load_gxw
+    base = Path(base or ladder_tools.cfg()["template"])
+    progs = {p.name: p.instructions for p in load_gxw(base).programs}
+    bk = core.WORK / "_backup" / (datetime.now().strftime("%Y%m%d_%H%M%S") + "_PLC기준전")
+    moved = []
+    if core.WORK.exists():
+        for f in core.WORK.glob("*.txt"):
+            bk.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), bk / f.name)
+            moved.append(f.name)
+    made = []
+    for n, ins in progs.items():
+        k = work_key(n)
+        core.WORK.mkdir(exist_ok=True)
+        core.work_path(k).write_text(
+            f"; {k} 작업본 — PLC30과 같은 본 파일 {base.name}에서 시작 ({datetime.now():%Y-%m-%d %H:%M})\n"
+            "; 한 줄에 명령 하나 (LD X10 / MOV K1 D200 / NOTE \"설명\"), ';' 뒤는 메모\n" + core.to_text(ins),
+            encoding="utf-8")
+        made.append(k)
+    return {"base": str(base), "work": made, "old_work_backup": str(bk) if moved else ""}
+
+
+def read_any() -> dict:
+    """MC 파일 읽기 → 안 되면(C059) plc_read\\ 에 새로 저장된 GX Works2 .gxw 가져오기"""
+    try:
+        return read_plc()
+    except McFileUnsupported:
+        f = newest_inbox_gxw()
+        if not f:
+            raise
+        return import_gxw(f)
+
+
+def read_and_base() -> dict:
+    """버튼 하나: PLC 읽기(또는 GX Works2로 읽은 파일 가져오기) → 본 파일 맞추기 → 작업본 다시 시작"""
+    r = read_any()
+    r.pop("_progs", None)
+    b = make_base(r["folder"])
+    w = start_work(b["base"])
+    return {"read": r, "base": b, "work": w}
+
+
+def status() -> dict:
+    import ladder_tools
+    c = ladder_tools.cfg()
+    snap = latest()
+    return {"template": c["template"], "base_verified": c.get("base_verified"),
+            "latest_read": str(snap) if snap else "", "mc": f"{_cfg()['host']}:{_cfg()['port']}",
+            "inbox": str(inbox()), "inbox_new": str(newest_inbox_gxw() or "")}
+
+
+def _main(argv: list[str]) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    cmd = argv[1] if len(argv) > 1 else "read"
+    try:
+        if cmd == "files":
+            c = _cfg()
+            with McFileReader(c["host"], c["port"]) as m:
+                res = {"cpu": m.cpu_model(), "files": m.list_files(0)}
+        elif cmd == "read":
+            r = read_plc()
+            progs = r.pop("_progs")
+            t = ladder_tools_template()
+            res = dict(r, compare=compare(progs, t) if t else None)
+        elif cmd == "import":
+            res = import_gxw(argv[2] if len(argv) > 2 else None)
+            res.pop("_progs")
+        elif cmd == "decode":
+            res = decode(argv[2])
+            res.pop("_progs")
+        elif cmd == "base":
+            res = read_and_base()
+        elif cmd == "status":
+            res = status()
+        else:
+            print(__doc__)
+            return 2
+    except PlcReadError as e:
+        res = {"error": str(e)}
+    print(json.dumps(res, ensure_ascii=False, indent=1, default=str))
+    return 1 if "error" in res else 0
+
+
+def ladder_tools_template() -> Path | None:
+    import ladder_tools
+    t = Path(ladder_tools.cfg()["template"])
+    return t if t.exists() else None
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv))

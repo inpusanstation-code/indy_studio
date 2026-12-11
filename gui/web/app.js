@@ -90,8 +90,28 @@ function buildHeader() {
     if (!confirm(`${cfg().name}: 정지 → DO 전체 OFF → HOME 이동`)) return;
     toast("HOME 진행 중…"); act("home", S.rid);
   };
+  $("#btnUpdate").onclick = studioUpdate;
   $("#rbRecover").onclick = () => act("recover", S.rid);
   $("#rbStop").onclick = () => act("stop", S.rid);
+}
+
+// GitHub에서 Studio 최신본 받기 (이 PC 설정·프로젝트·래더 작업본은 그대로)
+async function studioUpdate() {
+  toast("GitHub 확인 중…");
+  const c = await call("update_check");
+  if (!c.ok) return toast(c.msg, "err");
+  if (c.up_to_date) return toast(`최신입니다 (${c.latest.message})`, "ok");
+  const p = c.git ? { ok: true, count: "?", kept: [], local_edit: [] } : await call("update_preview");
+  if (!p.ok) return toast(p.msg, "err");
+  if (!c.git && !p.count) return toast("바뀐 파일이 없습니다 (이미 최신)", "ok");
+  let m = `${c.msg}\n\n받을 파일 ${p.count}개`;
+  if ((p.local_edit || []).length) m += `\n이 PC에서 고친 파일도 GitHub 것으로 바뀝니다(백업됨): ${p.local_edit.slice(0, 8).join(", ")}`;
+  if ((p.kept || []).length) m += `\n이 PC 설정이라 그대로 둠: ${p.kept.slice(0, 8).join(", ")}${p.kept.length > 8 ? " …" : ""}`;
+  m += "\n\n받은 뒤 Studio를 다시 켜야 적용됩니다. 받을까요?";
+  if (!confirm(m)) return;
+  const r = await call("update_apply");
+  if (r.ok) alert(r.msg + (r.kept && r.kept.length ? `\n\n그대로 둔 파일: ${r.kept.join(", ")}` : ""));
+  else toast(r.msg, "err");
 }
 
 function buildNav() {

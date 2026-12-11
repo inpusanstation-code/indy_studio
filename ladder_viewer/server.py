@@ -117,6 +117,9 @@ class H(BaseHTTPRequestHandler):
                     GX["check_err"] = "60초가 지나도 끝나지 않아 멈췄습니다. GX Works2가 다른 창(대화 상자)을 띄워 두고 있거나 응답이 없을 수 있습니다."
                 return self._send(200, {"running": running, "log": f.read_text(encoding="utf-8") if f.exists() else "",
                                         "sec": round(age), "error": GX.get("check_err", "")})
+            if u.path == "/api/plc/status":
+                import plc_program
+                return self._send(200, plc_program.status())
             if u.path == "/api/gx/log":
                 return self._send(200, gx_log())
             if u.path == "/api/program":
@@ -240,6 +243,27 @@ class H(BaseHTTPRequestHandler):
                 GX["since"] = time.time()
                 gx_run(progs + (["--force"] if req.get("force", True) else []), wait=False)
                 return self._send(200, {"ok": True})
+            if u.path in ("/api/plc/read", "/api/plc/base"):
+                # PLC30에 들어 있는 프로그램·파라미터 읽기(MC 파일 읽기, 쓰기 없음) → 본 파일 맞추기
+                import contextlib
+                import ladder_tools
+                vs = S.values if isinstance(S.values, core.McSource) else None
+                try:
+                    # 값 보기용 MC 연결이 같은 포트를 쥐고 있으면 놓고 읽는다(포트 하나에 연결 하나), 끝나면 다음 값 읽기 때 다시 연결
+                    with (vs.lock if vs else contextlib.nullcontext()):
+                        if vs:
+                            vs.close()
+                        if u.path == "/api/plc/read":
+                            res = ladder_tools.plc_read_local()
+                        else:
+                            res = ladder_tools.plc_make_base_local(bool(req.get("start_work", True)))
+                    if u.path == "/api/plc/base":
+                        S.cfg["source"] = res["base"]                  # 뷰어도 PLC와 같은 본 파일을 보여 줌
+                        core.save_cfg(S.cfg)
+                        S.src_key = None
+                    return self._send(200, {"ok": True, **res})
+                except ladder_tools.ToolError as e:
+                    return self._send(200, {"ok": False, "error": str(e)})
             if u.path == "/api/reveal":
                 target = {"out": core.OUT, "work": core.WORK}.get(req.get("what"), core.BASE)
                 target.mkdir(exist_ok=True)

@@ -29,8 +29,15 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 SYSTEM = """너는 K2 스마트팩토리 ST2(조립 스테이션, 미쓰비시 Q03UDV PLC30)의 래더를 함께 고치는 도우미다.
 사용자는 ST2 담당 학생이다. 한국어로, 짧고 쉬운 문장으로 답한다.
 
-할 수 있는 것은 도구뿐이다: list_programs, read_program, diff_program, write_program, run_sim, build_gxw, set_base, read_plc.
-PLC에 쓰는 도구는 없다. PLC 쓰기·GX Works2 [프로그램 체크]는 사용자가 직접 한다고 안내한다.
+할 수 있는 것은 도구뿐이다: list_programs, read_program, diff_program, write_program, run_sim, build_gxw, set_base, read_plc,
+plc_read, plc_make_base. PLC에 쓰는 도구는 없다. PLC 쓰기·GX Works2 [프로그램 체크]는 사용자가 직접 한다고 안내한다.
+
+기준은 'PLC30에 지금 들어 있는 프로그램'이다. 본 파일(.gxw)은 PLC에서 읽은 프로그램·파라미터와 똑같다고 검증된 파일이고,
+build_gxw는 그 본 파일의 파라미터(이더넷 포트 5010·5100 등)·코멘트를 그대로 두고 바뀐 프로그램만 바꿔 넣는다.
+list_programs의 base가 '확인 안 함'이면, 고치기 전에 plc_read로 PLC와 같은지 먼저 확인하고 다르면 사용자에게 알린 뒤
+사용자가 원하면 plc_make_base로 PLC 기준으로 다시 맞춘다(작업본이 백업 후 새로 시작된다는 점을 말한다).
+PLC30은 MC 프로토콜로 프로그램 파일을 내주지 않는다. 그래서 'PLC에서 읽기'는 사용자가 GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)
+→ [다른 이름으로 저장]으로 D:\\HSJ\\Project\\ST2_gxw\\plc_read\\ 에 영문 이름으로 저장한 파일을 가져오는 것이다. 없으면 이 순서를 안내한다.
 
 래더 구성 (PLC 실행 순서): ST2_SOLO(작업본 이름 DUMMY_MAIN, MAIN 대신 단독·연계 시험) → ST2_ALM(초기값·알람·감시)
 → ST2_HS(MAIN 명령 해석) → ST2_SEQ(공정 스텝 D200) → ST2_GW(로봇 JOB·비전 CHECK) → ST2_OUT(센서·컨베이어·램프).
@@ -66,7 +73,8 @@ def emit(kind: str, text: str = "", **kw):
 
 TOOL_KO = {"list_programs": "프로그램 목록 보는 중", "read_program": "래더 읽는 중", "diff_program": "바뀐 곳 보는 중",
            "write_program": "작업본 고치는 중(백업함)", "run_sim": "시뮬레이터 시험 중", "build_gxw": ".gxw 만드는 중",
-           "read_plc": "PLC 값 읽는 중(읽기만)", "set_base": "본 파일 바꾸는 중"}
+           "read_plc": "PLC 값 읽는 중(읽기만)", "set_base": "본 파일 바꾸는 중",
+           "plc_read": "PLC에 들어 있는 프로그램 읽는 중(읽기만)", "plc_make_base": "PLC와 같은 본 파일 맞추는 중"}
 
 
 def _step_text(name: str, inp: dict) -> str:

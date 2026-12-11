@@ -86,6 +86,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            api._shutdown_ladder_viewer()      # Studio가 켠 래더 뷰어 서버만 끔
+        except Exception:
+            pass
         mgr.shutdown()
 
 

@@ -1,7 +1,8 @@
 """래더 도구 — 대화창의 AI가 부르는 기능 모음 (Studio·뷰어 공용).
 
 할 수 있는 것: 프로그램 보기, 작업본 고치기(고치기 전 자동 백업), 새 .gxw 만들기(새 이름으로만),
-시뮬레이터 시험, PLC30 값 읽기(읽기 전용).
+시뮬레이터 시험, PLC30 값 읽기(읽기 전용), PLC30에 들어 있는 프로그램·파라미터 읽어 본 파일 맞추기(읽기 전용).
+기준(본 파일): ladder_tools.json의 template .gxw. [PLC에서 읽기]로 PLC와 같다고 검증된 파일이 들어간다.
 할 수 없는 것(일부러 없음): PLC에 쓰기, GX Works2 조작, 원본(data\\)·기존 .gxw 덮어쓰기.
 
     python ladder_tools.py <도구 이름> '<JSON 인자>'     (시험용)
@@ -50,8 +51,41 @@ def cfg() -> dict:
     return c
 
 
+def save_cfg_extra(extra: dict) -> None:
+    keep = json.loads(CFG_FILE.read_text(encoding="utf-8")) if CFG_FILE.exists() else {}
+    keep.update(extra)
+    CFG_FILE.write_text(json.dumps(keep, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+_BASE_CACHE: dict = {}
+
+
+def _base_progs() -> dict | None:
+    """본 .gxw의 프로그램 {작업본 이름: 명령} (ST2_SOLO → DUMMY_MAIN). 본 파일이 없으면 None"""
+    t = Path(cfg()["template"])
+    if not t.exists():
+        return None
+    key = (str(t), t.stat().st_mtime)
+    if _BASE_CACHE.get("key") != key:
+        from gxw_ladder.gxw import load_gxw
+        from plc_program import work_key
+        _BASE_CACHE.update(key=key, progs={work_key(p.name): p.instructions for p in load_gxw(t).programs})
+    return _BASE_CACHE["progs"]
+
+
 def _src() -> dict:
-    return core.load_source(str(BASE / "data"))["programs"]
+    """기준 프로그램: 본 .gxw(PLC와 같은 것)가 있으면 그것, 없으면 data 폴더(GitHub CSV)"""
+    b = _base_progs()
+    return b if b else core.load_source(str(BASE / "data"))["programs"]
+
+
+def _base_label() -> str:
+    c = cfg()
+    v = c.get("base_verified") or {}
+    t = Path(c["template"]).name
+    if v.get("file") == t:
+        return f"본 파일 {t} (PLC30에서 {v.get('at', '')}에 읽은 것과 같음)"
+    return f"본 파일 {t} (PLC와 같은지 아직 확인 안 함 — plc_read로 확인)"
 
 
 def _ins(seq):
@@ -61,39 +95,43 @@ def _ins(seq):
 def _prog(name: str) -> str:
     progs = _src()
     for k in progs:
-        if name.upper() in (k.upper(), SHOW_NAME.get(k, "").upper(), *[n.upper() for n in GXW_NAMES.get(k, [])]):
+        if name.upper() == k.upper():
+            return k
+    for k in progs:
+        if name.upper() in (SHOW_NAME.get(k, "").upper(), *[n.upper() for n in GXW_NAMES.get(k, [])]):
             return k
     raise ToolError(f"프로그램 '{name}'이(가) 없습니다. 있는 것: {', '.join(progs)}")
 
 
 # ---------------------------------------------------------------- 보기
 def list_programs() -> dict:
-    """프로그램 목록과 작업본이 원본(GitHub)과 다른지"""
+    """프로그램 목록과 작업본이 기준(본 파일)과 다른지"""
     out = []
     for k, ins in _src().items():
         w = core.load_work(k)
         out.append({"name": k, "gxw_name": SHOW_NAME.get(k, k), "instructions": len(_ins(w or ins)),
                     "work_copy": w is not None, "changed": w is not None and _ins(w) != _ins(ins)})
-    return {"programs": out, "run_order_in_plc": ["ST2_SOLO", "ST2_ALM", "ST2_HS", "ST2_SEQ", "ST2_GW", "ST2_OUT"]}
+    return {"base": _base_label(), "programs": out,
+            "run_order_in_plc": ["ST2_SOLO", "ST2_ALM", "ST2_HS", "ST2_SEQ", "ST2_GW", "ST2_OUT"]}
 
 
 def read_program(name: str, original: bool = False) -> dict:
-    """작업본(없으면 원본)을 한 줄에 명령 하나인 글로"""
+    """작업본(없으면 기준)을 한 줄에 명령 하나인 글로. original=true면 기준(본 파일)"""
     k = _prog(name)
     p = core.work_path(k)
     if not original and p.exists():
         return {"name": k, "from": "작업본 " + str(p), "text": p.read_text(encoding="utf-8")}
-    return {"name": k, "from": "원본(GitHub) data\\", "text": core.to_text(_src()[k])}
+    return {"name": k, "from": _base_label(), "text": core.to_text(_src()[k])}
 
 
 def diff_program(name: str) -> dict:
-    """원본(GitHub) 대비 작업본에서 바뀐 줄"""
+    """기준(본 파일) 대비 작업본에서 바뀐 줄"""
     k = _prog(name)
     w = core.load_work(k)
     if w is None:
-        return {"name": k, "diff": "(작업본 없음 — 원본 그대로)"}
+        return {"name": k, "diff": "(작업본 없음 — 기준 그대로)"}
     a, b = _ins(_src()[k]), _ins(w)
-    d = "\n".join(difflib.unified_diff(a, b, "원본", "작업본", lineterm="", n=2))
+    d = "\n".join(difflib.unified_diff(a, b, "기준", "작업본", lineterm="", n=2))
     return {"name": k, "diff": d or "(같음)"}
 
 
@@ -122,7 +160,7 @@ def write_program(name: str, text: str, reason: str = "") -> dict:
     p.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
 
     return {"name": k, "saved": str(p), "backup": str(bk) if bk else "(처음 만듦)", "instructions": len(_ins(ins)),
-            "diff_vs_original": diff_program(k)["diff"][:6000]}
+            "diff_vs_base": diff_program(k)["diff"][:6000]}
 
 
 # ---------------------------------------------------------------- .gxw 만들기
@@ -219,11 +257,16 @@ def build_gxw(hint: str) -> dict:
     progs = {p.name: len(p.instructions) for p in load_gxw(out).programs}
     try:
         with open(out_dir / "변경기록.txt", "a", encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  바뀐 프로그램 "
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {out.name}  본 파일 {tmpl.name}  파라미터 본 파일 그대로  바뀐 프로그램 "
                     f"{', '.join(SHOW_NAME.get(k, k) for k in todo) or '없음'}  — {hint}\n")
     except OSError:
         pass
-    return {"path": str(out), "programs": progs, "log": log, "dropped_notes": dropped[:20],
+    v = c.get("base_verified") or {}
+    if v.get("file") != tmpl.name:
+        log.append(f"주의: 본 파일 {tmpl.name}이(가) PLC30과 같은지 확인되지 않았습니다 (plc_read로 확인 권장)")
+    elif v.get("param") != "same":
+        log.append("주의: 파라미터가 PLC와 같은지 확인하지 못했습니다 — GX Works2에서 파라미터(이더넷 포트) 확인")
+    return {"path": str(out), "base": _base_label(), "programs": progs, "log": log, "dropped_notes": dropped[:20],
             "next": "GX Works2에서 열고 [도구]→[프로그램 체크]. 'MAIN·ST2와 2중 코일'과 ST2_SEQ M3150은 원래 있던 경고. "
                     "PLC 쓰기는 사람이 직접(STOP 상태에서 파라미터+프로그램)."}
 
@@ -239,6 +282,7 @@ def _gname(k: str, t_progs: dict) -> str | None:
 def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) -> dict:
     """가상 라인(센서·컨베이어 모형)에 작업본 래더를 돌린다. 시나리오: 정상_단독, 정상_연계, 팔레트_없음, 도중_걸림, X12_고장, 검사_NG"""
     import sim
+    sim.BASE_PROGS = _base_progs()
     pick = [s for s in sim.SCENARIOS if not scenarios or s.name in scenarios]
     if not pick:
         raise ToolError("시나리오 이름: " + ", ".join(s.name for s in sim.SCENARIOS))
@@ -247,7 +291,7 @@ def run_sim(scenarios: list[str] | None = None, compare_original: bool = False) 
         item = {"scenario": sc.name, "desc": sc.desc}
         for kind in (("orig", "work") if compare_original else ("work",)):
             r = sim.run(sc, kind)
-            item["원본" if kind == "orig" else "작업본"] = sim.summary(r).strip() + (
+            item["기준" if kind == "orig" else "작업본"] = sim.summary(r).strip() + (
                 f"\n  경고: {r['warn'][:3]}" if r["warn"] else "")
         res.append(item)
     return {"results": res, "note": "D200 스텝@초. 99=이상 정지, 90=HOLD, 0으로 돌아오면 한 사이클 끝"}
@@ -292,13 +336,70 @@ def read_plc(devices: list[str]) -> dict:
             "meaning": meaning}
 
 
+# ---------------------------------------------------------------- PLC 프로그램 (읽기 전용)
+def _via_viewer(path: str, body: dict) -> dict | None:
+    """래더 뷰어가 켜져 있으면 뷰어를 거친다 — 뷰어가 값 보기용으로 같은 MC 포트를 쥐고 있어서(포트 하나에 연결 하나)"""
+    import urllib.request
+    try:
+        req = urllib.request.Request(cfg()["viewer_url"] + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=180) as r:
+            j = json.loads(r.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not j.pop("ok", False):
+        raise ToolError(j.get("error") or "실패")
+    return j
+
+
+def plc_read() -> dict:
+    """PLC30 프로그램 메모리의 프로그램·파라미터를 읽어(MC 파일 읽기) 본 파일과 비교한다. PLC에 쓰지 않는다."""
+    return _via_viewer("/api/plc/read", {}) or plc_read_local()
+
+
+def plc_make_base(start_work: bool = True) -> dict:
+    """가장 최근에 PLC에서 읽은 것과 똑같은 .gxw를 본 파일로 정한다(다르면 ST2_PLCRead_날짜_시각.gxw를 새로 만듦).
+    start_work=true면 작업본도 그 본 파일 내용으로 다시 시작(이전 작업본은 work\\_backup)."""
+    return _via_viewer("/api/plc/base", {"start_work": start_work}) or plc_make_base_local(start_work)
+
+
+def plc_read_local() -> dict:
+    import plc_program
+    try:
+        r = plc_program.read_any()          # MC 파일 읽기, 안 되면 GX Works2로 읽어 plc_read\\ 에 저장한 .gxw
+    except plc_program.PlcReadError as e:
+        raise ToolError(str(e))
+    progs = r.pop("_progs")
+    t = Path(cfg()["template"])
+    out = dict(r, base=t.name)
+    if t.exists():
+        cmp = plc_program.compare(progs, t)
+        qpa = Path(r["folder"]) / "PARAM.QPA"
+        out["compare"] = [{k: v for k, v in x.items() if k != "diff" or len(v) < 3000} for x in cmp["rows"]]
+        out["programs_same_as_base"] = cmp["same"]
+        out["param_vs_base"] = plc_program.param_state(qpa.read_bytes() if qpa.exists() else b"",
+                                                       plc_program.gxw_param(t))
+    return out
+
+
+def plc_make_base_local(start_work: bool = True) -> dict:
+    import plc_program
+    try:
+        b = plc_program.make_base()
+        if start_work:
+            b["work"] = plc_program.start_work(b["base"])
+    except plc_program.PlcReadError as e:
+        raise ToolError(str(e))
+    return b
+
+
 # ---------------------------------------------------------------- 도구 목록 (AI에게 보여 줌)
 TOOLS = {
-    "list_programs": (list_programs, "ST2 래더 프로그램 목록, 작업본이 GitHub 원본과 다른지, PLC 실행 순서",
+    "list_programs": (list_programs, "ST2 래더 프로그램 목록, 기준(본 파일, PLC와 같은지 표시), 작업본이 기준과 다른지, PLC 실행 순서",
                       {}),
-    "read_program": (read_program, "프로그램 하나를 IL 글(한 줄에 명령 하나, ';' 뒤는 메모)로 읽는다. original=true면 GitHub 원본",
+    "read_program": (read_program, "프로그램 하나를 IL 글(한 줄에 명령 하나, ';' 뒤는 메모)로 읽는다. 작업본이 없으면 기준. original=true면 기준(본 파일)",
                      {"name": {"type": "string"}, "original": {"type": "boolean"}}),
-    "diff_program": (diff_program, "GitHub 원본 대비 작업본에서 바뀐 줄", {"name": {"type": "string"}}),
+    "diff_program": (diff_program, "기준(본 파일) 대비 작업본에서 바뀐 줄", {"name": {"type": "string"}}),
     "write_program": (write_program, "프로그램 작업본을 통째로 바꾼다(자동 백업). text는 read_program 형식의 전체 글",
                       {"name": {"type": "string"}, "text": {"type": "string"}, "reason": {"type": "string"}}),
     "run_sim": (run_sim, "가상 라인 시뮬레이터로 작업본 시험. scenarios 생략하면 전부",
@@ -309,6 +410,12 @@ TOOLS = {
     "set_base": (set_base, "사용자가 어떤 .gxw를 PLC에 썼다고 분명히 말했을 때만, 그 파일을 다음 만들기의 본 파일로 정한다",
                  {"file_name": {"type": "string"}}),
     "read_plc": (read_plc, "PLC30 디바이스 값을 읽기만 한다", {"devices": {"type": "array", "items": {"type": "string"}}}),
+    "plc_read": (plc_read, "PLC30에 지금 들어 있는 프로그램·파라미터를 읽어(읽기 전용) 본 파일과 같은지 비교한다. "
+                 "PLC30은 MC로 프로그램을 못 내주므로, 사용자가 GX Works2 [PLC 읽기] 후 ST2_gxw\\plc_read\\ 에 저장한 가장 새 .gxw를 가져온다. "
+                 "그런 파일이 없으면 오류에 사용자가 할 일이 적혀 있으니 그대로 안내한다", {}),
+    "plc_make_base": (plc_make_base, "최근 PLC 읽기 결과와 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고 작업본을 거기서 다시 시작한다. "
+                      "작업본의 고친 내용이 사라지므로(백업은 됨) 사용자가 PLC 기준으로 다시 시작하자고 했을 때만",
+                      {"start_work": {"type": "boolean"}}),
 }
 REQUIRED = {"build_gxw": ["hint"], "set_base": ["file_name"], "read_program": ["name"], "diff_program": ["name"], "write_program": ["name", "text"], "read_plc": ["devices"]}
 
