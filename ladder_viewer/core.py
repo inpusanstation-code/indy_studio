@@ -53,7 +53,7 @@ def load_cfg() -> dict:
         except (OSError, ValueError):
             pass
     for k in ("source", "comments"):          # 폴더를 옮겨 옛 경로가 없으면 이 폴더 data\ 로
-        if not cfg.get(k) or not Path(cfg[k]).exists():
+        if cfg.get(k) and not Path(cfg[k]).exists():          # 빈칸은 그대로(다른 PLC를 볼 때 코멘트 없음)
             cfg[k] = DEFAULT_CFG[k]
     return cfg
 

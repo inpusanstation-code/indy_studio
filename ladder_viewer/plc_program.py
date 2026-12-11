@@ -50,9 +50,15 @@ class McFileUnsupported(PlcReadError):
 
 
 GX_STEPS_PREFIX = "이 PLC(내장 이더넷 포트)는 MC 프로토콜로 프로그램 파일을 내주지 않습니다(C059). "
-GX_STEPS = ("GX Works2에서 [온라인]→[PLC 읽기]→ 파라미터+프로그램 선택→[실행]으로 읽은 뒤 "
-            "[프로젝트]→[다른 이름으로 저장]으로 D:\\HSJ\\Project\\ST2_gxw\\plc_read\\ 에 영문 이름(.gxw)으로 저장하고 "
+
+
+def gx_steps(c: dict) -> str:
+    return (f"GX Works2에서 {c['id']}({c['host']})에 연결해 [온라인]→[PLC 읽기]→ 파라미터+프로그램 선택→[실행]으로 읽은 뒤 "
+            f"[프로젝트]→[다른 이름으로 저장]으로 {c['inbox']}\\ 에 영문 이름(.gxw)으로 저장하고 "
             "다시 [PLC 기준으로 맞추기]를 누르세요. PLC에 쓰는 단계는 없습니다.")
+
+
+GX_STEPS = "GX Works2 [PLC 읽기] 후 plc_read 폴더에 .gxw로 저장"
 
 
 def work_key(plc_name: str) -> str:
@@ -211,13 +217,52 @@ def _parse_dir(d: bytes, cnt: int) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- PLC 목록 (라인의 PLC — 모두 읽기만)
+# port = MC 3E 바이너리 값 읽기 포트(0이면 값 읽기 없음). own = ST2(우리) PLC — 래더 AI 작업본·.gxw 만들기는 이 PLC만.
+# inbox = GX Works2로 [PLC 읽기] 한 .gxw를 저장하는 폴더. 바꾸려면 config.json "plcs"에 같은 id로 적는다.
+PLCS = [
+    {"id": "PLC10", "name": "ST1", "host": "192.168.3.10", "port": 1028, "inbox": r"D:\HSJ\Project\PLC_read\PLC10",
+     "note": "ST1 팀 PLC. MC 1028(1026 ST1 로봇, 1027 MAIN)"},
+    {"id": "PLC20", "name": "ST1 스토퍼2", "host": "192.168.3.20", "port": 0, "inbox": r"D:\HSJ\Project\PLC_read\PLC20",
+     "note": "MC 포트 없음(GX 5007만) — 값 읽기 없이 PLC 읽기 파일만"},
+    {"id": "PLC30", "name": "ST2", "host": "192.168.3.30", "port": 5100, "inbox": "", "own": True,
+     "note": "우리 PLC. inbox 빈칸 = ST2_gxw\\plc_read"},
+    {"id": "PLC40", "name": "ST3", "host": "192.168.3.40", "port": 5100, "inbox": r"D:\HSJ\Project\PLC_read\PLC40",
+     "note": "ST3 팀 PLC. MC 5100(12/10 읽기용으로 엶)"},
+]
+OWN = "PLC30"
+
+
+def plcs() -> list[dict]:
+    import core
+    over = {x.get("id"): x for x in core.load_cfg().get("plcs", []) if isinstance(x, dict)}
+    out = [dict(p, **over.pop(p["id"], {})) for p in PLCS]
+    return out + [dict({"port": 0, "inbox": ""}, **x) for x in over.values() if x.get("id") and x.get("host")]
+
+
+def current_id() -> str:
+    import core
+    return core.load_cfg().get("plc") or OWN
+
+
+def plc_info(plc_id: str | None = None) -> dict:
+    pid = (plc_id or current_id()).upper()
+    for p in plcs():
+        if p["id"].upper() == pid:
+            return p
+    raise PlcReadError(f"모르는 PLC: {plc_id}. 있는 것: {', '.join(p['id'] for p in plcs())}")
+
+
 # ---------------------------------------------------------------- 설정
-def _cfg() -> dict:
+def _cfg(plc_id: str | None = None) -> dict:
     import core
     import ladder_tools
     vc, tc = core.load_cfg(), ladder_tools.cfg()
-    return {"host": vc.get("mc_host", "192.168.3.30"), "port": int(vc.get("mc_port", 5100)),
-            "gxw_dir": Path(tc["gxw_dir"]), "template": tc["template"], "cpu": vc.get("cpu", "Q03UDV")}
+    p = plc_info(plc_id)
+    gdir = Path(tc["gxw_dir"])
+    return {"id": p["id"], "name": p.get("name", ""), "own": bool(p.get("own")), "host": p["host"],
+            "port": int(p.get("port") or 0), "inbox": Path(p["inbox"]) if p.get("inbox") else gdir / "plc_read",
+            "gxw_dir": gdir, "template": tc["template"], "cpu": vc.get("cpu", "Q03UDV")}
 
 
 def _ins(seq) -> list[str]:
@@ -225,19 +270,22 @@ def _ins(seq) -> list[str]:
 
 
 # ---------------------------------------------------------------- 1) 읽기
-def read_plc(host: str | None = None, port: int | None = None, out_root: Path | None = None) -> dict:
+def read_plc(host: str | None = None, port: int | None = None, out_root: Path | None = None,
+             plc_id: str | None = None) -> dict:
     """PLC 프로그램 메모리의 파일을 읽어 저장하고 해독한다."""
-    c = _cfg()
+    c = _cfg(plc_id)
     host, port = host or c["host"], int(port or c["port"])
+    if not port:
+        raise McFileUnsupported(f"{c['id']}는 MC 포트가 없습니다. " + gx_steps(c))
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out = (out_root or c["gxw_dir"] / "plc_read") / stamp
+    out = (out_root or c["inbox"]) / stamp
     with McFileReader(host, port) as m:
         model = m.cpu_model()
         try:
             files = m.list_files(0)
         except PlcReadError as e:
             if "C059" in str(e):
-                raise McFileUnsupported(GX_STEPS_PREFIX + GX_STEPS) from e
+                raise McFileUnsupported(GX_STEPS_PREFIX + gx_steps(c)) from e
             raise
         want = [f for f in files if f["name"].upper().endswith((".QPG", ".QPA", ".QCD"))]
         if not [f for f in want if f["name"].upper().endswith(".QPG")]:
@@ -281,24 +329,24 @@ def decode(folder: Path | str) -> dict:
             "programs": {k: len(_ins(v)) for k, v in progs.items()}, "problems": bad, "_progs": progs}
 
 
-def latest(root: Path | None = None) -> Path | None:
-    root = root or _cfg()["gxw_dir"] / "plc_read"
+def latest(root: Path | None = None, plc_id: str | None = None) -> Path | None:
+    root = root or _cfg(plc_id)["inbox"]
     ds = sorted([d for d in root.glob("2*") if (d / "info.json").exists()]) if root.exists() else []
     return ds[-1] if ds else None
 
 
-def inbox() -> Path:
-    return _cfg()["gxw_dir"] / "plc_read"
+def inbox(plc_id: str | None = None) -> Path:
+    return _cfg(plc_id)["inbox"]
 
 
-def newest_inbox_gxw() -> Path | None:
+def newest_inbox_gxw(plc_id: str | None = None) -> Path | None:
     """plc_read\\ 에 사람이 GX Works2로 저장한 .gxw 중 가장 새것 (이미 가져온 것보다 새것만)"""
-    root = inbox()
+    root = inbox(plc_id)
     fs = sorted(root.glob("*.gxw"), key=lambda p: p.stat().st_mtime) if root.exists() else []
     if not fs:
         return None
     f = fs[-1]
-    snap = latest()
+    snap = latest(plc_id=plc_id)
     if snap:
         info = json.loads((snap / "info.json").read_text(encoding="utf-8"))
         if info.get("source_file") == str(f) and info.get("source_mtime") == f.stat().st_mtime:
@@ -306,16 +354,16 @@ def newest_inbox_gxw() -> Path | None:
     return f
 
 
-def import_gxw(path: Path | str | None = None) -> dict:
+def import_gxw(path: Path | str | None = None, plc_id: str | None = None) -> dict:
     """GX Works2 [PLC 읽기]로 읽어 저장한 .gxw를 'PLC에서 읽은 것'으로 가져온다.
     읽기 결과 폴더(plc_read\\<시각>\\)에 프로그램마다 <이름>.QPG(프로그램 데이터), PARAM.QPA(파라미터)를 꺼내 두므로
     뒤의 비교·본 파일 맞추기는 MC로 읽은 것과 똑같이 돈다. 파일 자체는 ST2_gxw\\ST2_PLCRead_날짜_시각.gxw로 복사."""
     import ladder_tools
     from gxw_ladder.gxw import load_gxw
-    c = _cfg()
-    f = Path(path) if path else newest_inbox_gxw()
+    c = _cfg(plc_id)
+    f = Path(path) if path else newest_inbox_gxw(c["id"])
     if not f:
-        raise PlcReadError("가져올 .gxw가 없습니다. " + GX_STEPS)
+        raise PlcReadError("가져올 .gxw가 없습니다. " + gx_steps(c))
     if not f.exists():
         raise PlcReadError(f"파일이 없습니다: {f}")
     if re.search(r"[^\x00-\x7f]", f.name):
@@ -324,23 +372,31 @@ def import_gxw(path: Path | str | None = None) -> dict:
     if not proj.programs:
         raise PlcReadError(f"{f.name}에 프로그램이 없습니다")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out = inbox() / stamp
+    out = c["inbox"] / stamp
     out.mkdir(parents=True, exist_ok=True)
     for p in proj.programs:
         (out / f"{p.name.upper()}.QPG").write_bytes(p.raw)
     if proj.files.get(PARAM_STREAM):
         (out / "PARAM.QPA").write_bytes(proj.files[PARAM_STREAM])
-    name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
-    copy = c["gxw_dir"] / f"{name}.gxw"
+    if c["own"]:                                   # ST2: ST2_gxw\\ST2_PLCRead_날짜_시각.gxw (본 파일 후보)
+        name = ladder_tools.gxw_name(c["gxw_dir"], "PLCRead")
+        copy = c["gxw_dir"] / f"{name}.gxw"
+    else:                                          # 다른 팀 PLC: 그 PLC 폴더에 <ID>_PLCRead_날짜_시각.gxw (보기용)
+        copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%Y%m%d_%H%M}.gxw"
+        k = 2
+        while copy.exists():
+            copy = c["inbox"] / f"{c['id']}_PLCRead_{datetime.now():%Y%m%d_%H%M}_{k}.gxw"
+            k += 1
     shutil.copy2(f, copy)
     st = f.stat()
     info = {"at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"), "via": "GX Works2 PLC 읽기 후 저장",
-            "cpu": proj.cpu or "Q03UDV", "source_file": str(f), "source_mtime": st.st_mtime, "copy": str(copy),
+            "cpu": proj.cpu or "Q03UDV", "plc": c["id"], "source_file": str(f), "source_mtime": st.st_mtime,
+            "copy": str(copy),
             "files": [{"name": x.name} for x in out.glob("*.Q*")]}
     (out / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     try:
-        with open(c["gxw_dir"] / "변경기록.txt", "a", encoding="utf-8") as fh:
-            fh.write(f"{datetime.now():%Y-%m-%d %H:%M}  {copy.name}  PLC30에서 GX Works2로 읽은 파일({f.name}) 복사 — 파라미터·프로그램 PLC 그대로\n")
+        with open((c["gxw_dir"] if c["own"] else c["inbox"]) / "변경기록.txt", "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M}  {copy.name}  {c['id']}에서 GX Works2로 읽은 파일({f.name}) 복사 — 파라미터·프로그램 PLC 그대로\n")
     except OSError:
         pass
     res = decode(out)
@@ -426,13 +482,35 @@ def replace_param(src: Path, dst: Path, qpa: bytes) -> None:
 
 
 # ---------------------------------------------------------------- 3) PLC와 같은 본 .gxw
-def make_base(snapshot: Path | str | None = None, template: Path | str | None = None) -> dict:
-    """PLC에서 읽은 프로그램과 똑같은 .gxw를 본 파일로 정한다(필요하면 새로 만든다)."""
+def view_base(plc_id: str, snapshot: Path | str | None = None) -> dict:
+    """다른 팀 PLC: 가져온 .gxw를 그 PLC의 보기용 기준으로 기억만 한다(작업본·.gxw 만들기 없음)"""
+    import core
+    c = _cfg(plc_id)
+    snap = Path(snapshot) if snapshot else latest(plc_id=plc_id)
+    if not snap:
+        raise PlcReadError(f"{c['id']}에서 읽은 결과가 없습니다. " + gx_steps(c))
+    info = json.loads((snap / "info.json").read_text(encoding="utf-8"))
+    base = info.get("copy")
+    if not base or not Path(base).exists():
+        raise PlcReadError(f"{c['id']}: GX Works2로 읽어 저장한 .gxw가 있어야 화면에 띄울 수 있습니다. " + gx_steps(c))
+    vc = core.load_cfg()
+    st = vc.setdefault("plc_state", {})
+    st[c["id"]] = {"base": base, "at": info.get("at", ""), "snapshot": str(snap)}
+    core.save_cfg(vc)
+    return {"plc": c["id"], "base": base, "verified": True, "at": info.get("at", ""), "snapshot": str(snap),
+            "log": [f"{c['id']} 화면을 {Path(base).name}(PLC에서 읽은 것)으로 보여 줍니다. 다른 팀 PLC라 작업본·.gxw 만들기는 하지 않습니다"]}
+
+
+def make_base(snapshot: Path | str | None = None, template: Path | str | None = None,
+              plc_id: str | None = None) -> dict:
+    """PLC에서 읽은 프로그램과 똑같은 .gxw를 본 파일로 정한다(필요하면 새로 만든다). ST2(우리 PLC)만"""
     import ladder_tools
     from gxw_ladder.gxw import load_gxw
     from gxwp.gxwwrite import GxwWriteError, write_gxw
-    c = _cfg()
-    snap = Path(snapshot) if snapshot else latest()
+    c = _cfg(plc_id or OWN)
+    if not c["own"]:
+        return view_base(c["id"], snapshot)
+    snap = Path(snapshot) if snapshot else latest(plc_id=c["id"])
     if not snap:
         raise PlcReadError("PLC에서 읽은 결과가 없습니다. 먼저 [PLC에서 읽기]")
     dec = decode(snap)
@@ -541,33 +619,42 @@ def start_work(base: Path | str | None = None) -> dict:
     return {"base": str(base), "work": made, "old_work_backup": str(bk) if moved else ""}
 
 
-def read_any() -> dict:
-    """MC 파일 읽기 → 안 되면(C059) plc_read\\ 에 새로 저장된 GX Works2 .gxw 가져오기"""
+def read_any(plc_id: str | None = None) -> dict:
+    """MC 파일 읽기 → 안 되면(C059·포트 없음) plc_read 폴더에 새로 저장된 GX Works2 .gxw 가져오기"""
+    pid = _cfg(plc_id)["id"]
     try:
-        return read_plc()
+        return read_plc(plc_id=pid)
     except McFileUnsupported:
-        f = newest_inbox_gxw()
+        f = newest_inbox_gxw(pid)
         if not f:
             raise
-        return import_gxw(f)
+        return import_gxw(f, pid)
 
 
-def read_and_base() -> dict:
-    """버튼 하나: PLC 읽기(또는 GX Works2로 읽은 파일 가져오기) → 본 파일 맞추기 → 작업본 다시 시작"""
-    r = read_any()
+def read_and_base(plc_id: str | None = None) -> dict:
+    """버튼 하나: PLC 읽기(또는 GX Works2로 읽은 파일 가져오기) → 본 파일 맞추기 → (ST2면) 작업본 다시 시작"""
+    pid = _cfg(plc_id)["id"]
+    r = read_any(pid)
     r.pop("_progs", None)
-    b = make_base(r["folder"])
-    w = start_work(b["base"])
+    b = make_base(r["folder"], plc_id=pid)
+    w = start_work(b["base"]) if _cfg(pid)["own"] else None
     return {"read": r, "base": b, "work": w}
 
 
-def status() -> dict:
+def status(plc_id: str | None = None) -> dict:
+    import core
     import ladder_tools
     c = ladder_tools.cfg()
-    snap = latest()
-    return {"template": c["template"], "base_verified": c.get("base_verified"),
-            "latest_read": str(snap) if snap else "", "mc": f"{_cfg()['host']}:{_cfg()['port']}",
-            "inbox": str(inbox()), "inbox_new": str(newest_inbox_gxw() or "")}
+    p = _cfg(plc_id)
+    snap = latest(plc_id=p["id"])
+    st = core.load_cfg().get("plc_state", {}).get(p["id"], {})
+    return {"plc": p["id"], "own": p["own"], "plcs": [{k: x.get(k) for k in ("id", "name", "host", "port", "own", "note")}
+                                                      for x in plcs()],
+            "template": c["template"] if p["own"] else st.get("base", ""),
+            "base_verified": c.get("base_verified") if p["own"] else (
+                {"file": Path(st["base"]).name, "at": st.get("at"), "param": "same"} if st.get("base") else None),
+            "latest_read": str(snap) if snap else "", "mc": f"{p['host']}:{p['port'] or '-'}",
+            "inbox": str(p["inbox"]), "inbox_new": str(newest_inbox_gxw(p["id"]) or "")}
 
 
 def _main(argv: list[str]) -> int:
@@ -578,7 +665,7 @@ def _main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "read"
     try:
         if cmd == "files":
-            c = _cfg()
+            c = _cfg(argv[2] if len(argv) > 2 else None)
             with McFileReader(c["host"], c["port"]) as m:
                 res = {"cpu": m.cpu_model(), "files": m.list_files(0)}
         elif cmd == "read":

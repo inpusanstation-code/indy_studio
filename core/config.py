@@ -264,6 +264,7 @@ class RobotConfig:
     ip: str = "192.168.3.4"
     index: int = 0              # IndyDCP3 index (듀얼암 컨트롤러=0/1)
     simulation: bool = False    # 실제 로봇 없이 가상 동작 (UI 테스트용)
+    auto_connect: bool = False  # 앱을 켜면 자동으로 연결만 한다 (움직이지 않음. '이 PC에서 제어'가 켜진 로봇만)
     model: str = "Indy7"
     home_jpos: List[float] = field(default_factory=lambda: [0.0, 0.0, -90.0, 0.0, -90.0, 0.0])
     home_vel: int = 20

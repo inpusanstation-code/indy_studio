@@ -15,6 +15,35 @@ function buildLadder() {
   $("#ladPlcBase").onclick = ladPlcBase;
   $("#ladInbox").onclick = () => act("ladder_open_inbox");
   $("#ladViewReload").onclick = () => ladViewer(true);
+  $("#ladPlc").onchange = ladSelectPlc;
+  ladGutter();
+}
+// 뷰어 | AI 경계선 끌기 — 비율은 localStorage에 기억
+function ladGutter() {
+  const g = $("#ladGutter"), split = g.parentElement, view = $(".lad-view");
+  const set = pct => { view.style.flexBasis = pct + "%"; };
+  const saved = parseFloat(localStorage.getItem("ladSplit") || "");
+  if (saved) set(saved);
+  g.addEventListener("pointerdown", e => {
+    e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add("drag"); split.classList.add("dragging");
+    const rect = split.getBoundingClientRect();
+    const move = ev => {
+      const pct = Math.max(20, Math.min(85, (ev.clientX - rect.left) / rect.width * 100));
+      set(pct.toFixed(1)); localStorage.setItem("ladSplit", pct.toFixed(1));
+    };
+    const up = () => { g.classList.remove("drag"); split.classList.remove("dragging");
+      g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); };
+    g.addEventListener("pointermove", move); g.addEventListener("pointerup", up);
+  });
+  g.addEventListener("dblclick", () => { localStorage.removeItem("ladSplit"); view.style.flexBasis = ""; });
+}
+// 볼 PLC 바꾸기 (ST2가 아니면 보기만)
+async function ladSelectPlc() {
+  const id = $("#ladPlc").value;
+  const r = await call("ladder_plc_select", id);
+  if (!r.ok) { toast(r.msg, "err"); return ladBaseInfo(); }
+  $("#ladPlcOut").textContent = r.has_ladder ? "" : `${id}: 아직 PLC에서 읽은 래더 파일이 없습니다. GX Works2로 [PLC 읽기] 후 [plc_read 폴더]에 저장하고 [PLC에서 가져오기]를 누르세요. 값 읽기는 바로 됩니다(읽기만).`;
+  await ladBaseInfo(); ladViewer(true);
 }
 async function ladViewer(reload) {
   const f = $("#ladFrame");
@@ -28,6 +57,19 @@ async function ladViewer(reload) {
 async function ladBaseInfo() {
   const r = await call("ladder_plc_status");
   if (!r || r.ok === false) { $("#ladBase").textContent = ""; return; }
+  if (r.plcs) {
+    const sel = $("#ladPlc"), want = r.plcs.map(p => p.id).join();
+    if (sel.dataset.ids !== want) {
+      sel.innerHTML = r.plcs.map(p => `<option value="${esc(p.id)}" title="${esc(p.note || "")}">${esc(p.id)} ${esc(p.name || "")} (${esc(p.host)}${p.port ? ":" + p.port : ", 값 읽기 없음"})${p.own ? "" : " · 보기만"}</option>`).join("");
+      sel.dataset.ids = want;
+    }
+    sel.value = r.plc;
+  }
+  LAD.own = r.own !== false; LAD.plc = r.plc;
+  $("#ladPlcTitle").textContent = LAD.own ? `기준 = ${r.plc || "PLC30"}에 지금 들어 있는 래더` : `${r.plc} 보기 (다른 팀 PLC — 읽기만, 고치기·gxw 만들기 없음)`;
+  $("#ladPlcBase").textContent = LAD.own ? "PLC 기준으로 맞추기" : "PLC에서 가져오기";
+  $("#ladHow").textContent = `PLC 읽기: GX Works2로 ${r.plc} [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 ${r.inbox}\\ 에 영문 이름 .gxw로 저장 → [${$("#ladPlcBase").textContent}].`
+    + (LAD.own ? " 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다." : "");
   const t = (r.template || "").split(/[\\/]/).pop();
   const v = r.base_verified || {};
   $("#ladBase").innerHTML = v.file === t
@@ -42,7 +84,7 @@ function ladRows(rows) {
 }
 async function ladPlcRead() {
   const b = $("#ladPlcRead"); b.disabled = true;
-  $("#ladPlcOut").textContent = "PLC30에서 프로그램·파라미터 읽는 중… (읽기만)";
+  $("#ladPlcOut").textContent = `${LAD.plc || "PLC30"} 프로그램·파라미터 가져오는 중… (읽기만)`;
   const r = await call("ladder_plc_read");
   b.disabled = false;
   if (!r.ok) { $("#ladPlcOut").textContent = "⚠ " + r.msg; return; }
@@ -56,7 +98,7 @@ async function ladPlcRead() {
   $("#ladPlcOut").textContent = t;
 }
 async function ladPlcBase() {
-  if (!confirm("가장 최근에 PLC에서 읽은 래더(프로그램+파라미터)를 기준으로 맞춥니다.\n"
+  if (LAD.own !== false && !confirm("가장 최근에 PLC에서 읽은 래더(프로그램+파라미터)를 기준으로 맞춥니다.\n"
     + "필요하면 ST2_gxw에 ST2_PLCRead_날짜_시각.gxw를 새로 만들고, 래더 AI 작업본을 그 내용으로 다시 시작합니다.\n"
     + "지금 작업본은 work\\_backup 에 백업됩니다. PLC에는 쓰지 않습니다. 진행할까요?")) return;
   const b = $("#ladPlcBase"); b.disabled = true;
@@ -67,13 +109,13 @@ async function ladPlcBase() {
     $("#ladPlcOut").textContent = "PLC에서 읽은 프로그램 가져오는 중…";
     r = await call("ladder_plc_read");
   }
-  if (r.ok) r = await call("ladder_plc_base", true);
+  if (r.ok) r = await call("ladder_plc_base", LAD.own !== false);
   b.disabled = false;
   if (!r.ok) { $("#ladPlcOut").textContent = "⚠ " + r.msg; return; }
   $("#ladPlcOut").textContent = `본 파일: ${r.base}\n` + (r.log || []).join("\n")
     + (r.not_in_plc && r.not_in_plc.length ? `\n파일에만 있고 PLC에 없는 프로그램(그대로 둠): ${r.not_in_plc.join(", ")}` : "")
     + (r.work ? `\n작업본 다시 시작: ${r.work.work.join(", ")}` + (r.work.old_work_backup ? ` (이전 작업본 → ${r.work.old_work_backup})` : "") : "");
-  toast("PLC 기준 본 파일로 맞췄습니다", "ok");
+  toast(LAD.own !== false ? "PLC 기준 본 파일로 맞췄습니다" : "PLC에서 읽은 래더를 띄웠습니다", "ok");
   ladBaseInfo(); ladViewer(true);
 }
 async function ladOpen() {

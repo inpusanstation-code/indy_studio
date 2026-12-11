@@ -1175,6 +1175,14 @@ class Api:
         return r
 
     @_safe
+    def ladder_plc_select(self, plc_id):
+        """래더 탭에서 볼 PLC 바꾸기 (값 읽기·화면만, 쓰기 없음)"""
+        r = self._lvh().call("/api/plc/select", {"plc": str(plc_id or "")})
+        if not r.get("ok"):
+            r["msg"] = r.get("error") or r.get("msg") or "PLC 바꾸기 실패"
+        return r
+
+    @_safe
     def ladder_open_inbox(self):
         """GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더(ST2_gxw\\plc_read)를 탐색기로 연다"""
         import os

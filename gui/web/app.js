@@ -208,6 +208,7 @@ function buildConn() {
         <label>Index (듀얼암 0/1)<input data-k="index" type="number" min="0" max="1"></label>
         <label class="chk" title="끄면 이 앱은 이 로봇에 접속하지 않고, 이동·IO·HOME·정지·K2·신호 매핑 어느 것도 보내지 않습니다 (다른 팀 담당 로봇)"><input type="checkbox" data-k="enabled"> <b>이 PC에서 제어</b></label>
         <label class="chk" title="실제 컨트롤러에 접속하지 않고 이 앱 안의 가상 로봇으로 동작합니다. Indy 컨트롤러의 시뮬레이션 모드(파란불)와는 다릅니다."><input type="checkbox" data-k="simulation"> 가상 로봇 (앱 내부)</label>
+        <label class="chk" title="Studio를 켜면 이 로봇에 자동으로 연결합니다(연결만, 움직이지 않음). '이 PC에서 제어'가 켜진 로봇만. 켤 때 이미 켜져 있던 K2 JOB 요청은 실행하지 않습니다"><input type="checkbox" data-k="auto_connect"> 앱 시작 시 자동 연결</label>
       </div>
       <div class="row">
         <button class="btn" data-save="${rid}">저장</button>

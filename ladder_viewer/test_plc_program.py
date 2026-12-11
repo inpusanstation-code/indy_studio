@@ -124,11 +124,13 @@ def main():
     # 설정을 임시 폴더로
     ladder_tools.CFG_FILE = tmp / "ladder_tools.json"
     ladder_tools.CFG_FILE.write_text(json.dumps({"gxw_dir": str(gdir), "template": str(gdir / tmpl.name)}), "utf-8")
+    core.CFG_PATH = tmp / "config.json"          # 진짜 뷰어 설정은 건드리지 않음
     core.WORK = tmp / "work"
     core.WORK.mkdir()
     (core.WORK / "ST2_HS.txt").write_text("; 예전 작업본\nLD X10\nOUT Y20\n", encoding="utf-8")
-    plc_program._cfg = lambda: {"host": "127.0.0.1", "port": plc.port, "gxw_dir": gdir,
-                                "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
+    plc_program._cfg = lambda plc_id=None: {"id": "PLC30", "own": True, "host": "127.0.0.1", "port": plc.port,
+                                            "gxw_dir": gdir, "inbox": gdir / "plc_read",
+                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
 
     r = plc_program.read_plc()
     ps = r.pop("_progs")
@@ -189,8 +191,9 @@ def test_import(tmp: Path, tmpl: Path, changed: Path, qpa: bytes):
     plc_program.replace_param(changed, saved, qpa)          # 'GX Works2가 PLC에서 읽은 파일' = ALM 다름 + 파라미터 다름
     plc = FakePlc(None)
     ladder_tools.CFG_FILE.write_text(json.dumps({"gxw_dir": str(gdir), "template": str(gdir / tmpl.name)}), "utf-8")
-    plc_program._cfg = lambda: {"host": "127.0.0.1", "port": plc.port, "gxw_dir": gdir,
-                                "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
+    plc_program._cfg = lambda plc_id=None: {"id": "PLC30", "own": True, "host": "127.0.0.1", "port": plc.port,
+                                            "gxw_dir": gdir, "inbox": gdir / "plc_read",
+                                            "template": str(gdir / tmpl.name), "cpu": "Q03UDV"}
     try:
         plc_program.read_plc()
         raise AssertionError("C059인데 읽혔다")
@@ -210,6 +213,23 @@ def test_import(tmp: Path, tmpl: Path, changed: Path, qpa: bytes):
     except plc_program.PlcReadError as e:
         os_err = str(e)
     assert os_err and "plc_read" in os_err, os_err
+
+    # 다른 팀 PLC: 가져오기 → 보기용 기준만 (작업본·ST2 본 파일은 그대로)
+    other = tmp / "PLC_read" / "PLC40"
+    other.mkdir(parents=True)
+    shutil.copy2(tmpl, other / "ST3read.gxw")
+    before = ladder_tools.cfg()["template"]
+    plc_program._cfg = lambda plc_id=None: ({"id": "PLC40", "own": False, "host": "127.0.0.1", "port": plc.port,
+                                             "gxw_dir": gdir, "inbox": other, "template": before, "cpu": "Q03UDV"}
+                                            if plc_id == "PLC40" else {"id": "PLC30", "own": True, "host": "127.0.0.1",
+                                            "port": plc.port, "gxw_dir": gdir, "inbox": gdir / "plc_read",
+                                            "template": before, "cpu": "Q03UDV"})
+    r4 = plc_program.read_any("PLC40")
+    assert Path(r4["copy"]).parent == other and Path(r4["copy"]).name.startswith("PLC40_PLCRead_"), r4["copy"]
+    b4 = plc_program.make_base(plc_id="PLC40")
+    print("PLC40 보기:", b4["base"], b4["log"])
+    assert b4["base"] == r4["copy"] and ladder_tools.cfg()["template"] == before
+    assert not list(gdir.glob("PLC40*"))                    # ST2_gxw에는 아무것도 안 생김
 
 
 if __name__ == "__main__":

@@ -57,6 +57,10 @@ class State:
     def value_source(self):
         k = (self.cfg.get("values"), self.cfg.get("relay_path"), self.cfg.get("mc_host"), self.cfg.get("mc_port"))
         if k != self.values_key:
+            old = self.values
+            if old is not None and hasattr(old, "close"):     # 예전 MC 연결을 놓는다(포트 하나에 연결 하나)
+                with getattr(old, "lock", threading.Lock()):
+                    old.close()
             self.values = core.make_value_source(self.cfg)
             self.values_key = k
         return self.values
@@ -101,7 +105,7 @@ class H(BaseHTTPRequestHandler):
                     "name": src and src["name"], "loaded_at": src and src.get("loaded_at"),
                     "key": [str(S.src_key), [p["work"] for p in progs]],
                     "unknown": src["unknown"] if src else [], "programs": progs, "error": S.err,
-                    "comments": len(S.comments), "cfg": {k: S.cfg.get(k) for k in ("values", "relay_path", "mc_host", "mc_port", "comments")},
+                    "comments": len(S.comments), "cfg": {k: S.cfg.get(k) for k in ("values", "relay_path", "mc_host", "mc_port", "comments", "plc")},
                 })
             if u.path == "/api/ai/status":
                 return self._send(200, {"providers": ai.status(), "provider": S.cfg.get("ai_provider", "claude_cli"),
@@ -247,23 +251,63 @@ class H(BaseHTTPRequestHandler):
                 # PLC30에 들어 있는 프로그램·파라미터 읽기(MC 파일 읽기, 쓰기 없음) → 본 파일 맞추기
                 import contextlib
                 import ladder_tools
+                import plc_program
                 vs = S.values if isinstance(S.values, core.McSource) else None
                 try:
                     # 값 보기용 MC 연결이 같은 포트를 쥐고 있으면 놓고 읽는다(포트 하나에 연결 하나), 끝나면 다음 값 읽기 때 다시 연결
                     with (vs.lock if vs else contextlib.nullcontext()):
                         if vs:
                             vs.close()
-                        if u.path == "/api/plc/read":
+                        pid = (req.get("plc") or S.cfg.get("plc") or plc_program.OWN).upper()
+                        if pid == plc_program.OWN and u.path == "/api/plc/read":
                             res = ladder_tools.plc_read_local()
-                        else:
+                        elif pid == plc_program.OWN:
                             res = ladder_tools.plc_make_base_local(bool(req.get("start_work", True)))
+                        elif u.path == "/api/plc/read":
+                            res = plc_program.read_any(pid)
+                            res.pop("_progs", None)
+                        else:
+                            res = plc_program.make_base(plc_id=pid)
                     if u.path == "/api/plc/base":
-                        S.cfg["source"] = res["base"]                  # 뷰어도 PLC와 같은 본 파일을 보여 줌
+                        st = S.cfg.setdefault("plc_state", {}).setdefault(pid, {})
+                        st.update(base=res["base"], at=res.get("at", ""), source=res["base"])
+                        if pid == (S.cfg.get("plc") or plc_program.OWN).upper():
+                            S.cfg["source"] = res["base"]              # 뷰어도 PLC와 같은 본 파일을 보여 줌
+                            S.src_key = None
                         core.save_cfg(S.cfg)
-                        S.src_key = None
                     return self._send(200, {"ok": True, **res})
-                except ladder_tools.ToolError as e:
+                except (ladder_tools.ToolError, plc_program.PlcReadError) as e:
                     return self._send(200, {"ok": False, "error": str(e)})
+            if u.path == "/api/plc/select":
+                # 볼 PLC 바꾸기: 값 읽기(MC, 읽기만)와 화면에 띄울 래더를 그 PLC 것으로. ST2가 아닌 PLC는 보기만
+                import plc_program
+                try:
+                    p = plc_program.plc_info(req.get("plc"))
+                except plc_program.PlcReadError as e:
+                    return self._send(200, {"ok": False, "error": str(e)})
+                with S.lock:
+                    cur = (S.cfg.get("plc") or plc_program.OWN).upper()
+                    states = S.cfg.setdefault("plc_state", {})
+                    states.setdefault(cur, {}).update(source=S.cfg.get("source", ""), comments=S.cfg.get("comments", ""))
+                    st = states.get(p["id"], {})
+                    S.cfg["plc"] = p["id"]
+                    S.cfg["mc_host"] = p["host"]
+                    S.cfg["mc_port"] = int(p.get("port") or 0)
+                    S.cfg["values"] = "mc" if p.get("port") else "off"
+                    if p.get("own"):
+                        S.cfg["source"] = st.get("source") or core.DEFAULT_CFG["source"]
+                        S.cfg["comments"] = st.get("comments") or core.DEFAULT_CFG["comments"]
+                    else:
+                        empty = plc_program.inbox(p["id"])
+                        empty.mkdir(parents=True, exist_ok=True)
+                        src = st.get("base") or ""
+                        S.cfg["source"] = src if src and Path(src).exists() else str(empty)
+                        S.cfg["comments"] = ""
+                    core.save_cfg(S.cfg)
+                    S.src_key = None
+                    S.com_key = None
+                return self._send(200, {"ok": True, "plc": p["id"], "source": S.cfg["source"],
+                                        "has_ladder": S.cfg["source"].lower().endswith(".gxw") or bool(p.get("own"))})
             if u.path == "/api/reveal":
                 target = {"out": core.OUT, "work": core.WORK}.get(req.get("what"), core.BASE)
                 target.mkdir(exist_ok=True)
@@ -331,7 +375,12 @@ def pick_file() -> str:
 def main():
     core._utf8()
     port = int(S.cfg.get("port", 8780))
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    ThreadingHTTPServer.allow_reuse_address = False      # Windows에서는 True면 같은 포트에 서버가 둘 뜬다
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    except OSError as e:
+        print(f"포트 {port}를 이미 쓰는 중입니다 (뷰어가 이미 켜져 있음): {e}")
+        sys.exit(3)
     url = f"http://127.0.0.1:{port}/"
     print(f"ST2 래더 뷰어: {url}  (이 창을 닫으면 꺼집니다)")
     if "--no-browser" not in sys.argv:

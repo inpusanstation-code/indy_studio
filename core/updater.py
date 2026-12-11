@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
+
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0     # 콘솔 없이 켠 Studio에서 git 창이 번쩍이지 않게
 
 BASE = Path(__file__).resolve().parent.parent
 REPO = "inpusanstation-code/indy_studio"
@@ -69,7 +72,7 @@ def check() -> dict:
     cur = _state().get("sha", "")
     if _is_git():
         try:
-            cur = subprocess.run(["git", "-C", str(BASE), "rev-parse", "HEAD"], capture_output=True, text=True,
+            cur = subprocess.run(["git", "-C", str(BASE), "rev-parse", "HEAD"], capture_output=True, text=True, creationflags=_NO_WINDOW,
                                  timeout=10).stdout.strip()
         except Exception:  # noqa: BLE001
             pass
@@ -126,7 +129,7 @@ def preview() -> dict:
 
 def apply() -> dict:
     if _is_git():
-        r = subprocess.run(["git", "-C", str(BASE), "pull", "--ff-only", "origin", BRANCH], capture_output=True,
+        r = subprocess.run(["git", "-C", str(BASE), "pull", "--ff-only", "origin", BRANCH], capture_output=True, creationflags=_NO_WINDOW,
                            text=True, timeout=120)
         ok = r.returncode == 0
         return {"ok": ok, "msg": ("받았습니다. Studio를 다시 켜 주세요. " if ok else "git pull 실패: ") +

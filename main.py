@@ -18,6 +18,37 @@ import time
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
+
+def _no_console_setup():
+    """pythonw(콘솔 창 없음)로 켜졌을 때: 출력은 logs/studio_console.log 로 보내고,
+    시작하다 죽으면 그 원인을 메시지 창으로 보여 준다(창이 없어서 아무 일도 없는 것처럼 보이지 않게)."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    d = os.path.join(BASE, "logs")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "studio_console.log")
+    try:
+        if os.path.getsize(path) > 5_000_000:          # 너무 커지면 한 번 비운다
+            os.replace(path, path + ".old")
+    except OSError:
+        pass
+    f = open(path, "a", encoding="utf-8", buffering=1)
+    f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 시작 (콘솔 없이) =====\n")
+    sys.stdout = sys.stderr = f
+
+    def hook(tp, val, tb):
+        import traceback
+        traceback.print_exception(tp, val, tb, file=f)
+        f.flush()
+        if os.name == "nt":
+            import ctypes
+            msg = f"Indy Studio가 오류로 꺼졌습니다.\n\n{tp.__name__}: {val}\n\n자세한 내용: {path}\n(콘솔로 보려면 run_console.bat)"
+            ctypes.windll.user32.MessageBoxW(None, msg, "Indy Studio 오류", 0x10)
+    sys.excepthook = hook
+
+
+_no_console_setup()
+
 from core.manager import RobotManager  # noqa: E402
 from gui.api import Api  # noqa: E402
 
@@ -57,6 +88,8 @@ def main():
             r.cfg.simulation = True
     api = Api(mgr)
     _install_close_handler(mgr)
+    import threading
+    threading.Thread(target=mgr.auto_connect_all, daemon=True, name="auto_connect").start()   # 연결만 (움직이지 않음)
     if not args.sim:
         from plc.hmi_relay import start as start_hmi_relay   # ST2 HMI(.36) 로 PLC30 값 보내기 (읽기 전용)
         start_hmi_relay(mgr, BASE)

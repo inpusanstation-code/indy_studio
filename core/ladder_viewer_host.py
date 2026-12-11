@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -18,6 +19,7 @@ from core.ladder_chat import _NO_WINDOW, _python, load_cfg, viewer_dir
 class LadderViewerHost:
     def __init__(self):
         self.proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()        # 화면 여러 곳에서 동시에 불러도 서버는 하나만
 
     # ------------------------------------------------------------ 위치
     def _dir(self) -> Path:
@@ -42,6 +44,10 @@ class LadderViewerHost:
             return False
 
     def ensure(self, wait: float = 15.0) -> dict:
+        with self._lock:
+            return self._ensure(wait)
+
+    def _ensure(self, wait: float) -> dict:
         if self.alive():
             return {"ok": True, "url": self.url(), "started": False}
         v = self._dir()

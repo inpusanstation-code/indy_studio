@@ -31,6 +31,18 @@ if not defined PY (
     )
 )
 
+rem ---- 3) 콘솔 창 없이 켜기 (로그는 앱 안 로그 창 + logs\studio_console.log) ----
+rem      콘솔로 보고 싶으면 run_console.bat (또는 set STUDIO_CONSOLE=1)
+set "PYW="
+if not defined STUDIO_CONSOLE (
+    for /f "usebackq delims=" %%i in (`%PY% -c "import sys,os;p=os.path.join(os.path.dirname(sys.executable),'pythonw.exe');print(p if os.path.exists(p) else '')"`) do set "PYW=%%i"
+)
+if defined PYW (
+    start "" "%PYW%" main.py %*
+    endlocal
+    exit /b 0
+)
+
 echo [실행] %PY% main.py %*
 %PY% main.py %*
 if errorlevel 1 (

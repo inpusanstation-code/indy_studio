@@ -121,6 +121,17 @@ class RobotManager:
             LOG.error(rid, msg)
         return ok, msg
 
+    def auto_connect_all(self) -> list:
+        """앱 시작 때 '자동 연결'이 켜진 로봇에 연결만 한다. 이동·HOME·프로그램은 하지 않는다.
+        K2 JOB 요청은 원래대로 엣지로만 받으므로, 시작 때 이미 켜져 있던 요청은 실행되지 않는다."""
+        out = []
+        for rid, r in self.robots.items():
+            if r.cfg.enabled and getattr(r.cfg, "auto_connect", False) and not r.connected:
+                ok, msg = self.connect(rid)
+                LOG.info(rid, f"앱 시작 자동 연결: {'성공' if ok else '실패 - ' + msg}")
+                out.append((rid, ok, msg))
+        return out
+
     def disconnect(self, rid):
         self.jogs[rid].stop()
         self.runners[rid].stop()

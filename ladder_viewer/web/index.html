@@ -28,8 +28,11 @@
   .rung { background:var(--card); border:1px solid var(--bd); border-left:4px solid transparent; border-radius:6px; margin-bottom:8px; padding:6px 8px; display:flex; gap:10px; }
   .rung.changed { border-left-color:var(--chg); background:#fffbeb; }
   .rung .no { width:46px; flex:none; text-align:right; color:var(--muted); font-family:Consolas,monospace; padding-top:22px; }
-  .rung .body { flex:none; max-width:calc(100vw - 420px); overflow-x:auto; }
-  .rung .side { flex:1; min-width:280px; border-left:1px dashed var(--bd); padding-left:10px; font-size:12.5px; color:#374151; }
+  .rung .body { flex:1 1 0; min-width:0; overflow-x:auto; }
+  .rung .side { flex:0 0 clamp(220px, 30%, 380px); border-left:1px dashed var(--bd); padding-left:10px; font-size:12.5px; color:#374151; }
+  .zoom { display:inline-flex; align-items:center; gap:2px; }
+  .zoom button { min-width:28px; padding:2px 6px !important; }
+  .zoom span { font-size:12px; color:var(--muted); min-width:56px; text-align:center; }
   .rung .side.hide { display:none; }
   .rung .ex { white-space:pre-wrap; }
   .rung .ttl { font-weight:bold; font-size:13.5px; color:#111827; margin-bottom:3px; }
@@ -80,6 +83,7 @@
   <label><input type="checkbox" id="onlyChg"> 바뀐 회로만</label>
   <label><input type="checkbox" id="showEx" checked> 해설</label>
   <button id="btnAsk">AI에게 묻기</button>
+  <span class="zoom" title="래더 크기: [맞춤]은 창 폭에 맞춰 다 보이게. Ctrl+마우스 휠로도 확대·축소"><button id="zOut">－</button><span id="zTxt">맞춤</span><button id="zIn">＋</button><button id="zFit">맞춤</button></span>
   <input id="q" placeholder="디바이스·코멘트 찾기 (예: X10, D200, 스토퍼)" size="30">
   <span id="msg"></span>
 </div>
@@ -170,7 +174,13 @@ async function loadState(force) {
 }
 
 async function loadProgram() {
-  if (!PROG) { $('#main').innerHTML = '<p>프로그램이 없습니다. [열기…]로 .gxw를 고르세요.</p>'; return; }
+  if (!PROG) {
+    const p = ST && ST.cfg && ST.cfg.plc;
+    $('#main').innerHTML = (p && p !== 'PLC30')
+      ? `<p>${esc(p)} 래더를 아직 안 가져왔습니다.</p><p>GX Works2에서 ${esc(p)}에 연결해 [온라인]→[PLC 읽기]로 읽고 .gxw로 저장한 뒤 Studio [래더] 탭의 가져오기 버튼을 누르세요. (보기만 하고 PLC에 쓰지 않습니다)</p>`
+      : '<p>프로그램이 없습니다. [열기…]로 .gxw를 고르세요.</p>';
+    return;
+  }
   const y = window.scrollY;
   DATA = await api(`/api/program?name=${encodeURIComponent(PROG)}&view=${VIEW}`);
   if (DATA.error) { msg(DATA.error, true); return; }
@@ -258,7 +268,7 @@ function drawRung(r) {
   const first = r.ins[r.first];
   if (r.kind === 'note') return `<div style="color:var(--note);font-weight:bold;padding:6px 0">* ${esc((first.ops[0] || '').replace(/^"|"$/g, ''))}</div>`;
   if (r.kind === 'label') return `<div style="font-weight:bold;padding:6px 0">${esc(first.op)}</div>`;
-  if (r.kind === 'end') return `<svg width="${X0 + CW * 2 + 80}" height="40">${ln(X0, 0, X0, 40)}${ln(X0, 20, X0 + CW * 2, 20)}${txt(X0 + CW * 2 + 30, 25, '[END]', {bold:true})}</svg>`;
+  if (r.kind === 'end') return svgTag(X0 + CW * 2 + 80, 40, `${ln(X0, 0, X0, 40)}${ln(X0, 20, X0 + CW * 2, 20)}${txt(X0 + CW * 2 + 30, 25, '[END]', {bold:true})}`);
   const W = X0 + COLS * CW + COILW + 14, Hh = r.rows * RH + 6;
   let s = '';
   const wy = y => y * RH + 30;
@@ -315,8 +325,47 @@ function drawRung(r) {
       }
     }
   }
-  return `<svg width="${W}" height="${Hh}">${s}</svg>`;
+  return svgTag(W, Hh, s);
 }
+
+// ---------- 크기: ZOOM 0 = 맞춤(창 폭에 맞춰 줄임, 원래 크기보다 크게는 안 함), 그 밖 = 배율(가로 스크롤)
+let ZOOM = parseFloat(localStorage.getItem('ladZoom') || '0') || 0;
+function svgStyle(w, h) {
+  return ZOOM ? `width="${Math.round(w * ZOOM)}" height="${Math.round(h * ZOOM)}"`
+              : `style="width:100%;max-width:${w}px;height:auto"`;
+}
+function svgTag(w, h, inner) {
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMinYMin meet" data-w="${w}" data-h="${h}" ${svgStyle(w, h)}>${inner}</svg>`;
+}
+function applyZoom() {
+  for (const g of document.querySelectorAll('#main svg[data-w]')) {
+    const w = +g.dataset.w, h = +g.dataset.h;
+    g.removeAttribute('style'); g.removeAttribute('width'); g.removeAttribute('height');
+    if (ZOOM) { g.setAttribute('width', Math.round(w * ZOOM)); g.setAttribute('height', Math.round(h * ZOOM)); }
+    else g.setAttribute('style', `width:100%;max-width:${w}px;height:auto`);
+  }
+  $('#zTxt').textContent = ZOOM ? Math.round(ZOOM * 100) + '%' : '맞춤';
+  localStorage.setItem('ladZoom', String(ZOOM));
+}
+function fitScale() {            // 맞춤일 때 지금 보이는 배율 (첫 회로 기준)
+  const g = document.querySelector('#main svg[data-w]');
+  return g ? Math.min(1, g.getBoundingClientRect().width / +g.dataset.w) : 1;
+}
+function zoomBy(f) {
+  const cur = ZOOM || fitScale();
+  ZOOM = Math.max(0.3, Math.min(3, Math.round(cur * f * 20) / 20));
+  applyZoom();
+}
+setTimeout(() => {
+  $('#zIn').onclick = () => zoomBy(1.2);
+  $('#zOut').onclick = () => zoomBy(1 / 1.2);
+  $('#zFit').onclick = () => { ZOOM = 0; applyZoom(); };
+  $('#zTxt').textContent = ZOOM ? Math.round(ZOOM * 100) + '%' : '맞춤';
+  window.addEventListener('wheel', e => {
+    if (!e.ctrlKey || !e.target.closest('#main')) return;
+    e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+  }, { passive: false });
+}, 0);
 
 // ---------- PLC 값
 let polling = false;

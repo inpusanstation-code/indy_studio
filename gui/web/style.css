@@ -266,12 +266,16 @@ html{color-scheme:dark}
 .lad-err { align-self: flex-start; color: var(--warn, #e66); border: 1px solid var(--warn, #e66); }
 #tab-ladder .col { display: flex; flex-direction: column; gap: 6px; }
 /* 래더 탭: 뷰어(왼쪽) + AI(오른쪽) */
-.lad-split { display: flex; gap: 10px; align-items: stretch; }
-.lad-view { flex: 3; min-width: 0; display: flex; flex-direction: column; }
+.lad-split { display: flex; gap: 0; align-items: stretch; }
+.lad-view { flex: 0 0 62%; min-width: 240px; display: flex; flex-direction: column; }
+.lad-gutter { flex: 0 0 10px; cursor: col-resize; margin: 0 2px; border-radius: 4px; background: transparent; position: relative; }
+.lad-gutter::after { content: ""; position: absolute; left: 4px; top: 30%; bottom: 30%; width: 2px; background: var(--line, #555); border-radius: 1px; }
+.lad-gutter:hover::after, .lad-gutter.drag::after { background: var(--accent, #4a8cff); width: 3px; }
+.lad-split.dragging iframe { pointer-events: none; }
 .lad-view iframe { width: 100%; height: 74vh; border: 1px solid var(--line, #444); border-radius: 6px; background: #fff; }
-.lad-split .lad-panel { flex: 2; min-width: 340px; }
+.lad-split .lad-panel { flex: 1 1 0; min-width: 260px; }
 .lad-split .lad-log { height: 44vh; }
 .lad-plc-out { white-space: pre-wrap; max-height: 22vh; overflow-y: auto; margin-top: 6px; }
 .lad-plc-out:empty { display: none; }
 .lad-ok { color: var(--ok, #4c4); } .lad-bad { color: var(--warn, #e66); }
-@media (max-width: 1300px) { .lad-split { flex-direction: column; } .lad-split .lad-panel { min-width: 0; } }
+@media (max-width: 900px) { .lad-split { flex-direction: column; } .lad-view { flex-basis: auto !important; } .lad-gutter { display: none; } .lad-split .lad-panel { min-width: 0; } }

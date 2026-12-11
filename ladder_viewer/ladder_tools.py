@@ -307,6 +307,9 @@ def read_plc(devices: list[str]) -> dict:
     vals, how = None, ""
     try:
         import urllib.request
+        with urllib.request.urlopen(c["viewer_url"] + "/api/state", timeout=3) as r:      # 뷰어가 다른 PLC를 보고 있으면 거치지 않음
+            if json.loads(r.read().decode("utf-8")).get("cfg", {}).get("mc_host") not in (None, "192.168.3.30"):
+                raise RuntimeError("뷰어가 다른 PLC를 보는 중")
         req = urllib.request.Request(c["viewer_url"] + "/api/values", data=json.dumps({"devs": devs}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(req, timeout=4) as r:
@@ -316,9 +319,13 @@ def read_plc(devices: list[str]) -> dict:
     except Exception:  # noqa: BLE001
         pass
     if vals is None:
-        vc = core.load_cfg()
-        src = core.McSource(vc.get("mc_host", "192.168.3.30"), int(vc.get("mc_port", 5100)))
-        vals, how = src.read(devs), f"MC 직접 읽기 {vc.get('mc_host')}:{vc.get('mc_port')}"
+        import plc_program
+        p30 = plc_program.plc_info(plc_program.OWN)           # 뷰어가 다른 PLC를 골라 놓아도 AI는 PLC30만
+        src = core.McSource(p30["host"], int(p30["port"]))
+        try:
+            vals, how = src.read(devs), f"MC 직접 읽기 {p30['host']}:{p30['port']}"
+        finally:
+            src.close()
     try:
         import explain_ko
         enums = explain_ko.ENUMS
@@ -354,19 +361,19 @@ def _via_viewer(path: str, body: dict) -> dict | None:
 
 def plc_read() -> dict:
     """PLC30 프로그램 메모리의 프로그램·파라미터를 읽어(MC 파일 읽기) 본 파일과 비교한다. PLC에 쓰지 않는다."""
-    return _via_viewer("/api/plc/read", {}) or plc_read_local()
+    return _via_viewer("/api/plc/read", {"plc": "PLC30"}) or plc_read_local()
 
 
 def plc_make_base(start_work: bool = True) -> dict:
     """가장 최근에 PLC에서 읽은 것과 똑같은 .gxw를 본 파일로 정한다(다르면 ST2_PLCRead_날짜_시각.gxw를 새로 만듦).
     start_work=true면 작업본도 그 본 파일 내용으로 다시 시작(이전 작업본은 work\\_backup)."""
-    return _via_viewer("/api/plc/base", {"start_work": start_work}) or plc_make_base_local(start_work)
+    return _via_viewer("/api/plc/base", {"start_work": start_work, "plc": "PLC30"}) or plc_make_base_local(start_work)
 
 
 def plc_read_local() -> dict:
     import plc_program
     try:
-        r = plc_program.read_any()          # MC 파일 읽기, 안 되면 GX Works2로 읽어 plc_read\\ 에 저장한 .gxw
+        r = plc_program.read_any(plc_program.OWN)          # MC 파일 읽기, 안 되면 GX Works2로 읽어 plc_read\\ 에 저장한 .gxw
     except plc_program.PlcReadError as e:
         raise ToolError(str(e))
     progs = r.pop("_progs")
@@ -385,7 +392,7 @@ def plc_read_local() -> dict:
 def plc_make_base_local(start_work: bool = True) -> dict:
     import plc_program
     try:
-        b = plc_program.make_base()
+        b = plc_program.make_base(plc_id=plc_program.OWN)
         if start_work:
             b["work"] = plc_program.start_work(b["base"])
     except plc_program.PlcReadError as e:

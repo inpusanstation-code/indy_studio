@@ -525,14 +525,15 @@
     <section class="tab" id="tab-ladder">
       <div class="panel lad-plc">
         <div class="row wrap">
-          <b>기준 = PLC30에 지금 들어 있는 래더</b>
+          <label class="small">PLC <select id="ladPlc" title="볼 PLC. ST2(PLC30)만 래더 AI로 고칠 수 있고, 다른 팀 PLC는 값 읽기·PLC 읽기 파일 보기만 합니다(쓰기 없음)"></select></label>
+          <b id="ladPlcTitle">기준 = PLC30에 지금 들어 있는 래더</b>
           <button class="btn" id="ladPlcRead" title="PLC30에 들어 있는 프로그램·파라미터를 가져와 지금 본 파일과 비교합니다. PLC30은 MC로 프로그램을 내주지 않아, GX Works2 [PLC 읽기] 후 plc_read 폴더에 저장한 가장 새 .gxw를 씁니다. PLC에는 쓰지 않습니다">PLC에서 읽어 비교</button>
           <button class="btn" id="ladInbox" title="GX Works2로 PLC 읽기 한 .gxw를 저장할 폴더">plc_read 폴더</button>
           <button class="btn primary" id="ladPlcBase" title="PLC에서 읽은 것과 똑같은 .gxw(프로그램+파라미터)를 본 파일로 정하고, 작업본을 거기서 다시 시작합니다(이전 작업본은 백업)">PLC 기준으로 맞추기</button>
           <button class="btn" id="ladViewReload" title="래더 뷰어 화면 새로 고침">뷰어 새로 고침</button>
           <span class="note" id="ladBase"></span>
         </div>
-        <div class="note">PLC 읽기: GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 D:\HSJ\Project\ST2_gxw\plc_read\ 에 영문 이름 .gxw로 저장 → [PLC 기준으로 맞추기]. 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다.</div>
+        <div class="note" id="ladHow">PLC 읽기: GX Works2 [온라인]→[PLC 읽기](파라미터+프로그램)→[다른 이름으로 저장]으로 D:\HSJ\Project\ST2_gxw\plc_read\ 에 영문 이름 .gxw로 저장 → [PLC 기준으로 맞추기]. 이후 만드는 .gxw는 그 파일의 파라미터(이더넷 포트 등)를 그대로 씁니다.</div>
         <div class="lad-plc-out note" id="ladPlcOut"></div>
       </div>
       <div class="lad-split">
@@ -540,6 +541,7 @@
           <iframe id="ladFrame" title="래더 뷰어"></iframe>
           <div class="note" id="ladViewMsg"></div>
         </div>
+        <div class="lad-gutter" id="ladGutter" title="끌어서 뷰어와 AI 창 비율 조절 (두 번 누르면 처음 비율)"></div>
         <div class="panel lad-panel">
           <h3>래더 AI <small>말하면 작업본을 고치고 → 시뮬레이터 시험 → 본 파일(PLC와 같은 것)에 바뀐 프로그램만 넣은 새 .gxw. PLC에는 쓰지 않습니다</small></h3>
           <div class="row wrap">
