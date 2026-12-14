@@ -57,7 +57,7 @@ def dry_run(robot, commands: List[dict]) -> dict:
         bad = not rep["items"][i]["ok"]
         if typ in ("movej", "home", "via"):
             if typ == "via":
-                segs = [(list(x), robot.cfg.home_via_vel, "via") for x in robot.via_plan(c.get("dir", "in"), q, c.get("near"), c.get("set", "@home"))]
+                segs = [(list(x), robot.via_speed(c.get("set", "@home"))[0], "via") for x in robot.via_plan(c.get("dir", "in"), q, c.get("near"), c.get("set", "@home"))]
             elif typ == "home":
                 segs = [(list(x), robot.cfg.home_via_vel, "movej") for x in robot.home_via_plan(q)]
                 segs.append((list(robot.cfg.home_jpos), robot.cfg.home_vel, "movej"))

@@ -51,8 +51,8 @@ ST3_CMDS = ("start", "reset", "estop", "product", "inspect", "inspect_mode", "ma
             "robot_safe_confirm", "manual")
 STATIONS = ("st1", "st2", "st3")
 
-DEFAULT_URLS = {"st1": "http://127.0.0.1:8100", "st2": "http://192.168.3.36:8102", "st3": "http://192.168.3.181:8080"}
-ST3_ALTS = ["http://192.168.3.181:8080", "http://192.168.3.41:8080"]   # ST3 Gateway 가 있을 수 있는 PC (앞쪽 우선). 안 읽히면 다음 주소로
+DEFAULT_URLS = {"st1": "http://127.0.0.1:8100", "st2": "http://192.168.3.36:8102", "st3": "http://192.168.3.41:8080"}
+ST3_ALTS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://192.168.3.42:8080"]   # ST3 Gateway 가 있을 수 있는 PC (앞쪽 우선). 안 읽히면 다음 주소로
 FAKE_URLS = {"st1": "http://127.0.0.1:18100", "st2": "http://127.0.0.1:18102", "st3": "http://127.0.0.1:18080"}
 
 
@@ -495,7 +495,7 @@ class LineAPI:
         self.log("── 처음 상태로 되돌리기 (지금: %s)" % self.snapshot(), "s")
         self.check(lambda: st1.ok, "ST1 값 읽힘 (안 되면 통합 HMI의 PLC10 연결 확인)")
         self.check(lambda: st2.ok, "ST2 값 읽힘 (안 되면 ST2 PC .36의 웹 HMI 8102 확인)")
-        self.check(lambda: st3.ok, "ST3 값 읽힘 (안 되면 ST3 Gateway .181:8080 확인)")
+        self.check(lambda: st3.ok, "ST3 값 읽힘 (안 되면 ST3 Gateway .41/.181/.42:8080 확인)")
         clean = (st1.step == 1010 and st1.status in (0, 5) and not st1.auto and st2.step == 0 and not st2.control
                  and not st2.stop_req and st3.ready and not st3.running and not st3.estop_on and not st3.hold)
         self.confirm(ask + (" 세 역은 이미 처음 상태입니다." if clean else " 남은 단계·정지·이상을 지우고 원점으로 돌립니다.") +

@@ -240,6 +240,12 @@ html{color-scheme:dark}
 
 /* 비전 탭 */
 .vis-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
+/* 왼쪽(카메라 화면)은 오른쪽을 내려도 따라옴 */
+.vis-grid > .panel:first-child { position: sticky; top: 0; max-height: calc(100vh - 24px); overflow: auto; }
+.vis-tabs { display: flex; margin-bottom: 10px; }
+.vis-tabs button { flex: 1; font-size: 14px; padding: 8px 6px; }
+.vis-tabs button.on { background: var(--acc); color: #fff; font-weight: bold; }
+[data-vtab].vt-off { display: none !important; }
 @media (max-width: 1100px) { .vis-grid { grid-template-columns: 1fr; } }
 .vis-stage { position: relative; margin: 0 auto; background: #0b0e11; border: 1px solid var(--line); border-radius: 6px; min-height: 240px; user-select: none; }
 .vis-stage img { display: block; width: 100%; border-radius: 6px; }
@@ -247,6 +253,24 @@ html{color-scheme:dark}
 .vis-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 .vis-stage.zoompick canvas { cursor: zoom-in; }
 .vis-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); pointer-events: none; text-align: center; padding: 20px; }
+.vis-guide { border: 1px solid var(--acc); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+.vis-guide-how { margin: 4px 0 6px 18px; padding: 0; }
+.vg-step { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line, #333); }
+.vg-step .vs-mark { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--dim, #666); margin-top: 2px; }
+.vg-step.done .vs-mark { background: var(--ok); border-color: var(--ok); }
+.vg-step.now { background: rgba(80, 160, 255, .08); }
+.vg-step.now .vs-mark { border-color: var(--acc); }
+.vg-step .row { margin: 4px 0 0; }
+.panel.vis-work > #visNow { display: none; }
+.vg-auto { border: 1px solid var(--acc); border-radius: 6px; padding: 8px 10px; margin: 6px 0 10px; background: var(--panel2); }
+.vg-auto pre { margin: 6px 0 0; white-space: pre-wrap; max-height: 200px; overflow: auto; }
+.vis-guide .row { margin: 4px 0; }
+.vis-ds { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; max-height: 420px; overflow-y: auto; margin-top: 6px; }
+.vis-ds figure { margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--panel2); cursor: zoom-in; }
+.vis-ds figure.nolabel { opacity: .55; }
+.vis-ds figure:hover { border-color: var(--acc); }
+.vis-ds img { display: block; width: 100%; border-radius: 4px; min-height: 60px; background: #0b0e11; }
+.vis-ds figcaption { font-size: 11px; margin-top: 3px; line-height: 1.35; }
 .vis-refs-wrap { margin: 8px 0; }
 .vis-refs { display: flex; gap: 8px; overflow-x: auto; padding: 6px 0; }
 .vis-refs figure { margin: 0; flex: none; cursor: zoom-in; border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--panel2); }
@@ -257,6 +281,14 @@ html{color-scheme:dark}
 .vis-modal[hidden] { display: none; }
 .vis-modal-box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-width: 94vw; max-height: 94vh; cursor: default; }
 .vis-modal-box img { display: block; max-width: 92vw; max-height: 84vh; margin-top: 8px; border-radius: 4px; }
+.vis-stage-h { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.vis-stage-h small { color: var(--dim); }
+.vis-stage-h span { margin-left: auto; font-size: 12px; color: var(--dim); }
+.vis-stage-h span.ok { color: var(--ok); }
+.vis-bars { display: grid; grid-template-columns: auto auto 1fr auto; gap: 4px 8px; align-items: center; margin: 6px 0; }
+.vis-bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; min-width: 80px; }
+.vis-bar i { display: block; height: 100%; background: var(--acc); }
+.vis-bar i.full { background: var(--ok); }
 .vis-now { border: 2px solid var(--acc); border-radius: 8px; padding: 10px 12px; margin: 6px 0 10px; font-size: 15px; }
 .vis-now b { color: var(--acc); }
 .vis-now.done { border-color: var(--ok); }

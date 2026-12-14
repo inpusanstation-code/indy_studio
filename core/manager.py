@@ -43,8 +43,13 @@ class RobotManager:
         self.shared_release_reason: Dict[str, str] = {}
         for rc in self.settings.data.robots:
             self._make(rc)
-        from .vision import Vision
+        from .vision import Vision, work_camera_folder
         self.vision = Vision()
+        try:                                     # 작업 자리 카메라 (두 번째 USB 카메라): 기준 사진·네모 따로, 검사(CHECK)에는 안 씀
+            self.vision2 = Vision(work_camera_folder())
+        except Exception as e:
+            self.vision2 = None
+            LOG.warn("VISION", f"작업 자리 카메라 준비 실패: {e}")
         self.router = SignalRouter(self)
         self.k2 = K2JobGateway(self)
         try:                                     # 비전 화면을 ST2 웹 HMI·통합 HMI 로 (127.0.0.1:8103, 읽기 전용)
@@ -81,6 +86,35 @@ class RobotManager:
         self.jogs[rc.rid] = JogController(r)
         self.runners[rc.rid] = ProgramRunner(
             r, plc_write=self._plc_write, plc_read=self._plc_read, feedback=self.feedback)
+        self.runners[rc.rid].guide = self._vision_guide
+
+    def guide_calibrate(self, rid):
+        """놓는 위치 보정 캘리브레이션: 지금 자세에서 X·Y 몇 mm, 툴 몇 ° 를 저속으로 움직여 보고 제자리로 (사람이 지켜볼 때만)"""
+        v = getattr(self, "vision2", None)
+        if v is None:
+            raise ValueError("작업 자리 카메라가 없습니다")
+        r = self.robots.get(rid)
+        if r is None or not r.connected:
+            raise ValueError(f"{rid} 로봇이 연결돼 있지 않습니다")
+        if r.owner or self.runners[rid].running:
+            raise ValueError(f"{rid} 로봇이 다른 동작 중입니다 ({r.owner or '프로그램'})")
+        ev = threading.Event()
+        r.add_abort_hook(ev.set)
+        r.owner = "vision_guide"
+        try:
+            return v.guide_calibrate(r, ev)
+        except Exception:
+            r.stop()
+            raise
+        finally:
+            r.owner = None
+            r.remove_abort_hook(ev.set)
+
+    def _vision_guide(self, robot, abort):
+        v = getattr(self, "vision2", None)
+        if v is None:
+            raise RuntimeError("놓는 위치 보정: 작업 자리 카메라가 없습니다")
+        return v.guide_run(robot, abort)
 
     # ------------------------------------------------------------ 설정 반영
     def apply_robot_config(self, rid: str, d: dict) -> Tuple[bool, str]:
@@ -466,3 +500,5 @@ class RobotManager:
             self.robots[rid].disconnect()
         self.plc.close_all()
         self.vision.stop()
+        if getattr(self, "vision2", None):
+            self.vision2.stop()

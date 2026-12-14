@@ -198,8 +198,9 @@ def validate_program(robot: RobotController, cmds: List[dict], plc_ok: bool = Tr
             else:
                 from .safety import Check
                 chk = Check()
+                vv, va = robot.via_speed(c.get("set", "@home"))
                 for via in robot.via_plan(c.get("dir", "in"), q, c.get("near"), c.get("set", "@home")):
-                    chk = v.check_movej(q, via, robot.cfg.home_via_vel, robot.cfg.home_via_acc)
+                    chk = v.check_movej(q, via, vv, va)
                     if not chk.ok:
                         break
                     q = chk.end_q if chk.end_q is not None else via
@@ -232,6 +233,8 @@ class ProgramRunner:
         self.plc_write = plc_write
         self.plc_read = plc_read
         self.feedback = feedback or (lambda rid, state: None)
+        self.guide = None                 # 놓는 위치 카메라 보정: fn(robot, abort) → {"dx","dy","dth"} (manager 가 넣음)
+        self._goff = {}
         self._abort = threading.Event()
         self._pause = threading.Event()   # 일시정지 (PLC 정지 버튼 등): 움직임은 감속 정지, 풀리면 같은 명령부터 이어감
         self._thread: Optional[threading.Thread] = None
@@ -323,6 +326,7 @@ class ProgramRunner:
     def _run(self, name, cmds, loop):
         r = self.robot
         LOG.info(r.rid, f"프로그램 '{name}' 시작{' (반복)' if loop else ''}")
+        self._goff = {}
         self.feedback(r.rid, "busy")
         err = ""
         try:
@@ -368,7 +372,20 @@ class ProgramRunner:
         if t == "movej":
             return self._move(lambda ab: r.movej(c["jpos"], c.get("vel"), c.get("acc"), ab))
         if t == "movel":
-            return self._move(lambda ab: r.movel(c["tpos"], c.get("vel"), c.get("acc"), ab))
+            tp = c["tpos"]
+            off = self._goff.get(c.get("guide")) if c.get("guide") else None
+            if off:
+                from .vision_guide import shifted
+                tp = shifted(tp, off["dx"], off["dy"], off["dth"])
+            return self._move(lambda ab: r.movel(tp, c.get("vel"), c.get("acc"), ab))
+        if t == "vision_guide":
+            if not self.guide:
+                return False, "놓는 위치 카메라 보정을 쓸 수 없습니다 (작업 자리 카메라 없음)"
+            try:
+                self._goff[c["point"]] = self.guide(r, _Trip(self._abort, self._pause))
+            except Exception as e:
+                return False, str(e)
+            return True, ""
         if t == "home":
             return self._move(lambda ab: r.go_home(ab))          # 경유점 설정 시 거쳐서 HOME
         if t == "via":

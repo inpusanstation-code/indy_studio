@@ -5,6 +5,7 @@
     GET /vision/live.jpg    지금 카메라 화면 (카메라가 켜져 있을 때만. 여기서 카메라를 켜지 않음)
     GET /vision/last.jpg    마지막 판정 사진 (판정 표시 그려진 것)
     GET /vision/state.json  마지막 판정, CHECK 채널 상태, 최근 판정 10개
+    POST /vision/judge      시험 판정 1회 (ST2 HMI [비전 검사]). PLC 에 결과를 보내지 않음. CHECK 진행 중이면 거절(409)
 """
 from __future__ import annotations
 
@@ -38,6 +39,8 @@ class VisionHttp:
         self.m = manager
         self.port = port
         self.srv = None
+        self.judging = False
+        self._jl = threading.Lock()
 
     def start(self):
         if self.srv:
@@ -89,9 +92,30 @@ class VisionHttp:
                     checks[rid] = dict(c.chk.snapshot(), mode=getattr(k2, "check_mode", ""))
             except Exception:
                 pass
-        return {"ok": True, "camera": v.cam.running, "error": v.cam.error, "fps": round(v.cam.fps, 1),
+        return {"ok": True, "judge": True, "judging": self.judging, "camera": v.cam.running, "error": v.cam.error, "fps": round(v.cam.fps, 1),
                 "last": {k: last.get(k) for k in ("result", "text", "msg", "time", "source")} if last else None,
                 "check": checks, "recent": recent_results(os.path.join(v.dir, "results"))}
+
+    def judge_once(self, who=""):
+        """HMI [비전 검사]: 사진 1장 찍어 판정만 (결과는 판정 사진 폴더·state.json 으로만, PLC 로 안 보냄)"""
+        for c in self.state().get("check", {}).values():
+            if c.get("state", "IDLE") not in ("IDLE", "OFF", "", None):
+                return 409, "CHECK 진행 중 · 검사가 끝난 뒤 다시 누르세요"
+        with self._jl:
+            if self.judging:
+                return 409, "이미 검사 중"
+            self.judging = True
+
+        def run():
+            try:
+                self.m.vision.judge("HMI 시험" + (f" {who}" if who else ""))
+            except Exception as e:  # noqa: BLE001
+                LOG.warn("VISION", f"HMI 시험 판정 실패: {e}")
+            finally:
+                self.judging = False
+        threading.Thread(target=run, daemon=True, name="vision_hmi_judge").start()
+        LOG.info("VISION", f"HMI [비전 검사] 요청 {who}")
+        return 202, "검사 시작"
 
     def _handler(self):
         outer = self
@@ -108,6 +132,17 @@ class VisionHttp:
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_POST(self):
+                p = self.path.split("?")[0]
+                if p != "/vision/judge":
+                    return self._send(404, "text/plain", b"")
+                try:
+                    code, msg = outer.judge_once(self.headers.get("X-From", ""))
+                except Exception as e:  # noqa: BLE001
+                    code, msg = 500, str(e)
+                self._send(code, "application/json; charset=utf-8",
+                           json.dumps({"ok": code == 202, "msg": msg}, ensure_ascii=False).encode())
 
             def do_GET(self):
                 p = self.path.split("?")[0]

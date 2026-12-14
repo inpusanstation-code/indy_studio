@@ -187,8 +187,8 @@
         -90,
         0
       ],
-      "home_vel": 20,
-      "home_acc": 20,
+      "home_vel": 50,
+      "home_acc": 50,
       "home_retract_mm": 0,
       "home_via_enabled": true,
       "home_via": [
@@ -201,8 +201,8 @@
           33.3
         ]
       ],
-      "home_via_vel": 20,
-      "home_via_acc": 20,
+      "home_via_vel": 60,
+      "home_via_acc": 60,
       "home_via_skip_deg": 5,
       "tcp": [
         0,
@@ -222,7 +222,9 @@
             0.04,
             -94.24,
             69.1
-          ]
+          ],
+          "vel": 50,
+          "acc": 50
         }
       ],
       "safety": {
@@ -358,7 +360,7 @@
         "vsn_echo_check_id": "D1072",
         "vsn_echo_attempt": "D1073",
         "vsn_result": "D1074",
-        "check_mode": "pass"
+        "check_mode": "vision"
       },
       "shared": false,
       "gateway_url": ""
@@ -373,28 +375,28 @@
       "auto_connect": false,
       "model": "Indy7",
       "home_jpos": [
-        0.0,
-        0.0,
-        -90.0,
-        0.0,
-        -90.0,
-        0.0
+        0,
+        0,
+        -90,
+        0,
+        -90,
+        0
       ],
       "home_vel": 20,
       "home_acc": 20,
-      "home_retract_mm": 0.0,
+      "home_retract_mm": 0,
       "home_via_enabled": false,
       "home_via": [],
       "home_via_vel": 20,
       "home_via_acc": 20,
-      "home_via_skip_deg": 5.0,
+      "home_via_skip_deg": 5,
       "tcp": [
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
       ],
       "vias": [],
       "safety": {
@@ -404,7 +406,7 @@
           -175.0,
           -175.0,
           -175.0,
-          -175.0
+          -215.0
         ],
         "joint_upper": [
           175.0,
@@ -412,29 +414,29 @@
           175.0,
           175.0,
           175.0,
-          175.0
+          215.0
         ],
         "read_limits_from_controller": true,
-        "joint_margin_deg": 5.0,
-        "x_min": -900.0,
-        "x_max": 900.0,
-        "y_min": -900.0,
-        "y_max": 900.0,
-        "z_min": 0.0,
-        "z_max": 1300.0,
-        "reach_max_mm": 800.0,
-        "reach_min_mm": 120.0,
+        "joint_margin_deg": 5,
+        "x_min": -900,
+        "x_max": 900,
+        "y_min": -900,
+        "y_max": 900,
+        "z_min": 0,
+        "z_max": 1300,
+        "reach_max_mm": 800,
+        "reach_min_mm": 120,
         "vel_max": 10,
         "acc_max": 30,
         "default_vel": 10,
         "default_acc": 30,
-        "warn_joint_step_deg": 120.0,
-        "max_joint_step_deg": 300.0,
+        "warn_joint_step_deg": 120,
+        "max_joint_step_deg": 300,
         "path_samples": 12,
-        "ik_jump_deg": 25.0,
-        "singular_j5_deg": 4.0,
-        "singular_j3_deg": 4.0,
-        "move_timeout_s": 60.0,
+        "ik_jump_deg": 25,
+        "singular_j5_deg": 4,
+        "singular_j3_deg": 4,
+        "move_timeout_s": 60,
         "task_motion_enabled": false
       },
       "tool": {
@@ -515,7 +517,7 @@
           "301": 0,
           "401": 0
         },
-        "home_tol_deg": 2.0,
+        "home_tol_deg": 2,
         "echo_clear_on_idle": false,
         "check_enabled": false,
         "vsn_req": "",

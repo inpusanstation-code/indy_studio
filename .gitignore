@@ -50,3 +50,7 @@ ladder_viewer/work/_backup/
 
 # YOLO 기본 가중치 (학습 때 내려받음)
 *.pt
+
+# 손으로 만든 파일 백업, 작업 자리 카메라 사진·설정 (PC마다 다름)
+*.bak_*
+vision_work/

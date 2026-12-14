@@ -614,6 +614,8 @@ class ProjectStore:
             if "via" in p:                               # 점별 경유: "" 없음 / "@home" HOME 경유점 / 이름 붙인 경유점
                 from program.pyfile import via_set
                 item["via"] = via_set(p.get("via"))
+            if "vision_guide" in p:                      # 놓는 위치 카메라 보정 (작업 자리 카메라). 기본 꺼짐
+                item["vision_guide"] = bool(p.get("vision_guide"))
             if "approach_dir" in p:                      # 점별 진입 방향: base_z(수직 위) / tool_z(툴 Z 뒤쪽)
                 item["approach_dir"] = "tool_z" if p.get("approach_dir") == "tool_z" else "base_z"
             if "approach" in p:                          # 점별 진입 높이 (빈칸 = 프로필 기본)
@@ -821,7 +823,8 @@ class ProjectStore:
         d = self.load()
         for x in d["points"].get(rid or "", []):
             pt[x["name"]] = {"name": x["name"], "joint": x.get("joint"), "task": x.get("task"), "approach": x.get("approach"),
-                             "approach_dir": x.get("approach_dir") or "base_z", "via": _via_set(x.get("via"))}
+                             "approach_dir": x.get("approach_dir") or "base_z", "via": _via_set(x.get("via")),
+                             "vision_guide": bool(x.get("vision_guide"))}
         for k, v in d["io_names"].items():
             a = v.get("address", "")
             if a and v.get("source") != "plc":

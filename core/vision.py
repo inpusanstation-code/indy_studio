@@ -23,6 +23,7 @@ from datetime import datetime
 from . import config as _config
 from .config import safe_replace
 from .log import LOG
+from . import vision_guide
 
 try:
     import cv2
@@ -40,6 +41,7 @@ PROPS = {"exposure": "CAP_PROP_EXPOSURE", "focus": "CAP_PROP_FOCUS", "brightness
          "contrast": "CAP_PROP_CONTRAST", "saturation": "CAP_PROP_SATURATION", "gain": "CAP_PROP_GAIN",
          "sharpness": "CAP_PROP_SHARPNESS"}
 STALE_S = 2.0
+HANG_S = 8.0                    # 카메라가 이만큼 새 화면을 안 주면 (read() 가 멈춤) 새로 엶
 KEEP_RESULTS = 300
 YOLO_BASES = ["yolo26n.pt", "yolo11n.pt", "yolov8n.pt"]          # 판정 사진 보관 장수 (오래된 것부터 지움)
 
@@ -48,11 +50,15 @@ DEFAULTS = {"index": 0, "cam_name": "", "width": 1280, "height": 720, "autostart
             "pixel_diff": 40, "max_diff_pct": 25.0, "max_shift_px": 15, "search_px": 40, "min_match": 0.7,
             "adj_dark": 1.0, "adj_bright": 0, "adj_contrast": 1.0,        # 화면 보정 (볼 때만. 저장·판정은 원본)
             "method": "opencv", "yolo_base": "yolo26n.pt",     # 판정 방식: opencv 규칙 / yolo (모델 없으면 opencv)
+            "align": True, "align_max_px": 80,                 # 카메라 흔들림 자동 보정, 이보다 많이 움직이면 판정 불가
+            "anchor": "", "anchor_px": 150,                    # 기준 부품(탱크) 이름: 넓게 찾고 다른 부품은 거기에 붙여 찾음
+            "align_rects": [],               # 흔들림 보정 기준 영역(컨베이어 프레임·레일). 비우면 부품 네모 주변 뺀 배경 전체
             "zoom": [0.0, 0.0, 1.0, 1.0],    # 확대해서 볼 곳 (전체 화면에 대한 비율). 부품 네모는 이 안에서의 비율
-            "rois": []}
+            "rois": [], **vision_guide.DEFAULTS}         # guide_*: 놓는 위치 보정 (작업 자리 카메라)
 _RANGE = {"index": (0, 9), "settle_s": (0, 5), "still_s": (0.2, 5), "still_timeout_s": (0, 30), "still_pct": (0.1, 50),
           "adj_dark": (0.3, 5), "adj_bright": (-100, 100), "adj_contrast": (0.3, 3), "pixel_diff": (5, 200), "max_diff_pct": (1, 100),
-          "max_shift_px": (1, 200), "search_px": (0, 200), "min_match": (0.6, 1)}     # 실제 사진: 정상 0.93 이상, 빠짐 0.55 이하 → 0.6 아래로는 못 내림
+          "max_shift_px": (1, 200), "search_px": (0, 200), "min_match": (0.6, 1),
+          "align_max_px": (5, 400), "anchor_px": (10, 400)}     # 실제 사진: 정상 0.93 이상, 빠짐 0.55 이하 → 0.6 아래로는 못 내림
 # 부품별 엄격함: (모양 일치 최소값에 더할 값, 달라져도 되는 면적 배수, 허용 위치 차이 배수)
 TOL = {"loose": (-0.1, 1.6, 1.6), "mid": (0.0, 1.0, 1.0), "strict": (0.1, 0.6, 0.6)}
 MIN_CONTRAST = 0.35        # 네모 안 명암이 기준 사진의 이 배수보다 약하면 빠진 것으로 봄
@@ -90,7 +96,12 @@ def norm_cfg(d: dict) -> dict:
     c["method"] = c["method"] if c["method"] in ("opencv", "yolo") else "opencv"
     c["yolo_base"] = c["yolo_base"] if c["yolo_base"] in YOLO_BASES else DEFAULTS["yolo_base"]
     c["rois"] = norm_rois(c["rois"])
+    c["align"] = bool(c["align"])
+    c["align_rects"] = [r["rect"] for r in norm_rois([{"name": "a", "rect": x} for x in (c["align_rects"] or [])
+                                                      if isinstance(x, (list, tuple))])][:8]
+    c["anchor"] = c["anchor"] if c["anchor"] in [r["name"] for r in c["rois"]] else ""
     c["zoom"] = norm_zoom(c["zoom"])
+    vision_guide.norm(c, [r["name"] for r in c["rois"]])
     return c
 
 
@@ -158,8 +169,226 @@ def _stands_out(img, x0, y0, x1, y1, limit):
     return float(np.abs(out - img[y0:y1, x0:x1].mean(axis=(0, 1))).max()) > limit
 
 
+class _NoJudge(Exception):
+    pass
+
+
+def _roi_full(rect, cfg):
+    """확대한 곳 기준 네모 → 전체 화면 기준 비율"""
+    z = cfg.get("zoom") or [0.0, 0.0, 1.0, 1.0]
+    return [z[0] + rect[0] * z[2], z[1] + rect[1] * z[3], rect[2] * z[2], rect[3] * z[3]]
+
+
+def align_images(ref, cur, cfg):
+    """카메라가 조금 움직이거나 기울어도 맞춰 줌. 부품 네모 주변(제품이 놓이는 곳)은 빼고 배경(프레임·레일·바닥)의
+    특징점으로 지금 사진 → 기준 사진 이동·회전을 구해 지금 사진을 기준 사진 자리로 옮긴다.
+    반환 (옮긴 사진, 정보). 정보 ok=False 면 못 맞춘 것 (사진은 그대로)"""
+    h, w = ref.shape[:2]
+    k = 640.0 / w if w > 640 else 1.0
+    sw, sh = int(round(w * k)), int(round(h * k))
+    g1 = cv2.cvtColor(cv2.resize(ref, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    g2 = cv2.cvtColor(cv2.resize(cur, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    mask = np.full((sh, sw), 255, np.uint8)       # 배경: 부품 네모 주변 뺀 나머지
+    pad = int((cfg["search_px"] + cfg.get("anchor_px", 0) + 20) * k)
+    for r in cfg["rois"]:
+        x0, y0, x1, y1 = _px(_roi_full(r["rect"], cfg), sw, sh)
+        mask[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = 0
+    if mask.mean() < 255 * 0.08:                 # 배경이 너무 적으면 네모 쪽도 씀 (RANSAC 이 움직인 제품은 걸러 냄)
+        mask[:] = 255
+    conv = None                                   # 추가 기준: 사람이 그린 컨베이어 프레임·레일 (케이블·조명 바뀜에 안 흔들림)
+    if cfg.get("align_rects"):
+        conv = np.zeros((sh, sw), np.uint8)
+        for rc in cfg["align_rects"]:
+            x0, y0, x1, y1 = _px(_roi_full(rc, cfg), sw, sh)
+            conv[y0:y1, x0:x1] = 255
+        for r in cfg["rois"]:                     # 제품 자리는 빼되 넓게 빼지 않음 (레일이 제품 바로 옆이라)
+            x0, y0, x1, y1 = _px(_roi_full(r["rect"], cfg), sw, sh)
+            conv[max(0, y0 - 4):y1 + 4, max(0, x0 - 4):x1 + 4] = 0
+        if not conv.any():
+            conv = None
+
+    def fail(why):
+        return cur, {"ok": False, "why": why}
+
+    def by_points(mask):
+        """특징점 짝 + RANSAC (움직인 제품 등 안 맞는 점은 버림). 반환 (M 지금→기준, 맞은 점 수) 또는 None"""
+        orb = cv2.ORB_create(3000)
+        k1, d1 = orb.detectAndCompute(g1, mask)
+        k2, d2 = orb.detectAndCompute(g2, mask)
+        if d1 is None or d2 is None or len(k1) < 30 or len(k2) < 30:
+            return None
+        pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(d2, d1, k=2)
+        good = [m for m, *n in pairs if n and m.distance < 0.8 * n[0].distance]
+        if len(good) < 20:
+            return None
+        src = np.float32([k2[m.queryIdx].pt for m in good])
+        dst = np.float32([k1[m.trainIdx].pt for m in good])
+        M, inl = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=3.0, maxIters=3000, confidence=0.995)
+        n_in = int(inl.sum()) if inl is not None else 0
+        return (M, n_in) if M is not None and n_in >= 15 else None
+
+    def by_texture(mask):
+        """특징점이 부족할 때: 위상 상관으로 이동을 먼저 잡고 ECC 로 회전까지 (배경 무늬 전체로 맞춤)"""
+        f1, f2 = g1.astype(np.float32), g2.astype(np.float32)
+        m = mask > 0
+        f1[~m], f2[~m] = float(f1[m].mean()), float(f2[m].mean())
+        (sx, sy), _ = cv2.phaseCorrelate(f1, f2)
+        W = np.float32([[1, 0, sx], [0, 1, sy]])
+        try:
+            cc, W = cv2.findTransformECC(f1, f2, W, cv2.MOTION_EUCLIDEAN,
+                                         (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-5), mask, 5)
+        except cv2.error:
+            return None
+        return (cv2.invertAffineTransform(W).astype(np.float64), round(float(cc), 2)) if cc >= 0.6 else None
+
+    c = np.array([w / 2.0, h / 2.0])
+
+    def solve(m):
+        got, how = by_points(m), "points"
+        if got is None:
+            got, how = by_texture(m), "texture"
+        if got is None:
+            return None
+        M, n_in = got
+        M = np.array(M, np.float64)
+        M[:, 2] /= k                              # 작은 사진 → 원래 크기
+        sc = float(np.hypot(M[0, 0], M[1, 0]))
+        if abs(sc - 1.0) > 0.05:
+            return None
+        deg = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+        dx, dy = c - (M[:, :2] @ c + M[:, 2])     # 화면이 움직인 양 (기준 사진 → 지금, 가운데 기준). 회전 + = 화면에서 시계 반대 방향
+        return M, {"ok": True, "dx": round(float(dx), 1), "dy": round(float(dy), 1), "deg": round(deg, 2),
+                   "move": round(float(np.hypot(dx, dy)), 1), "how": how, "points" if how == "points" else "match": n_in,
+                   "scale_pct": round((1.0 / sc - 1.0) * 100, 1)}
+
+    def conveyor_h(m):
+        """컨베이어(평평한 한 면)로 원근까지: 호모그래피 → 이동·회전·거리(크기)·기울기를 나눠서 봄. 반환 (H 지금→기준, 정보) 또는 None"""
+        orb = cv2.ORB_create(3000)
+        k1, d1 = orb.detectAndCompute(g1, m)
+        k2, d2 = orb.detectAndCompute(g2, m)
+        if d1 is None or d2 is None or len(k1) < 30 or len(k2) < 30:
+            return None
+        pairs = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(d2, d1, k=2)
+        good = [a for a, *n in pairs if n and a.distance < 0.8 * n[0].distance]
+        if len(good) < 30:
+            return None
+        src = np.float32([k2[a.queryIdx].pt for a in good])
+        dst = np.float32([k1[a.trainIdx].pt for a in good])
+        H, inl = cv2.findHomography(src, dst, cv2.RANSAC, 3.0, maxIters=3000, confidence=0.995)
+        if H is None or inl is None or int(inl.sum()) < 25:
+            return None
+        sel = inl.ravel() > 0                     # 원근이 정말 필요한가: 같은 점들에서 원근 vs 이동·회전만 오차 비교
+        A, _ = cv2.estimateAffinePartial2D(src[sel], dst[sel])
+        if A is not None:
+            e_h = float(np.linalg.norm(cv2.perspectiveTransform(src[sel][None], H)[0] - dst[sel], axis=1).mean())
+            e_a = float(np.linalg.norm(src[sel] @ A[:, :2].T + A[:, 2] - dst[sel], axis=1).mean())
+            need = e_a > 0.8 and e_h < 0.7 * e_a   # 640 폭 기준 픽셀
+        else:
+            need = True
+        S = np.diag([k, k, 1.0])
+        H = np.linalg.inv(S) @ H @ S              # 작은 사진 → 원래 크기
+        H /= H[2, 2]
+
+        def local(x, y):                          # 그 점 근처의 크기 배율 (기준 ← 지금)
+            q = np.array([x, y, 1.0]); d = H[2] @ q
+            J = (H[:2, :2] * d - np.outer(H[:2] @ q, H[2, :2])) / d ** 2
+            return float(np.sqrt(abs(np.linalg.det(J))))
+        sc = local(*c)
+        tx = (local(0, c[1]) - local(w, c[1])) / sc * 100    # 좌우가 다르게 커짐 = 좌우로 기울어짐
+        ty = (local(c[0], 0) - local(c[0], h)) / sc * 100    # 위아래 = 앞뒤로 기울어짐
+        q = H @ np.array([c[0], c[1], 1.0])
+        dx, dy = c - q[:2] / q[2]
+        a = (H[:2, :2] * (H[2] @ [c[0], c[1], 1.0]) - np.outer(H[:2] @ [c[0], c[1], 1.0], H[2, :2]))
+        deg = float(np.degrees(np.arctan2(a[1, 0] - a[0, 1], a[0, 0] + a[1, 1])))
+        return H, {"dx": round(float(dx), 1), "dy": round(float(dy), 1), "deg": round(deg, 2),
+                   "scale_pct": round((1.0 / sc - 1.0) * 100, 1), "tilt_x": round(tx, 1), "tilt_y": round(ty, 1),
+                   "points_h": int(inl.sum()), "need": need}
+
+    bg = solve(mask)
+    cv_ = solve(conv) if conv is not None else None
+    ch = conveyor_h(conv) if conv is not None else None
+    if cv_ is not None:                           # 컨베이어로 맞춘 걸 씀. 배경과 많이 다르면 알려 줌
+        M, info = cv_
+        info["base"] = "컨베이어"
+        if ch is not None:
+            Hc, hi = ch
+            kinds = []
+            if info["move"] >= 1.5:
+                kinds.append("이동")
+            if abs(info["deg"]) >= 0.2:
+                kinds.append("회전")
+            if abs(hi["scale_pct"]) >= 1.0:
+                kinds.append("거리(크기 " + f"{hi['scale_pct']:+.1f}%)")
+            if max(abs(hi["tilt_x"]), abs(hi["tilt_y"])) >= 1.0:
+                kinds.append(f"기울기(좌우 {hi['tilt_x']:+.1f}%, 앞뒤 {hi['tilt_y']:+.1f}%)")
+            if not hi["need"]:                    # 원근 안 써도 맞음 → 기울기는 바뀐 것 아님 (작은 값은 계산 흔들림). 거리는 이동·회전·크기로 맞춤
+                kinds = [x for x in kinds if not x.startswith(("거리", "기울기"))]
+                if abs(info["scale_pct"]) >= 1.0:
+                    kinds.append(f"거리(크기 {info['scale_pct']:+.1f}%)")
+                info.update(tilt_x=0.0, tilt_y=0.0, kinds=kinds)
+            else:
+                info.update(scale_pct=hi["scale_pct"], tilt_x=hi["tilt_x"], tilt_y=hi["tilt_y"], kinds=kinds)
+            if hi["need"] and (abs(hi["scale_pct"]) >= 1.0 or max(abs(hi["tilt_x"]), abs(hi["tilt_y"])) >= 1.0):
+                if abs(hi["scale_pct"]) > 20 or max(abs(hi["tilt_x"]), abs(hi["tilt_y"])) > 30:
+                    return fail(f"카메라 거리·기울기가 너무 많이 바뀜 (크기 {hi['scale_pct']:+.0f}%, 기울기 {hi['tilt_x']:+.0f}/{hi['tilt_y']:+.0f}%)")
+                info["H"] = [[round(float(v), 9) for v in row] for row in Hc]
+                info.update(dx=hi["dx"], dy=hi["dy"], deg=hi["deg"], move=round(float(np.hypot(hi["dx"], hi["dy"])), 1), how="perspective")
+        if bg is not None:
+            gap = float(np.hypot(bg[1]["dx"] - info["dx"], bg[1]["dy"] - info["dy"]))
+            info["bg_gap"] = round(gap, 1)
+    elif bg is not None:
+        M, info = bg
+        info["base"] = "배경"
+        if conv is not None:
+            info["conv_fail"] = True
+    else:
+        return fail("기준 사진과 같은 곳을 못 찾음 (배경이 많이 바뀌었거나 무늬가 부족함)")
+    deg = info["deg"]
+    if "H" in info:
+        return apply_align(cur, info), info
+    if info["move"] < 0.7 and abs(deg) < 0.05 and abs(info.get("scale_pct", 0)) < 0.3:
+        return cur, info                          # 거의 안 움직임 → 흐려지지 않게 그대로
+    info["M"] = [[round(float(v), 6) for v in row] for row in M]
+    return apply_align(cur, info), info
+
+
+def apply_align(img, al):
+    if img is None or not al:
+        return img
+    h, w = img.shape[:2]
+    if al.get("H"):                               # 거리·기울기까지 (컨베이어 기준)
+        return cv2.warpPerspective(img, np.array(al["H"], np.float64), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if not al.get("M"):
+        return img
+    return cv2.warpAffine(img, np.array(al["M"], np.float64), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 def judge_images(ref, cur, cfg) -> dict:
-    """ref: 정상 기준 사진, cur: 지금 사진 (BGR). 반환 {result, msg, parts:[{name, ok, why, diff_pct, score, dx, dy}]}"""
+    """ref: 정상 기준 사진, cur: 지금 사진 (BGR). 카메라 흔들림을 맞춘 뒤 판정.
+    반환 {result, msg, parts:[{name, ok, why, diff_pct, score, dx, dy, ox, oy}], align}"""
+    al = None
+    if cfg.get("align") and ref is not None and cur is not None and cfg["rois"] and ref.shape == cur.shape:
+        try:
+            cur2, al = align_images(ref, cur, cfg)
+        except cv2.error as e:
+            al = {"ok": False, "why": f"계산 오류 {e}"}
+            cur2 = cur
+        if al["ok"]:
+            if al["move"] > cfg["align_max_px"] or abs(al["deg"]) > 5:
+                return {"result": UNDECIDED, "parts": [], "align": al,
+                        "msg": f"카메라가 기준 사진 때보다 많이 움직였습니다 (가로 {al['dx']:+.0f}, 세로 {al['dy']:+.0f}픽셀, 회전 {al['deg']:+.1f}°) - 카메라를 고정하고 기준 사진을 다시 찍으세요"}
+            cur = cur2
+    r = _judge_core(ref, cur, cfg)
+    if al:
+        r["align"] = al
+        if al["ok"] and al.get("kinds"):
+            r["msg"] += f" · 카메라 보정(컨베이어 기준): {', '.join(al['kinds'])} ({al['dx']:+.0f}, {al['dy']:+.0f}픽셀, {al['deg']:+.1f}°)"
+        elif al["ok"] and (al["move"] >= 1.5 or abs(al["deg"]) >= 0.2):
+            r["msg"] += f" · 카메라 흔들림 보정 ({al['dx']:+.0f}, {al['dy']:+.0f}픽셀, {al['deg']:+.1f}°)"
+    return r
+
+
+def _judge_core(ref, cur, cfg) -> dict:
     def no(msg):
         return {"result": UNDECIDED, "msg": msg, "parts": []}
     if ref is None:
@@ -180,42 +409,76 @@ def judge_images(ref, cur, cfg) -> dict:
     # 화면 보정은 하지 않는다: 밝은 곳의 작은 밝기 변화를 크게 부풀려 정상도 NG 가 됐음 (2026-12-09)
     bref, badj = cv2.GaussianBlur(ref, (5, 5), 0), cv2.GaussianBlur(adj, (5, 5), 0)
     h, w = ref.shape[:2]
-    parts = []
-    for r in cfg["rois"]:
+
+    def inner_mask(r, x0, y0, rw, rh):
+        """이 네모 안에 들어 있는 다른 부품 네모는 뺀다 (탱크 판정이 파워팩 색·유무에 흔들리지 않게). 뺄 게 없으면 None"""
+        m = np.full((rh, rw), 255, np.uint8)
+        for o in cfg["rois"]:
+            if o is r:
+                continue
+            a0, b0, a1, b1 = _px(o["rect"], w, h)
+            ix0, iy0, ix1, iy1 = max(a0, x0), max(b0, y0), min(a1, x0 + rw), min(b1, y0 + rh)
+            if ix1 > ix0 and iy1 > iy0 and (ix1 - ix0) * (iy1 - iy0) >= 0.6 * max(1, (a1 - a0) * (b1 - b0)):
+                m[max(0, iy0 - y0 - 4):iy1 - y0 + 4, max(0, ix0 - x0 - 4):ix1 - x0 + 4] = 0
+        return None if m.all() or m.mean() < 255 * 0.3 else m
+
+    def one(r, ox, oy, s, anchor):
+        """부품 하나. (ox, oy): 기준 부품(탱크)이 옮겨진 만큼 이 부품도 거기서 찾음"""
         x0, y0, x1, y1 = _px(r["rect"], w, h)
         rw, rh = x1 - x0, y1 - y0
         tpl = bref[y0:y1, x0:x1]
-        s = int(cfg["search_px"])
-        sx0, sy0, sx1, sy1 = max(0, x0 - s), max(0, y0 - s), min(w, x1 + s), min(h, y1 + s)
+        im = inner_mask(r, x0, y0, rw, rh)
+        keep = im > 0 if im is not None else np.ones((rh, rw), bool)
+        ox, oy = int(min(max(ox, -x0), w - x1)), int(min(max(oy, -y0), h - y1))
+        bx, by = x0 + ox, y0 + oy
+        sx0, sy0, sx1, sy1 = max(0, bx - s), max(0, by - s), min(w, bx + rw + s), min(h, by + rh + s)
         add, kd, ks = TOL[r["tol"]]
         need = max(0.6, min(0.95, cfg["min_match"] + add))
-        textured = float(cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY).std()) >= 5
+        textured = float(cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)[keep].std()) >= 5
         if not textured and not _stands_out(bref, x0, y0, x1, y1, cfg["pixel_diff"]):
-            return no(f"{r['name']}: 기준 사진에서 부품이 바탕과 구분되지 않습니다 - 네모를 부품 테두리가 들어가게 조금 크게 다시 그리세요")
+            raise _NoJudge(f"{r['name']}: 기준 사진에서 부품이 바탕과 구분되지 않습니다 - 네모를 부품 테두리가 들어가게 조금 크게 다시 그리세요")
         score, dx, dy = None, 0, 0
         if textured:                               # 무늬가 있으면 주변에서 같은 모양을 찾아 얼마나 밀렸는지 잼
-            mt = cv2.matchTemplate(badj[sy0:sy1, sx0:sx1], tpl, cv2.TM_CCOEFF_NORMED)
+            mt = (cv2.matchTemplate(badj[sy0:sy1, sx0:sx1], tpl, cv2.TM_CCOEFF_NORMED) if im is None else
+                  cv2.matchTemplate(badj[sy0:sy1, sx0:sx1], tpl, cv2.TM_CCOEFF_NORMED, mask=cv2.merge([im, im, im])))
             mt = np.nan_to_num(mt, nan=-1.0, posinf=-1.0, neginf=-1.0)
             _, score, _, loc = cv2.minMaxLoc(mt)
             if score >= need:
-                dx, dy = sx0 + loc[0] - x0, sy0 + loc[1] - y0
-        cx, cy = x0 + dx, y0 + dy
+                dx, dy = sx0 + loc[0] - bx, sy0 + loc[1] - by
+        cx, cy = bx + dx, by + dy
         now = badj[cy:cy + rh, cx:cx + rw]
         sat = (ref[y0:y1, x0:x1].min(axis=2) > 245) & (cur[cy:cy + rh, cx:cx + rw].min(axis=2) > 245)
-        diff = 100.0 * float(((cv2.absdiff(tpl, now).max(axis=2) > cfg["pixel_diff"]) & ~sat).mean())
+        diff = 100.0 * float(((cv2.absdiff(tpl, now).max(axis=2) > cfg["pixel_diff"]) & ~sat & keep).sum()) / max(1, int(keep.sum()))
         why = ""
-        gone = textured and (score < need or now.std(axis=(0, 1)).max() < MIN_CONTRAST * tpl.std(axis=(0, 1)).max())
+        gone = textured and (score < need or now[keep].std(axis=0).max() < MIN_CONTRAST * tpl[keep].std(axis=0).max())
         if gone or diff > min(60.0, cfg["max_diff_pct"] * kd):
             why = "빠짐 또는 다른 모양"
-        elif max(abs(dx), abs(dy)) > cfg["max_shift_px"] * ks:
+        elif not anchor and max(abs(dx), abs(dy)) > cfg["max_shift_px"] * ks:
             why = f"위치 틀어짐 (가로 {dx:+d}, 세로 {dy:+d} 픽셀)"
-        parts.append({"name": r["name"], "ok": not why, "why": why, "diff_pct": round(diff, 1),
-                      "score": None if score is None else round(float(score), 2), "dx": int(dx), "dy": int(dy)})
-    bad = [p for p in parts if not p["ok"]]
-    if not bad:
-        return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상", "parts": parts}
-    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts}
+        return {"name": r["name"], "ok": not why, "why": why, "diff_pct": round(diff, 1),
+                "score": None if score is None else round(float(score), 2), "dx": int(dx), "dy": int(dy),
+                "ox": ox, "oy": oy, **({"anchor": True} if anchor else {})}
 
+    s = int(cfg["search_px"])
+    rois = cfg["rois"]
+    names = [r["name"] for r in rois]
+    ai = names.index(cfg.get("anchor")) if cfg.get("anchor") in names else -1
+    parts, ax, ay = [None] * len(rois), 0, 0
+    try:
+        if ai >= 0:                                # 탱크(기준 부품)를 넓게 찾아, 다른 부품은 탱크에 붙어 있는 자리에서 찾음
+            parts[ai] = one(rois[ai], 0, 0, max(s, int(cfg["anchor_px"])), True)
+            if parts[ai]["ok"]:
+                ax, ay = parts[ai]["dx"], parts[ai]["dy"]
+        for i, r in enumerate(rois):
+            if i != ai:
+                parts[i] = one(r, ax, ay, s, False)
+    except _NoJudge as e:
+        return no(str(e))
+    bad = [p for p in parts if not p["ok"]]
+    tank = f" (탱크 위치 {ax:+d}, {ay:+d}픽셀)" if ai >= 0 and (ax or ay) else ""
+    if not bad:
+        return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상{tank}", "parts": parts}
+    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad) + tank, "parts": parts}
 
 def judge_multi(ref, alts, cur, cfg) -> dict:
     """기준 사진 + 추가 기준 사진(색이 다른 정상 부품 등). 부품마다 어느 한 장과 맞으면 정상"""
@@ -233,10 +496,11 @@ def judge_multi(ref, alts, cur, cfg) -> dict:
             if not parts[i]["ok"] and p2["ok"]:
                 parts[i] = {**p2, "ref": n}            # 몇 번째 추가 기준과 맞았나
     bad = [p for p in parts if not p["ok"]]
+    extra = {"align": r["align"]} if "align" in r else {}
     if not bad:
         used = sorted({p["ref"] for p in parts if "ref" in p})
-        return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상 (추가 기준 {', '.join(map(str, used))}번과 맞음)", "parts": parts}
-    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts}
+        return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상 (추가 기준 {', '.join(map(str, used))}번과 맞음)", "parts": parts, **extra}
+    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts, **extra}
 
 
 def _small_area(img, rois):
@@ -269,8 +533,11 @@ def annotate(img, cfg, res):
     out = img.copy()
     h, w = out.shape[:2]
     ok = {p["name"]: p["ok"] for p in res.get("parts", [])}
+    mv = {p["name"]: (p.get("ox", 0) + p.get("dx", 0), p.get("oy", 0) + p.get("dy", 0)) for p in res.get("parts", [])}
     for i, r in enumerate(cfg["rois"]):
         x0, y0, x1, y1 = _px(r["rect"], w, h)
+        mx, my = mv.get(r["name"], (0, 0))           # 찾은 자리에 그림
+        x0, x1, y0, y1 = x0 + mx, x1 + mx, y0 + my, y1 + my
         col = {True: (80, 200, 60), False: (60, 60, 240)}.get(ok.get(r["name"]), (200, 200, 200))
         cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
         cv2.putText(out, str(i + 1), (x0 + 5, y0 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
@@ -357,6 +624,10 @@ class Camera:
         self._frame, self._t, self._n = None, 0.0, 0
         self._jobs = []
         self.error, self.fps, self.size = "", 0.0, None
+        self._args = None
+        self._t_start = 0.0
+        self._beat = 0.0
+        self._dog = None
 
     @property
     def running(self):
@@ -366,17 +637,44 @@ class Camera:
         with self._ctl:
             if self.running:
                 return
-            self._stop = threading.Event()
             self.error = ""
-            self._thread = threading.Thread(target=self._loop, daemon=True,
-                                            args=(self._stop, cfg["index"], cfg["width"], cfg["height"], cfg.get("cam_name", "")))
-            self._thread.start()
+            self._args = (cfg["index"], cfg["width"], cfg["height"], cfg.get("cam_name", ""))
+            self._spawn()
+            if self._dog is None or not self._dog.is_alive():
+                self._dog = threading.Thread(target=self._watch, daemon=True)
+                self._dog.start()
+
+    def _spawn(self):
+        self._stop = threading.Event()
+        self._t_start = time.time()
+        with self._lock:
+            self._t = 0.0
+        self._thread = threading.Thread(target=self._loop, daemon=True, args=(self._stop,) + self._args)
+        self._thread.start()
+
+    def _watch(self):
+        """카메라 스레드가 read()·열기에서 멈추면 (USB·드라이버) 그 스레드는 버리고 새로 엶. 사람이 끈 것은 건드리지 않음"""
+        while True:
+            time.sleep(1.0)
+            with self._ctl:
+                if self._stop is None or self._stop.is_set() or not self.running:
+                    continue
+                last = max(self._beat, self._t_start)       # 카메라 스레드가 마지막으로 살아 움직인 때
+                if time.time() - last < HANG_S * (1 if self._t else 2):
+                    continue
+                self.error = "카메라 화면이 멈춤 - 다시 여는 중"
+                LOG.warn("VISION", f"카메라 {self.index}번 ({self.name}) 화면이 {time.time() - last:.0f}초 멈춤 → 다시 엶")
+                self._stop.set()                 # 멈춘 스레드는 풀리면 스스로 끝남
+                self._spawn()
 
     def stop(self):
         with self._ctl:
             if self.running:
                 self._stop.set()
                 self._thread.join(timeout=5)
+                if self._thread.is_alive():      # read() 에서 멈춰 안 끝남 → 버림 (다음 켜기가 새로 열 수 있게)
+                    LOG.warn("VISION", "카메라 스레드가 멈춰 있어 버리고 끔")
+                    self._thread = None
             with self._lock:
                 self._frame, self._t = None, 0.0
             self.fps, self.size = 0.0, None
@@ -400,6 +698,7 @@ class Camera:
         cap, t_fps, n_fps, fails = None, time.time(), 0, 0
         try:
             while not stop.is_set():
+                self._beat = time.time()
                 if cap is None:
                     i, name = self._pick(index, want)
                     if i is None:
@@ -563,6 +862,17 @@ def _recycle(paths):
         raise ValueError("휴지통으로 보내지 못한 사진이 있습니다")
 
 
+def work_camera_folder():
+    """작업 자리 카메라 폴더 (settings.json 옆 vision_work). 처음이면 'USB CAMERA' 이름으로 찾게 해 둠 (D435 를 잡지 않게)"""
+    d = os.path.join(os.path.dirname(_config.SETTINGS_PATH), "vision_work")
+    p = os.path.join(d, "vision.json")
+    if not os.path.exists(p):
+        os.makedirs(d, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"cam_name": "USB CAMERA", "index": 2, "autostart": False, "align": False}, f, ensure_ascii=False, indent=1)
+    return d
+
+
 class Vision:
     def __init__(self, folder=None, opener=_open_camera, names=None):
         # settings.json 옆 (시험에서는 임시 폴더가 되어 실제 설정·카메라를 건드리지 않음)
@@ -578,6 +888,9 @@ class Vision:
         from . import vision_yolo
         self.yolo = vision_yolo
         self.data = vision_yolo.Dataset(os.path.join(self.dir, "dataset"))
+        self.last_capture_ds = None
+        self.guide_last = None
+        threading.Thread(target=self.data.boxed_sync, daemon=True).start()     # 박스 그린 사본 (dataset_boxed) 채우기
         self.model = vision_yolo.Model(self.dir)
         self.trainer = vision_yolo.Trainer(self.dir)
         self.last = None
@@ -607,16 +920,69 @@ class Vision:
         self.alt_names = [n for n, _ in pairs]
         self.alts = [x for _, x in pairs]
 
-    def _ref_items(self):
-        items = [("main", "기준 사진", self.ref)] if self.ref is not None else []
-        return items + [(n, f"다른 색 {i}", x) for i, (n, x) in enumerate(zip(self.alt_names, self.alts), 1)]
+    PREV_SHOW = 6
+
+    def _prev_names(self):
+        """이전 기준 사진 (새 기준을 저장할 때 남겨 둔 것), 새것부터"""
+        try:
+            return sorted((n for n in os.listdir(self.dir) if n.startswith("reference_이전_") and n.endswith(".png")), reverse=True)
+        except OSError:
+            return []
+
+    def _ref_items(self, with_prev=False):
+        items = [("main", "기준 사진 (지금 쓰는 것)" if with_prev else "기준 사진", self.ref)] if self.ref is not None else []
+        items += [(n, f"다른 색 {i}", x) for i, (n, x) in enumerate(zip(self.alt_names, self.alts), 1)]
+        if with_prev:
+            for n in self._prev_names()[:self.PREV_SHOW]:
+                s = n[len("reference_이전_"):-4]                 # 20261214_163927_571 = 이 사진이 밀려난 때
+                t = f"{s[4:6]}/{s[6:8]} {s[9:11]}:{s[11:13]}:{s[13:15]}" if len(s) >= 15 else s
+                x = _read_img(os.path.join(self.dir, n))
+                if x is not None:
+                    items.append(("prev:" + n, f"이전 기준 (~{t})", x))
+        return items
+
+    def ref_prev_to_alt(self, rid):
+        """이전 기준 사진을 '다른 색' 기준으로 추가 (지금 기준은 그대로)"""
+        n = rid[5:] if rid.startswith("prev:") else ""
+        if not n or n not in self._prev_names():
+            raise ValueError("그 이전 기준 사진이 없습니다")
+        f = _read_img(os.path.join(self.dir, n))
+        if f is None or self.ref is None or f.shape != self.ref.shape:
+            raise ValueError("사진을 읽을 수 없거나 크기가 기준 사진과 다릅니다")
+        os.makedirs(self.alt_dir, exist_ok=True)
+        _write_img(os.path.join(self.alt_dir, f"추가기준_{_stamp()}.png"), f)
+        os.remove(os.path.join(self.dir, n))
+        self._load_alts()
+        LOG.info("VISION", f"이전 기준 사진 {n} 을 다른 색 기준으로 추가")
+        return len(self.alts)
+
+    def alt_remove(self, rid):
+        """다른 색 기준 하나 빼기 → 이전 기준으로 옮김 (지우지 않음, 다시 살릴 수 있음)"""
+        if rid not in self.alt_names:
+            raise ValueError("그 사진이 없습니다")
+        safe_replace(os.path.join(self.alt_dir, rid), os.path.join(self.dir, f"reference_이전_{_stamp()}.png"))
+        self._load_alts()
+        return len(self.alts)
+
+    def ref_restore(self, rid):
+        """이전 기준 사진을 다시 기준으로. 지금 기준은 이전 기준으로 남김. 네모는 그대로"""
+        n = rid[5:] if rid.startswith("prev:") else ""
+        if not n or n not in self._prev_names():
+            raise ValueError("그 이전 기준 사진이 없습니다")
+        p = os.path.join(self.dir, n)
+        f = _read_img(p)
+        if f is None:
+            raise ValueError("사진 파일을 읽을 수 없습니다")
+        self._put_reference(f)
+        os.remove(p)                                             # 같은 사진이 reference.png 로 들어갔으니 사본은 뺌
+        LOG.info("VISION", f"이전 기준 사진 {n} 을 다시 기준으로")
 
     def ref_list(self) -> list:
         """기준 사진 + 다른 색 기준 작은 사진 (확대한 곳만, 보기 보정 적용)"""
-        return [{"id": k, "label": t, "img": _jpg(correct(crop(x, self.cfg), self.cfg), 320, 75)} for k, t, x in self._ref_items()]
+        return [{"id": k, "label": t, "img": _jpg(correct(crop(x, self.cfg), self.cfg), 320, 75)} for k, t, x in self._ref_items(True)]
 
     def ref_view(self, rid) -> str:
-        for k, _, x in self._ref_items():
+        for k, _, x in self._ref_items(rid.startswith("prev:")):
             if k == rid:
                 return _jpg(correct(crop(x, self.cfg), self.cfg), 1600, 88)
         return ""
@@ -666,12 +1032,111 @@ class Vision:
         self._need_cv()
         self.cam.start(self.cfg)
 
+    # ---------------------------------------------------------- 놓는 위치 보정 (작업 자리 카메라)
+    @property
+    def icfg(self):
+        """검사·학습용 설정: 놓는 위치 보정용 네모(부품·홈)는 빼고 (검사 부품이 아님)"""
+        c = self.cfg
+        skip = {c.get("guide_part"), c.get("guide_hole")} - {"", None}
+        return {**c, "rois": [r for r in c["rois"] if r["name"] not in skip]} if skip else c
+
+    def _rois_full_px(self, w, h):
+        return {r["name"]: _px(_roi_full(r["rect"], self.cfg), w, h) for r in self.cfg["rois"]}
+
+    def guide_measure(self, settle=0.0) -> dict:
+        """한 장 찍어 부품이 홈에서 얼마나 밀렸나·돌아갔나 (로봇은 안 움직임)"""
+        self._need_cv()
+        cfg = self.cfg
+        if not self.cam.running:
+            self.cam.start(cfg)
+            time.sleep(1.5)
+        if settle:
+            time.sleep(settle)
+        f = self.cam.fresh(3, 6.0)
+        if f is None:
+            m = {"ok": False, "why": self.cam.error or "카메라 화면이 없습니다"}
+        else:
+            h, w = f.shape[:2]
+            rois = self._rois_full_px(w, h)
+            refs = ([("정답 사진", self.ref)] if self.ref is not None else []) + \
+                [(f"다른 색 {i}", x) for i, x in enumerate(self.alts, 1)]
+            m, best = {"ok": False, "why": "작업 자리 카메라 정답 사진이 없습니다 (부품을 든 채 홈 위에서 찍으세요)"}, -1.0
+            for name, ref in refs:                     # 색마다 정답 사진 → 가장 잘 맞는 것으로
+                try:
+                    r = vision_guide.find(ref, f, rois, cfg["guide_part"], cfg["guide_hole"], cfg)
+                except Exception as e:
+                    r = {"ok": False, "why": f"계산 오류: {e}"}
+                sc = min((r.get("part") or {}).get("score", 0), (r.get("hole") or {}).get("score", 0)) + (1.0 if r.get("ok") else 0.0)
+                if sc > best:
+                    best, m = sc, dict(r, ref=name)
+            for k in ("part", "hole"):                 # 화면에 그릴 네모 (전체 화면 비율)
+                b = m.get(k)
+                if b:
+                    b["box"] = [b["cx"] / w, b["cy"] / h, b["w"] / w, b["h"] / h, b["ang"]]
+        d = vision_guide.correction(m, cfg.get("guide_cal"), cfg.get("guide_rot_on", True))
+        if d:
+            m.update(dx_mm=round(d[0], 2), dy_mm=round(d[1], 2), dth_deg=round(d[2], 2))
+        m["time"] = datetime.now().strftime("%H:%M:%S")
+        if f is not None:
+            m["photo"] = self._guide_photo(f, m)
+        self.guide_last = m
+        return m
+
+    GUIDE_KEEP = 1000
+
+    def _guide_photo(self, f, m):
+        """재기·JOB 보정 때 찍은 사진: 원본(guide_photos) + 부품·홈 박스와 잰 값을 그린 사본(guide_photos_boxed)"""
+        try:
+            st = _stamp() + ("" if m.get("ok") else "_못찾음")
+            d0, d1 = os.path.join(self.dir, "guide_photos"), os.path.join(self.dir, "guide_photos_boxed")
+            os.makedirs(d0, exist_ok=True)
+            os.makedirs(d1, exist_ok=True)
+            _write_img(os.path.join(d0, st + ".jpg"), f)
+            b = f.copy()
+            for k, col in (("hole", (0, 210, 255)), ("part", (255, 220, 40))):
+                p = m.get(k)
+                if p:
+                    box = cv2.boxPoints(((p["cx"], p["cy"]), (p["w"], p["h"]), -p.get("ang", 0.0)))
+                    cv2.polylines(b, [np.int32(np.round(box))], True, col, 2, cv2.LINE_AA)
+                    cv2.drawMarker(b, (int(p["cx"]), int(p["cy"])), col, cv2.MARKER_CROSS, 14, 2)
+            lines = [f"{m['time']}  " + (f"d {m['ex']:+.1f},{m['ey']:+.1f}px {m['eth']:+.2f}deg" if m.get("ok") else "NOT FOUND")]
+            if m.get("part") and m.get("hole"):
+                lines.append(f"score part {m['part']['score']} hole {m['hole']['score']}" + (f"  ref#{m['ref'][-1] if m.get('ref', '').startswith('다른') else 0}" if m.get("ref") else ""))
+            if "dx_mm" in m:
+                lines.append(f"robot X {m['dx_mm']:+.2f} Y {m['dy_mm']:+.2f} mm  {m['dth_deg']:+.2f} deg")
+            for i, t in enumerate(lines):
+                y = 28 + i * 30
+                (tw, th), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.75, 2)
+                cv2.rectangle(b, (6, y - th - 6), (12 + tw, y + 6), (0, 0, 0), -1)
+                cv2.putText(b, t, (9, y), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255) if m.get("ok") else (80, 80, 255), 2, cv2.LINE_AA)
+            _write_img(os.path.join(d1, st + ".jpg"), b)
+            for d in (d0, d1):                           # 오래된 것부터 정리
+                names = sorted(os.listdir(d))
+                for n in names[:max(0, len(names) - self.GUIDE_KEEP)]:
+                    os.remove(os.path.join(d, n))
+            return st
+        except Exception as e:
+            LOG.warn("VISION", f"보정 사진 저장 실패: {e}")
+            return ""
+
+    def guide_run(self, robot, abort=None) -> dict:
+        r = vision_guide.run(self, robot, abort, log=lambda s: LOG.info(robot.rid, s))
+        LOG.info(robot.rid, f"놓는 위치 보정 끝: X {r['dx']:+.2f} Y {r['dy']:+.2f} mm, {r['dth']:+.2f}° ({r['tries']}번 옮김)")
+        return r
+
+    def guide_calibrate(self, robot, abort=None) -> dict:
+        cal = vision_guide.calibrate(self, robot, abort, log=lambda s: LOG.info(robot.rid, s))
+        self.save({"guide_cal": cal}, restart=False)
+        LOG.info(robot.rid, f"놓는 위치 보정 캘리브레이션 저장: {cal['px_per_mm']} 픽셀/mm, 회전 비 {cal['kth']}")
+        return cal
+
     def stop(self):
         self.cam.stop()
 
     def state(self) -> dict:
         return {"have_cv": HAVE_CV, "running": self.cam.running, "error": self.cam.error, "cfg": self.cfg,
                 "resolutions": RESOLUTIONS, "has_ref": self.ref is not None, "alt_refs": len(self.alts), "last": self.last,
+                "guide_last": self.guide_last,
                 "counts": self.counts()}
 
     def counts(self):
@@ -729,14 +1194,66 @@ class Vision:
         return f
 
     def capture(self, label) -> str:
+        """[사진 저장] 정상/NG/판정불가: samples 에 원본 + 학습 사진(dataset)에도 같이.
+        정상 → 부품 모두 '정상' 라벨(확인함). NG/판정불가 → 판정해서 부품마다 미리 채운 라벨(나중에 고치기)"""
         if label not in LABELS:
             raise ValueError("사진 종류는 정상 / NG / 판정불가 중 하나")
         f = self._grab(1)
         d = os.path.join(self.dir, "samples", label)
         os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, f"{LABELS[label]}_{_stamp()}.png")
+        stamp = _stamp()
+        path = os.path.join(d, f"{LABELS[label]}_{stamp}.png")
         _write_img(path, f)
+        self.last_capture_ds = None
+        try:
+            cfg, ref, alts = self.icfg, self.ref, list(self.alts)
+            r = judge_multi(ref, alts, f, cfg) if ref is not None and cfg["rois"] else {"result": UNDECIDED, "parts": [], "msg": "기준 사진·네모 없음"}
+            fa = apply_align(f, r.get("align"))
+            if label == "normal" and cfg["rois"]:
+                r = {**r, "result": PASS, "parts": [{"name": x["name"], "ok": True} for x in cfg["rois"]]}
+            r["source"] = f"사진 저장({LABELS[label]})"
+            self.data.add(stamp, crop(fa, cfg), cfg, r, _write_img)
+            if label == "normal" and cfg["rois"]:
+                self.data.confirm(stamp)
+            self.last_capture_ds = stamp
+        except Exception as e:
+            LOG.warn("VISION", f"학습 사진 저장 실패: {e}")
         return path
+
+    def sample_list(self) -> list:
+        out = []
+        for k, t in LABELS.items():
+            d = os.path.join(self.dir, "samples", k)
+            for n in (os.listdir(d) if os.path.isdir(d) else []):
+                if n.endswith(".png"):
+                    out.append({"id": f"{k}/{n}", "label": t, "stamp": n[len(t) + 1:-4]})
+        return sorted(out, key=lambda x: x["stamp"], reverse=True)
+
+    def _sample_path(self, sid):
+        k, _, n = str(sid).partition("/")
+        if k not in LABELS or not n or os.path.basename(n) != n or not n.endswith(".png"):
+            raise ValueError("사진 이름이 이상합니다")
+        return os.path.join(self.dir, "samples", k, n)
+
+    def sample_img(self, sid, width) -> str:
+        img = _read_img(self._sample_path(sid))
+        return _jpg(img, width, 80) if img is not None else ""
+
+    def sample_remove(self, ids) -> int:
+        """저장한 사진 빼기: 지우지 않고 samples_예전 으로. 같이 들어간 학습 사진도 dataset_예전 으로"""
+        n = 0
+        for sid in ids:
+            p = self._sample_path(sid)
+            if not os.path.exists(p):
+                continue
+            k = os.path.basename(os.path.dirname(p))
+            dst = os.path.join(self.dir, "samples_예전", k)
+            os.makedirs(dst, exist_ok=True)
+            os.replace(p, os.path.join(dst, os.path.basename(p)))
+            self.data.remove([os.path.basename(p)[len(LABELS[k]) + 1:-4]])
+            n += 1
+        LOG.info("VISION", f"저장한 사진 {n}장 samples_예전 으로 옮김")
+        return n
 
     def set_reference(self):
         self._put_reference(self._grab(5))
@@ -791,7 +1308,7 @@ class Vision:
             f = None
             try:
                 self._need_cv()
-                cfg, ref, alts = self.cfg, self.ref, list(self.alts)
+                cfg, ref, alts = self.icfg, self.ref, list(self.alts)
                 if not self.cam.running:
                     self.cam.start(cfg)
                     time.sleep(1.5)            # 켠 직후 자동 노출이 맞을 때까지
@@ -805,6 +1322,7 @@ class Vision:
                          "msg": f"제품이 {cfg['still_timeout_s']:g}초 안에 멈추지 않았습니다 (마지막 변화 {pct:.1f}%)"}
                 else:
                     r = judge_multi(ref, alts, f, cfg)
+                    f = apply_align(f, r.get("align"))      # 저장·YOLO 도 흔들림 맞춘 사진으로
                     if cfg["method"] == "yolo" and f is not None:
                         r = self._judge_yolo(f, cfg, r)
                 r["still_s"] = round(sec, 1)
@@ -835,6 +1353,20 @@ class Vision:
         r["opencv"] = RESULT_TEXT[r_cv["result"]]       # 비교용
         return r
 
+    def drift(self) -> dict:
+        """지금 화면이 기준 사진 때보다 얼마나 움직였나 (판정 안 함)"""
+        self._need_cv()
+        if self.ref is None:
+            raise ValueError("기준 사진이 없습니다")
+        f = self._grab(1)
+        if f.shape != self.ref.shape:
+            raise ValueError("해상도가 기준 사진과 다릅니다")
+        _, al = align_images(self.ref, f, self.cfg)
+        al.pop("M", None)
+        al.pop("H", None)
+        al["limit"] = self.cfg["align_max_px"]
+        return al
+
     def label(self, stamp, index, state):
         m = self.data.set_label(stamp, index, state)
         if self.last and self.last.get("sample") == stamp:
@@ -848,17 +1380,43 @@ class Vision:
             self.last["reviewed"] = True
         return m
 
+    def dataset_list(self):
+        return self.data.items(self.icfg["rois"])
+
+    def dataset_view(self, stamp) -> dict:
+        """학습 사진 크게 (지금 네모를 그려서)"""
+        if not stamp or os.path.basename(stamp) != stamp:
+            raise ValueError("사진 이름이 이상합니다")
+        img = _read_img(os.path.join(self.data.img_dir, stamp + ".jpg"))
+        if img is None:
+            raise ValueError("사진이 없습니다")
+        m = self.data.meta(stamp)
+        res = {"parts": [{"name": p["name"], "ok": p["state"] == "ok"} for p in m.get("parts", [])]}
+        cfg = {**self.cfg, "rois": m.get("rois") or [], "zoom": [0.0, 0.0, 1.0, 1.0]}
+        return {"img": _jpg(annotate(img, cfg, res), 1280, 85), "meta": m}
+
+    def dataset_thumb(self, stamp) -> str:
+        if not stamp or os.path.basename(stamp) != stamp:
+            raise ValueError("사진 이름이 이상합니다")
+        img = _read_img(os.path.join(self.data.img_dir, stamp + ".jpg"))
+        return _jpg(img, 200, 70) if img is not None else ""
+
+    def dataset_remove(self, stamps) -> int:
+        n = self.data.remove(list(stamps))
+        LOG.info("VISION", f"학습 사진 {n}장 dataset_예전 으로 옮김")
+        return n
+
     def yolo_state(self) -> dict:
         self.model.load()
-        return {"stats": self.data.stats(self.cfg["rois"]), "classes": self.yolo.class_names(self.cfg["rois"]),
+        return {"stats": self.data.stats(self.icfg["rois"]), "classes": self.yolo.class_names(self.icfg["rois"]),
                 "model": self.model.info if self.model.net is not None else None, "model_error": self.model.error,
                 "env_ok": self.trainer.env_ok(), "env": self.yolo.VENV_PY, "training": self.trainer.running(),
                 "log": self.trainer.tail(), "bases": YOLO_BASES}
 
     def train(self, epochs=60, only_reviewed=False):
-        if not self.cfg["rois"]:
+        if not self.icfg["rois"]:
             raise ValueError("부품 네모가 없습니다")
-        self.trainer.start(self.data.root, self.cfg["rois"], epochs, only_reviewed, self.cfg["yolo_base"])
+        self.trainer.start(self.data.root, self.icfg["rois"], epochs, only_reviewed, self.cfg["yolo_base"])
 
     def _save_result(self, f, r):
         d = os.path.join(self.dir, "results")
@@ -866,12 +1424,12 @@ class Vision:
         tag = {PASS: "PASS", NG: "NG", UNDECIDED: "UNDECIDED"}[r["result"]]
         stamp = _stamp()
         try:                                     # 학습용: 확대한 곳 원본 + 미리 채운 라벨
-            self.data.add(stamp, crop(f, self.cfg), self.cfg, r, _write_img)
+            self.data.add(stamp, crop(f, self.cfg), self.icfg, r, _write_img)
             r["sample"] = stamp
             r["labels"] = [self.yolo.auto_state(p) for p in r.get("parts", [])]
             r["reviewed"] = False
         except Exception as e:
             LOG.warn("VISION", f"학습 사진 저장 실패: {e}")
-        _write_img(os.path.join(d, f"{stamp}_{tag}.jpg"), annotate(correct(crop(f, self.cfg), self.cfg), self.cfg, r))
+        _write_img(os.path.join(d, f"{stamp}_{tag}.jpg"), annotate(correct(crop(f, self.cfg), self.cfg), self.icfg, r))
         for old in sorted(n for n in os.listdir(d) if n.endswith(".jpg"))[:-KEEP_RESULTS]:
             os.remove(os.path.join(d, old))

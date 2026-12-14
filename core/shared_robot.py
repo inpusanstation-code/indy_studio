@@ -33,6 +33,41 @@ def gateway_state(url: str, timeout: float = 3.0) -> Tuple[Optional[dict], str]:
         return None, str(e)
 
 
+# ST3 Gateway 가 돌 수 있는 PC (앞쪽 우선). 12/14 Dan: .41 → .181 → .42(Studio PC 대기 Gateway)
+ST3_GATEWAYS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://192.168.3.42:8080"]
+
+
+def _gw_urls(url: str):
+    """설정값(쉼표로 여러 개 가능). 예전 기본값(.181 하나)이면 세 곳 목록으로 봄"""
+    urls = [u.strip().rstrip("/") for u in (url or "").split(",") if u.strip()]
+    if urls == ["http://192.168.3.181:8080"]:
+        return list(ST3_GATEWAYS)
+    return urls
+
+
+def _holding(st: dict) -> bool:
+    """그 Gateway 가 PLC(주·엘리베이터)나 로봇을 실제로 잡고 있나"""
+    return bool((st.get("main") or {}).get("ok") or (st.get("elev") or {}).get("ok")
+                or (st.get("robot") or {}).get("connected"))
+
+
+def find_gateway(url: str, timeout: float = 3.0) -> Tuple[Optional[dict], str, str]:
+    """(상태, 그 주소, 오류). PLC·로봇을 잡고 있는 Gateway 를 앞쪽 우선으로 고름.
+    응답만 하고 아무것도 못 잡은 곳은 다른 곳이 없을 때만. 아무도 응답 없으면 (None, "", 오류)"""
+    spare, errs = None, []
+    for u in _gw_urls(url):
+        st, err = gateway_state(u, timeout)
+        if st is None:
+            errs.append(f"{u.replace('http://', '')}: {err}")
+            continue
+        if _holding(st):
+            return st, u, ""
+        spare = spare or (st, u)
+    if spare:
+        return spare[0], spare[1], ""
+    return None, "", "; ".join(errs)
+
+
 def gateway_busy(st: dict) -> str:
     """Gateway 가 로봇을 쓰고 있거나 곧 쓸 이유 (빈 문자열 = 쉬는 중)"""
     rb = st.get("robot") or {}
@@ -81,14 +116,15 @@ def takeover_check(robot, force_no_gateway: bool = False) -> str:
         return why
     url = robot.cfg.gateway_url
     if url:
-        st, err = gateway_state(url)
+        st, base, err = find_gateway(url)
         if st is None:
             if not force_no_gateway:
-                return f"GATEWAY_UNREACHABLE: ST3 Gateway({url}) 상태를 못 읽었습니다 ({err})"
+                where = ", ".join(u.replace("http://", "") for u in _gw_urls(url))
+                return f"GATEWAY_UNREACHABLE: ST3 Gateway({where}) 상태를 못 읽었습니다 ({err})"
         else:
             why = gateway_busy(st)
             if why:
-                return why
+                return f"{why} [Gateway {base.replace('http://', '')}]"
     return ""
 
 
@@ -117,7 +153,7 @@ class SharedWatch:
             why = ""
             url = r.cfg.gateway_url
             if url:
-                st, err = gateway_state(url, timeout=2.0)
+                st, _base, err = find_gateway(url, timeout=1.5)
                 if st is None:
                     gw_fail += 1
                     self.note = f"Gateway 상태 못 읽음 ({gw_fail}회)"

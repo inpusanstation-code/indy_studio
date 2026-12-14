@@ -113,6 +113,26 @@ def _set_base(s, base):
         LOG.add(s["key"], "통합 서버", "%s 주소 바뀜: %s → %s" % (s.get("name", s["key"]), old, base), level="warn")
 
 
+ST3_ALTS_LIST = []      # 시나리오 실행기와 같이 쓰는 st3_alts 목록 (제자리에서 바꿈)
+
+
+def apply_st3_pick():
+    """ST3 HMI 에서 고른 Gateway(.41 / .181 / .42 / 자동)를 통합 HMI·시나리오·화면에 적용"""
+    try:
+        import st3_gw_ctl
+        new = st3_gw_ctl.bases_for()
+    except Exception as e:  # noqa: BLE001
+        print("st3 선택 읽기 실패", e)
+        return
+    s = next((x for x in CFG["stations"] if x["key"] == "st3" and x.get("bases")), None)
+    if not s:
+        return
+    s["bases"] = list(new)
+    ST3_ALTS_LIST[:] = new
+    if ACTIVE.get("st3") not in new:
+        _set_base(s, new[0])
+
+
 def _get_station(s):
     """state 읽기. bases 가 있으면 지금 주소 → 안 되면 다른 주소 순서로. 30초마다 맨 앞(우선) 주소로 돌아갈 수 있는지 봄"""
     bases = s.get("bases") or []
@@ -123,16 +143,112 @@ def _get_station(s):
     if cur != bases[0] and time.time() - s.get("_pref_t", 0) > 30:
         s["_pref_t"] = time.time()
         order = [bases[0]] + [b for b in order if b != bases[0]]
-    err = None
+    err, spare = None, None
     for b in order:
         try:
             j = _get(b + s.get("state_path", ""))
-            _set_base(s, b)
-            return j
         except Exception as e:  # noqa: BLE001
             err = err or e
+            continue
+        if _holding(j):                       # 그 PC에서 Gateway가 PLC·로봇을 실제로 잡고 있음
+            _set_base(s, b)
+            return j
+        spare = spare or (b, j)               # 응답은 하지만 아무것도 못 잡음 → 다른 곳이 없을 때만 씀
+    if spare:
+        _set_base(s, spare[0])
+        return spare[1]
     raise err
 
+
+def _holding(j):
+    """ST3 Gateway 상태: 주 PLC·엘리베이터 PLC·로봇 중 하나라도 실제로 붙어 있나"""
+    if not isinstance(j, dict) or "main" not in j:
+        return True                           # ST3 Gateway 형식이 아니면 응답만으로 판단
+    return bool((j.get("main") or {}).get("ok") or (j.get("elev") or {}).get("ok")
+                or (j.get("robot") or {}).get("connected"))
+
+
+ST3_FOLLOW = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ST3 패널</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:sans-serif}iframe{border:0;width:100%;height:100%;display:block}
+#tag{z-index:5;position:fixed;left:384px;top:46px;font-size:11px;color:rgba(220,232,240,.38);padding:2px 6px;cursor:pointer;white-space:nowrap}
+#pn{z-index:6;position:fixed;left:380px;top:66px;width:440px;background:#1d2a33;color:#e8eef2;border:1px solid #4a6170;border-radius:10px;padding:14px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none}
+#pn h3{margin:0 0 10px;font-size:18px}#pn table{width:100%;border-collapse:collapse;font-size:15px}#pn td{padding:6px 4px;border-bottom:1px solid #33454f}
+.dot{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:6px;vertical-align:middle}
+.bt{font-size:16px;padding:10px 12px;margin:8px 6px 0 0;border:0;border-radius:8px;color:#fff;cursor:pointer}
+.bt:disabled{opacity:.4}.pk{background:#3a4f5c}.pk.on{background:#2d6da3;outline:2px solid #9fd0ff}#msg{margin-top:10px;font-size:14px;min-height:18px;color:#ffd479}.sub{font-size:12px;color:#9ab}</style></head>
+<body><iframe id="f"></iframe>
+<div id="nogw" style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:#14202a;color:#e8eef2;padding:120px 40px 0;font-size:22px">
+<div id="nogw-t" style="font-size:28px;font-weight:700;margin-bottom:14px">ST3 Gateway가 응답하지 않습니다</div>
+<div>그 PC에서 Gateway가 켜져 있는지 확인하거나, 위 선택 창에서 다른 Gateway([.42] 또는 [자동])를 고르세요.<br>Gateway가 다시 응답하면 화면이 자동으로 돌아옵니다.</div></div><div id="tag">ST3 Gateway 찾는 중…</div>
+<div id="pn"><h3>ST3 Gateway 선택</h3><table id="tb"></table>
+<div class="sub" id="md"></div>
+<div><button class="bt pk" data-p="auto">자동 (.41→.181→.42)</button>
+<button class="bt pk" data-p="http://192.168.3.41:8080">.41</button>
+<button class="bt pk" data-p="http://192.168.3.181:8080">.181</button>
+<button class="bt pk" data-p="http://192.168.3.42:8080">.42</button>
+<button class="bt" style="background:#5f7581" id="cl">닫기</button></div>
+<div id="msg"></div><div class="sub">.41·.181은 여기서 켜고 끌 수 없습니다. 고르면 화면이 그쪽을 보고 .42는 내려갑니다.</div></div>
+<script>
+// ST3 Gateway 가 지금 있는 PC(.41 → .181 → .42 순, PLC·로봇을 잡고 있는 곳)의 /panel 을 띄우고, 바뀌면 따라감
+var cur = "", f = document.getElementById("f"), tag = document.getElementById("tag"), pn = document.getElementById("pn");
+function $(i){return document.getElementById(i)}
+function req(m, u, body, cb){ var x = new XMLHttpRequest(); x.open(m, u); x.timeout = 15000;
+  x.onload = function(){ try { cb(JSON.parse(x.responseText)) } catch(e){} };
+  x.onerror = x.ontimeout = function(){ cb(null) };
+  if (body) { x.setRequestHeader("Content-Type","application/json"); x.send(JSON.stringify(body)) } else x.send() }
+var down = false;
+function poll(){
+  // 고른 Gateway 가 응답할 때만 그 패널을 띄움. 응답 없으면 빈 화면(시간 초과) 대신 안내 + 선택 창
+  req("GET", "/api/summary?t=" + Date.now(), null, function(d){
+    if (!d || !d.st3) return;
+    var st = d.st3, b = st.base, ok = st.ok && (st.age_s == null || st.age_s < 10);
+    tag.textContent = "Gateway " + (b || "?").replace("http://", "") + (ok ? "" : " (응답 없음)") + " ▾";
+    if (!ok) {
+      if (!down) { down = true; cur = ""; f.src = "about:blank"; $("nogw").style.display = "block";
+                   pn.style.display = "block"; show(); }
+      $("nogw-t").textContent = "ST3 Gateway " + (b || "").replace("http://", "") + " 이(가) 응답하지 않습니다";
+      return;
+    }
+    if (down) { down = false; $("nogw").style.display = "none"; }
+    if (b && b != cur) { cur = b; f.src = b + "/panel"; }
+  });
+}
+var MODE = {auto:"자동 (.41 → .181 → .42)", now:".42 켜는 중", off:".42 쓰지 않음"};
+function show(){
+  req("GET", "/api/st3gw?t=" + Date.now(), null, function(s){
+    if (!s) { $("msg").textContent = "통합 HMI 응답 없음"; return; }
+    var h = "";
+    s.gateways.forEach(function(g){
+      var col = g.holding ? "#2ecc71" : (g.answer ? "#e0a030" : "#6b7b85");
+      var txt = g.holding ? ("잡고 있음" + (g.plc ? " · PLC" : "") + (g.robot ? " · 로봇" : "")) : (g.answer ? "켜짐 · 장비 연결 없음" : "꺼짐");
+      if (g.busy) txt += " · " + g.busy;
+      var on = cur && g.base == cur ? " ◀ 화면" : "";
+      h += "<tr><td><span class='dot' style='background:" + col + "'></span>" + g.label + "</td><td>" + txt + on + "</td></tr>";
+    });
+    $("tb").innerHTML = h;
+    var pl = s.pick == "auto" ? "자동 (.41 → .181 → .42)" : s.pick.replace("http://", "").replace(":8080", "");
+    $("md").textContent = "지금 선택: " + pl + (s.standby_running ? "" : " · .42 대기 실행기 꺼짐");
+    Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){ b.className = "bt pk" + (b.getAttribute("data-p") == s.pick ? " on" : ""); });
+  });
+}
+tag.onclick = function(){ pn.style.display = pn.style.display == "block" ? "none" : "block"; $("msg").textContent = ""; show(); };
+$("cl").onclick = function(){ pn.style.display = "none"; };
+var ASK = {"auto":"자동으로 바꿀까요?\n.41 → .181 → .42 순서로, PLC·로봇을 잡고 있는 Gateway를 따라갑니다. .42는 .41·.181이 20초 넘게 없을 때만 켜집니다.",
+  "http://192.168.3.41:8080":".41 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .41은 여기서 켤 수 없으니, .41에서 Gateway가 돌고 있어야 합니다.",
+  "http://192.168.3.181:8080":".181 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .181은 여기서 켤 수 없으니, .181에서 Gateway가 돌고 있어야 합니다.",
+  "http://192.168.3.42:8080":".42(Studio PC) Gateway로 바꿀까요?\n.41·.181이 장비를 잡고 있으면 켜지지 않습니다. 켜지면 PLC40·50과 로봇 3을 .42가 맡습니다."};
+Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){
+  b.onclick = function(){
+    var m = b.getAttribute("data-p");
+    if (!confirm(ASK[m])) return;
+    $("msg").textContent = "보내는 중…";
+    req("POST", "/api/st3gw", {pick: m}, function(r){ $("msg").textContent = r ? r.msg : "응답 없음"; cur = ""; poll(); setTimeout(show, 3000); setTimeout(show, 8000); });
+  };
+});
+poll(); setInterval(poll, 3000); setInterval(function(){ if (pn.style.display == "block") show(); }, 5000);
+if (location.search.indexOf("open=1") >= 0) tag.onclick();
+</script></body></html>'''
 
 _SCN_URLS = {}
 
@@ -283,6 +399,12 @@ class H(BaseHTTPRequestHandler):
             except SR.Refused as e:
                 out = {"ok": False, "msg": str(e)}
             return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if p == "/api/st3gw":             # ST3 Gateway 선택 상태 (.41·.181 상태, .42 대기 모드)
+            import st3_gw_ctl
+            return self._send(200, json.dumps(st3_gw_ctl.status(), ensure_ascii=False).encode("utf-8"),
+                              "application/json; charset=utf-8")
+        if p in ("/st3", "/st3/"):         # ST3 HMI PC(.43) 키오스크용: 지금 Gateway 를 잡고 있는 PC 의 패널을 따라감
+            return self._send(200, ST3_FOLLOW.encode("utf-8"), "text/html; charset=utf-8")
         if p.startswith("/go/"):           # 주소가 바뀌는 역 화면: 지금 응답하는 PC 로 보냄
             s = next((x for x in CFG["stations"] if x["key"] == p[4:]), None)
             if not s or not s.get("url"):
@@ -322,6 +444,35 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
         except ValueError:
             body = {}
+        if p == "/api/st3gw":             # ST3 HMI 에서 .42 대기 Gateway 모드 바꾸기 (auto / now / off)
+            import st3_gw_ctl
+            if "pick" in body:
+                ok, msg = st3_gw_ctl.set_pick(str(body.get("pick", "")))
+                if ok:
+                    apply_st3_pick()
+            else:
+                ok, msg = st3_gw_ctl.set_mode(str(body.get("mode", "")))
+            LOG.add("st3", "Gateway 선택", "%s → %s (%s)" % (body.get("mode"), msg, self.client_address[0]), "info" if ok else "warn")
+            return self._send(200 if ok else 409, json.dumps({"ok": ok, "msg": msg}, ensure_ascii=False).encode("utf-8"),
+                              "application/json; charset=utf-8")
+        if p == "/vision/judge":         # ST2 HMI [비전 검사] → Studio 시험 판정 1회 (PLC 로 안 보냄)
+            code, out = 502, json.dumps({"ok": False, "msg": "Studio 비전 응답 없음"}, ensure_ascii=False).encode("utf-8")
+            try:
+                rq = urllib.request.Request(CFG.get("vision_url", "http://127.0.0.1:8103") + "/vision/judge", data=b"{}",
+                                            method="POST", headers={"X-From": self.client_address[0]})
+                with urllib.request.urlopen(rq, timeout=3) as r:
+                    code, out = r.status, r.read()
+            except urllib.error.HTTPError as e:
+                code, out = e.code, e.read() or out
+            except Exception:  # noqa: BLE001
+                pass
+            LOG.add("st2", "비전 검사 요청", "%s (%s)" % (code, self.client_address[0]), "info" if code == 202 else "warn")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(out)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return self.wfile.write(out)
         if p == "/api/st1/press" and ST1:
             r = ST1.press(body.get("i", -1), who=self.client_address[0])
             LOG.add("st1", "통합 HMI 버튼", "%s %s (%s)" % ("보냄" if r["ok"] else "실패", r["msg"], self.client_address[0]),
@@ -426,8 +577,12 @@ def main():
     for s in CFG["stations"]:
         if s.get("bases"):
             urls.setdefault(s["key"] + "_alts", list(s["bases"]))
+            if s["key"] == "st3":
+                ST3_ALTS_LIST[:] = urls["st3_alts"]
+                urls["st3_alts"] = ST3_ALTS_LIST
             _set_base(s, s["bases"][0])        # 처음엔 맨 앞 주소, 읽어 보고 바뀜
     _SCN_URLS.update(urls)
+    apply_st3_pick()
     urls.setdefault("st1", "http://127.0.0.1:%d" % port)   # ST1 버튼은 이 서버의 PLC10 연결로
     RUN = SR.Runner(SR.Line(urls), ask=None, echo=False)
     RUN.on_log = lambda lv, text: LOG.add("line", "시나리오", text,

@@ -151,6 +151,8 @@ class _Channel:
         self.paused_at = 0.0
         self.history: List[dict] = []
         self.chk = _Check()
+        self.skip_job = False        # 이번 JOB 을 '했다치고' 처리 중 (로봇 실행 없음)
+        self.skip_at = 0.0
 
     def snapshot(self):
         return {"state": self.state, "reason": self.reason,
@@ -160,6 +162,9 @@ class _Channel:
                 "elapsed_s": round(time.time() - self.started, 1) if self.state == "BUSY" else 0,
                 "req": self.req, "reset": self.reset, "pause": self.pause, "out": dict(self.out),
                 "history": self.history[-10:], "check": self.chk.snapshot()}
+
+
+SKIP_BUSY_S = 0.5   # 했다치고 넘어가기: BUSY 를 이만큼 보여 준 뒤 DONE
 
 
 class _Check:
@@ -195,6 +200,19 @@ class K2JobGateway:
         self._hb = 0
         self._hb_t = 0.0
         self._plc_was = False
+        self.skip: Dict[str, bool] = {}   # 했다치고 넘어가기 (앱 켜 있는 동안만, 저장 안 함)
+
+    def set_skip(self, rid, on: bool) -> tuple:
+        if rid not in self.ch:
+            return False, f"{rid} 없음"
+        on = bool(on)
+        if self.skip.get(rid, False) != on:
+            self.skip[rid] = on
+            if on:
+                LOG.warn("K2", f"{rid} JOB 했다치고 넘어가기 켬 - JOB 요청이 오면 로봇을 움직이지 않고 바로 DONE 을 보냅니다")
+            else:
+                LOG.info("K2", f"{rid} JOB 했다치고 넘어가기 끔 - 다시 실제 로봇으로 JOB 실행")
+        return True, f"{rid} 했다치고 넘어가기 {'켬' if on else '끔'}"
 
     # ------------------------------------------------------------ 시작/정지
     def _on(self, rid) -> bool:
@@ -247,7 +265,8 @@ class K2JobGateway:
         return {"running": self.running,
                 "channels": {rid: {**c.snapshot(), "enabled": self._on(rid),
                                    "controlled": bool(self.m.robots[rid].cfg.enabled),
-                                   "station": self.m.robots[rid].cfg.k2.station}
+                                   "station": self.m.robots[rid].cfg.k2.station,
+                                   "skip": bool(self.skip.get(rid, False))}
                              for rid, c in self.ch.items()}}
 
     # ------------------------------------------------------------ 루프
@@ -340,7 +359,19 @@ class K2JobGateway:
                 self._to_error(c, R_GATEWAY, f"시작 시 JOB_REQ 가 이미 ON - 실행 안 함, PLC 에서 {how} 후 다시 요청")
 
         # ---------------- 상태별 처리
-        if c.state == "BUSY":
+        if c.state == "BUSY" and c.skip_job:
+            if reset_rise:
+                self._log(c, "RESET", "BUSY 중 JOB_RESET (했다치고)")
+                c.skip_job = False
+                self._clear(c)
+            elif c.req == 0:
+                c.skip_job = False
+                self._to_error(c, R_INVALID_SEQ, "DONE 전에 JOB_REQ 가 내려감 (했다치고)")
+            elif time.time() - c.skip_at >= SKIP_BUSY_S:
+                c.skip_job = False
+                c.state = "DONE"
+                self._log(c, "DONE", f"JOB {c.job_code} 했다치고 완료 - 로봇 실행 안 함")
+        elif c.state == "BUSY":
             if reset_rise:
                 runner.stop()
                 self._log(c, "RESET", "BUSY 중 JOB_RESET → 로봇 정지")
@@ -547,6 +578,11 @@ class K2JobGateway:
         self._log(c, "REQ", f"JOB {code} {K2_JOB_NAMES.get(code, '?')} / CYCLE_ID {c.cycle_id}")
         if code not in K2_STATION_JOBS.get(k2.station, []):
             return self._to_error(c, R_INVALID_SEQ, f"{k2.station} 에 없는 JOB_CODE {code}")
+        if self.skip.get(c.rid, False):
+            c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, "했다치고 넘어가기 (로봇 실행 안 함)"
+            c.skip_job, c.skip_at = True, time.time()
+            self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
+            return
         prog = (k2.job_programs or {}).get(code, "")
         if not prog:
             return self._to_error(c, R_RECIPE, f"JOB {code} 에 연결된 프로그램 없음 (settings.json k2.job_programs)")
@@ -609,7 +645,7 @@ class K2JobGateway:
     def _write_outputs(self, c, k2, robot, runner):
         ready = 0
         if c.state == "IDLE" and c.req == 0:
-            ready = 1 if self._robot_ready(robot, runner)[0] else 0
+            ready = 1 if (self.skip.get(c.rid, False) or self._robot_ready(robot, runner)[0]) else 0
         if not ready:
             self._w(c, k2.job_ready, 0)            # 요청 받음: READY=0 → BUSY=1 순서
         self._w(c, k2.job_busy, 1 if c.state == "BUSY" else 0)

@@ -139,6 +139,91 @@ def rules():
     check("추가 기준: 검은·흰 정상 PASS, 빠짐·다른 부품 빠짐·틀어짐 NG", [r["result"] for r in rs] == [1, 1, 2, 2, 2], [(r["result"], r["msg"]) for r in rs])
     check("추가 기준과 맞으면 메시지에 표시", "추가 기준 1번" in rs[0]["msg"] and rs[0]["parts"][0].get("ref") == 1, rs[0]["msg"])
     check("추가 기준 없으면 그대로", vision.judge_multi(ref, [], dark(5), cfg)["result"] == 2)
+
+    # 카메라 흔들림: 화면 전체가 옮겨지고 살짝 돌아감 (제품·배경 같이)
+    def cam(img, dx, dy, deg):
+        M = cv2.getRotationMatrix2D((W / 2, H / 2), deg, 1.0)
+        M[:, 2] += (dx, dy)
+        return cv2.warpAffine(img, M, (W, H), borderMode=cv2.BORDER_REFLECT)
+    def frame(img):                                # 실제 화면처럼 배경에 프레임·레일·케이블 (제품 자리 밖)
+        img = img.copy()
+        r = np.random.default_rng(7)
+        for _ in range(60):
+            x, y = int(r.integers(0, W)), int(r.integers(0, H))
+            if 250 < x < 1000 and 150 < y < 460:
+                continue
+            c = tuple(int(v) for v in r.integers(0, 255, 3))
+            if r.random() < 0.5:
+                cv2.rectangle(img, (x, y), (x + int(r.integers(10, 80)), y + int(r.integers(10, 80))), c, -1)
+            else:
+                cv2.line(img, (x, y), (x + int(r.integers(-150, 150)), y + int(r.integers(-150, 150))), c, int(r.integers(2, 8)))
+        return img
+    sref = frame(ref)
+    off = vision.norm_cfg({**cfg, "align": False})
+    rs = [vision.judge_images(sref, cam(frame(scene(seed=5, **k)), 22, -14, 1.0), cfg) for k in ({}, {"gear": False}, {"pack": False})]
+    check("흔들림 보정: 22·-14픽셀·1° 움직여도 정상 PASS, 빠짐 NG", [r["result"] for r in rs] == [1, 2, 2], [(r["result"], r["msg"]) for r in rs])
+    al = rs[0].get("align") or {}
+    check("흔들림 보정: 움직인 양을 알려 줌", al.get("ok") and abs(al["deg"] - 1.0) < 0.3 and abs(al["dx"] - 22) < 3 and abs(al["dy"] + 14) < 3 and al["move"] > 15 and "흔들림 보정" in rs[0]["msg"], al)
+    check("보정 끄면 같은 사진이 PASS 아님", vision.judge_images(sref, cam(frame(scene(seed=5)), 22, -14, 1.0), off)["result"] != 1)
+    r = vision.judge_images(sref, cam(frame(scene(seed=5)), 130, 0, 0), cfg)
+    check("너무 많이 움직이면 판정 불가 (카메라 고정 안내)", r["result"] == 3 and "카메라" in r["msg"], r["msg"])
+    # 컨베이어 추가 기준: 이동·회전·거리·기울기를 나눠서 알려 주고 맞춤
+    cc = vision.norm_cfg({**cfg, "align_rects": [[0.0, 0.0, 0.18, 1.0], [0.8, 0.0, 0.2, 1.0]]})
+    src = np.float32([[0, 0], [W, 0], [W, H], [0, H]])
+    tilt = lambda img: cv2.warpPerspective(img, cv2.getPerspectiveTransform(src, np.float32([[20, 10], [W - 20, -10], [W, H + 10], [0, H - 10]])), (W, H), borderMode=cv2.BORDER_REFLECT)
+    r = vision.judge_images(sref, tilt(frame(scene(seed=5))), cc)
+    al = r.get("align", {})
+    check("컨베이어 기준: 기울어진 카메라 → '기울기'로 알고 맞춰서 PASS", r["result"] == 1 and al.get("base") == "컨베이어" and any(k.startswith("기울기") for k in al.get("kinds", [])), (r["msg"], {k: al.get(k) for k in ("kinds", "how", "tilt_x")}))
+    near = lambda img: cv2.warpAffine(img, cv2.getRotationMatrix2D((W / 2, H / 2), 0, 1.04), (W, H), borderMode=cv2.BORDER_REFLECT)
+    r = vision.judge_images(sref, near(frame(scene(seed=5))), cc)
+    al = r.get("align", {})
+    check("컨베이어 기준: 카메라가 가까워짐 → '거리'로 알고 PASS", r["result"] == 1 and any(k.startswith("거리") for k in al.get("kinds", [])), (r["msg"], al.get("kinds")))
+    r = vision.judge_images(sref, cam(frame(scene(seed=5)), 22, -14, 1.0), cc)
+    al = r.get("align", {})
+    check("컨베이어 기준: 이동·회전만 → 기울기·거리 아님", r["result"] == 1 and "이동" in al.get("kinds", []) and "회전" in al.get("kinds", []) and not any(k.startswith(("기울기", "거리")) for k in al["kinds"]), al.get("kinds"))
+    r = vision.judge_images(sref, frame(scene(seed=5)), cfg)
+    check("안 움직였으면 보정 안 함", r["result"] == 1 and (r.get("align") or {}).get("move", 99) < 1.5 and "흔들림" not in r["msg"], r.get("align"))
+
+    # 탱크(기준 부품): 제품 전체가 컨베이어 위에서 조금 다른 자리에 옴
+    def product(dx, gear=True, pack=True, pack_dx=0):
+        img = NOISE_BG.copy()
+        if gear:
+            x = 300 + dx
+            cv2.rectangle(img, (x, 200), (x + 200, 400), (150, 150, 150), -1)
+            cv2.circle(img, (x + 100, 300), 70, (40, 40, 40), 12)
+            cv2.circle(img, (x + 60, 250), 12, (200, 200, 200), -1)
+        if pack:
+            cv2.rectangle(img, (800 + dx + pack_dx, 250), (950 + dx + pack_dx, 400), (180, 90, 30), -1)
+        return np.clip(img.astype(np.float32) + np.random.default_rng(5).normal(0, 3, img.shape), 0, 255).astype(np.uint8)
+    anc = vision.norm_cfg({**cfg, "anchor": "변속기", "search_px": 20})
+    noanc = vision.norm_cfg({**cfg, "search_px": 20})
+    check("기준 부품 이름은 네모 중 하나만", anc["anchor"] == "변속기" and vision.norm_cfg({**cfg, "anchor": "없는것"})["anchor"] == "")
+    rs = [vision.judge_images(ref, product(*a, **k), anc) for a, k in (((60,), {}), ((60,), {"pack": False}), ((60,), {"pack_dx": 70}), ((-50,), {}))]
+    check("탱크 기준: 제품이 60·-50픽셀 와도 PASS, 다른 부품 빠짐·틀어짐 NG", [r["result"] for r in rs] == [1, 2, 2, 1], [(r["result"], r["msg"]) for r in rs])
+    check("탱크 기준: 탱크 위치를 알려 줌", "탱크 위치 +60" in rs[0]["msg"] and rs[0]["parts"][1]["ox"] == 60, rs[0]["msg"])
+    check("탱크 기준 없으면 같은 사진이 NG", vision.judge_images(ref, product(60), noanc)["result"] == 2)
+    check("탱크 없으면 NG", vision.judge_images(ref, product(60, gear=False), anc)["result"] == 2)
+    # 탱크 네모 안에 파워팩 네모: 파워팩 색이 바뀌어도 탱크는 정상, 파워팩만 따로 판정
+    TW = [{"name": "탱크", "rect": [280 / W, 180 / H, 700 / W, 240 / H]}, {"name": "팩", "rect": [790 / W, 240 / H, 170 / W, 170 / H]}]
+    def tankscene(pack_col=(180, 90, 30), pack=True):
+        img = NOISE_BG.copy()
+        cv2.rectangle(img, (300, 200), (960, 400), (150, 150, 150), -1)
+        cv2.circle(img, (400, 300), 70, (40, 40, 40), 12)
+        cv2.circle(img, (360, 250), 12, (200, 200, 200), -1)
+        if pack:
+            cv2.rectangle(img, (800, 250), (950, 390), pack_col, -1)
+            cv2.circle(img, (875, 320), 15, (20, 20, 20), -1)
+        return np.clip(img.astype(np.float32) + np.random.default_rng(5).normal(0, 3, img.shape), 0, 255).astype(np.uint8)
+    tc = vision.norm_cfg({"rois": TW, "anchor": "탱크"})
+    tref = tankscene()
+    r1 = vision.judge_images(tref, tankscene((235, 235, 235)), tc)
+    check("팩 색만 바뀜: 탱크는 정상, 팩만 NG", [p["ok"] for p in r1["parts"]] == [True, False], r1["msg"])
+    r2 = vision.judge_multi(tref, [tankscene((235, 235, 235))], tankscene((235, 235, 235)), tc)
+    check("팩 다른 색을 추가 기준으로 → PASS", r2["result"] == 1, r2["msg"])
+    r3 = vision.judge_multi(tref, [tankscene((235, 235, 235))], tankscene(pack=False), tc)
+    check("추가 기준 있어도 팩 빠지면 NG", r3["result"] == 2 and [p["ok"] for p in r3["parts"]] == [True, False], r3["msg"])
+    img = vision.annotate(product(60), anc, rs[0])
+    check("판정 사진의 네모가 찾은 자리에", img.shape == ref.shape)
     check("기준 사진 없음 → 판정 불가", vision.judge_images(None, ref, cfg)["result"] == 3)
     check("네모 없음 → 판정 불가", vision.judge_images(ref, ref, vision.norm_cfg({}))["result"] == 3)
     check("화면 없음 → 판정 불가", vision.judge_images(ref, None, cfg)["result"] == 3)
@@ -189,6 +274,23 @@ def camera():
     v.save({"rois": ROIS, "settle_s": 0})
     check("이전 기준 사진 보관", any(n.startswith("reference_이전") for n in os.listdir(v.dir)))
     samp = v.capture("normal")
+    ds = v.last_capture_ds
+    m = v.data.meta(ds) if ds else {}
+    check("[사진 저장] 정상 → 학습 사진에도, 부품 모두 정상·확인함", ds and [p["state"] for p in m["parts"]] == ["ok", "ok"] and m["reviewed"], m)
+    v.capture("ng")
+    m2 = v.data.meta(v.last_capture_ds)
+    check("[사진 저장] NG → 판정한 라벨(확인 전)", len(m2["parts"]) == 2 and not m2["reviewed"] and m2["source"] == "사진 저장(NG)", m2)
+    sl = v.sample_list()
+    check("저장한 사진 목록", len(sl) == 5 and sl[0]["label"] == "NG" and v.sample_img(sl[0]["id"], 200), sl[:1])
+    c0 = v.counts()["ng"]
+    n = v.sample_remove([sl[0]["id"]])
+    check("저장한 사진 빼기 → samples_예전 + 학습 사진도 dataset_예전", n == 1 and v.counts()["ng"] == c0 - 1
+          and os.path.isdir(os.path.join(v.dir, "samples_예전", "ng")) and os.path.exists(os.path.join(v.dir, "dataset_예전", "meta", v.last_capture_ds + ".json")))
+    try:
+        v.sample_remove(["normal/../../x.png"])
+        check("이상한 저장 사진 이름 거부", False)
+    except ValueError:
+        check("이상한 저장 사진 이름 거부", True)
     old = v.ref
     v.reference_from_file(samp)
     check("저장된 사진을 기준으로, 네모 유지", v.ref is not old and np.array_equal(v.ref, vision._read_img(v.ref_path)) and len(v.cfg["rois"]) == 2)
@@ -216,6 +318,25 @@ def camera():
         check("이상한 사진 이름 거부", False)
     except ValueError:
         check("이상한 사진 이름 거부", True)
+    its = v.dataset_list()
+    check("학습 사진 목록: 라벨·확인 표시", its and its[0]["stamp"] == st and its[0]["states"] == ["shifted", "missing"] and its[0]["reviewed"], its[:1])
+    check("학습 사진 크게 보기·작은 사진", v.dataset_view(st)["img"] and v.dataset_thumb(st))
+    r_extra = v.judge()
+    n = v.dataset_remove([r_extra["sample"]])
+    old = os.path.join(v.dir, "dataset_예전")
+    check("학습에서 빼기: 사진·라벨·기록을 dataset_예전 으로", n == 1 and os.path.exists(os.path.join(old, "images", r_extra["sample"] + ".jpg"))
+          and os.path.exists(os.path.join(old, "meta", r_extra["sample"] + ".json")) and not os.path.exists(os.path.join(ds.img_dir, r_extra["sample"] + ".jpg")))
+    bx = os.path.join(v.dir, "dataset_boxed")
+    check("박스 그린 사본 (dataset_boxed)", os.path.exists(os.path.join(bx, st + ".jpg")) and
+          sorted(os.listdir(bx)) == sorted(os.listdir(ds.img_dir)), (len(os.listdir(bx)), len(os.listdir(ds.img_dir))))
+    t0 = os.path.getmtime(os.path.join(bx, st + ".jpg"))
+    time.sleep(0.05)
+    v.label(st, 0, "ok")
+    check("라벨 고치면 사본 다시 그림", os.path.getmtime(os.path.join(bx, st + ".jpg")) > t0)
+    check("빼면 사본도 dataset_예전 으로", not os.path.exists(os.path.join(bx, r_extra["sample"] + ".jpg"))
+          and os.path.exists(os.path.join(old, "boxed", r_extra["sample"] + ".jpg")))
+    os.remove(os.path.join(bx, st + ".jpg"))
+    check("없는 사본은 다시 채움", v.data.boxed_sync() >= 1 and os.path.exists(os.path.join(bx, st + ".jpg")))
     yst = v.yolo_state()
     check("학습 현황: 부품별 개수", yst["stats"]["usable"] >= 1 and yst["classes"] == ["1_ok", "1_missing", "2_ok", "2_missing"] and yst["model"] is None, yst["stats"])
     v.save({"method": "yolo"})
@@ -225,7 +346,11 @@ def camera():
     check("판정 방식 기본은 opencv", vision.norm_cfg({})["method"] == "opencv" and vision.norm_cfg({"method": "x"})["method"] == "opencv")
     check("추가 기준 저장", v.add_alt_reference() == 1 and v.state()["alt_refs"] == 1 and len(v._alt_paths()) == 1)
     rl = v.ref_list()
-    check("기준 사진 줄: 기준 + 다른 색", [x["label"] for x in rl] == ["기준 사진", "다른 색 1"] and all(x["img"] for x in rl) and v.ref_view(rl[1]["id"]) and v.ref_view("없음") == "", [x["label"] for x in rl])
+    check("기준 사진 줄: 기준 + 다른 색", [x["label"] for x in rl][:2] == ["기준 사진 (지금 쓰는 것)", "다른 색 1"] and all(x["label"].startswith("이전 기준") for x in rl[2:]) and all(x["img"] for x in rl) and v.ref_view(rl[1]["id"]) and v.ref_view("없음") == "", [x["label"] for x in rl])
+    pv = [x for x in rl if x["id"].startswith("prev:")]
+    n_prev = len(pv)
+    v.ref_restore(pv[-1]["id"])
+    check("이전 기준을 다시 기준으로 (지금 것은 이전으로 남김)", len([x for x in v.ref_list() if x["id"].startswith("prev:")]) == n_prev and v.ref_view(pv[0]["id"]))
     check("네모 그려진 판정 사진은 거부", refused(os.path.join(res, os.listdir(res)[0])))
     small = os.path.join(v.dir, "작은.png")
     vision._write_img(small, scene()[:480, :640])

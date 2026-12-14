@@ -18,7 +18,7 @@
 from typing import Any, Dict, List
 
 CMD_TYPES = ["movej", "movel", "home", "via", "do", "gripper", "vacuum", "wait",
-             "wait_di", "plc_write", "wait_plc", "comment"]
+             "wait_di", "plc_write", "wait_plc", "comment", "vision_guide"]
 MOTION_TYPES = {"movej", "movel", "home", "via"}
 
 
@@ -55,8 +55,14 @@ def normalize(c: Dict[str, Any]) -> Dict[str, Any]:
                 out["ik_dir"] = d
         return out
     if t == "movel":
-        return {"type": t, "tpos": _vec6(c.get("tpos"), "tpos"), "vel": _opt_num(c.get("vel")),
-                "acc": _opt_num(c.get("acc")), "label": label}
+        out = {"type": t, "tpos": _vec6(c.get("tpos"), "tpos"), "vel": _opt_num(c.get("vel")),
+               "acc": _opt_num(c.get("acc")), "label": label}
+        if c.get("guide"):                       # 이 교시점의 '놓는 위치 카메라 보정' 결과를 같이 적용
+            out["guide"] = str(c["guide"])
+        return out
+    if t == "vision_guide":
+        # 놓는 위치 카메라 보정: 지금 자세(진입 지점)에서 재고 조금 옮김 → 이후 guide=point 인 직선 이동에 같은 양 적용
+        return {"type": t, "point": str(c.get("point") or ""), "label": label}
     if t == "home":
         return {"type": t, "label": label}
     if t == "via":
@@ -144,6 +150,8 @@ def describe(c: Dict[str, Any]) -> str:
         return f"DI{c['addr']} == {'ON' if c['state'] else 'OFF'} 대기 (≤{c['timeout']}s)"
     if t == "plc_write":
         return f"PLC {c['device']} ← {c['value']}"
+    if t == "vision_guide":
+        return f"놓는 위치 카메라 보정 ({c.get('point', '')})"
     if t == "wait_plc":
         return f"PLC {c['device']} == {c['value']} 대기 (≤{c['timeout']}s)"
     return f"# {c.get('text', '')}"

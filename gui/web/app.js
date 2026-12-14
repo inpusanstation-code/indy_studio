@@ -150,7 +150,7 @@ async function poll() {
     const s = r.robots[rid], c = cfg(rid);
     if (!c.enabled && !s.connected) return "";
     const cls = !s.connected ? "" : s.fault ? "fault" : (s.owner ? "busy" : "on");
-    return `<span class="pill ${cls}" title="${esc(c.ip)}">${rid} ${esc(s.connected ? s.op_name : "OFF")}${s.simulation && s.connected ? " · 가상" : ""}${s.ctrl_sim ? " · 컨트롤러SIM" : ""}${s.shared && s.shared.controlling ? " · Studio 제어 중" : ""}</span>`;
+    return `<span class="pill ${cls}" title="${esc(c.ip)}">${rid} ${esc(s.connected ? s.op_name : "OFF")}${s.simulation && s.connected ? " · 가상" : ""}${s.ctrl_sim ? " · 컨트롤러SIM" : ""}${s.violation ? (/EMG/i.test(s.violation) ? " · EMG" : " · 위반") : ""}${s.shared && s.shared.controlling ? " · Studio 제어 중" : ""}${r.k2 && r.k2.channels[rid] && r.k2.channels[rid].skip ? " · <b style='color:var(--err)'>JOB 건너뜀</b>" : ""}</span>`;
   }).join("");
   renderPlcState(r);
   renderAlarmPill(r);
@@ -167,7 +167,7 @@ async function poll() {
   RIDS.forEach(rid => {
     const el = $(`#cs-${rid}`); if (!el) return;
     const x = r.robots[rid];
-    el.innerHTML = x.connected ? `<span class="lamp ${x.fault ? "fault" : "ok"}"></span> ${esc(x.op_name)}${x.simulation ? " (앱 내부 가상 로봇)" : ""}${x.ctrl_sim ? " <b style='color:var(--err)'>⚠ 컨트롤러 시뮬레이션 모드(실기 미동작)</b>" : ""}` +
+    el.innerHTML = x.connected ? `<span class="lamp ${x.fault ? "fault" : "ok"}"></span> ${esc(x.op_name)}${x.simulation ? " (앱 내부 가상 로봇)" : ""}${x.ctrl_sim ? " <b style='color:var(--err)'>⚠ 컨트롤러 시뮬레이션 모드(실기 미동작)</b>" : ""}${x.violation ? ` <b style='color:var(--err)'>⚠ ${/EMG/i.test(x.violation) ? "비상정지 회로 열림(EMG)" : esc(x.violation)}</b>` : ""}` +
       (x.last_error ? `<br><span style="color:var(--err)">${esc(x.last_error)}</span>` : "") : "미연결";
     const sh = x.shared || {};
     if (sh.shared) {
@@ -756,21 +756,22 @@ function drawHv() {
   $$("[data-hvgo]").forEach(b => b.onclick = () => { readHv(); const i = +b.dataset.hvgo; viaGo(L[i], `HOME 경유점 ${i + 1}`); });
   $("#hvAdd").onclick = () => { readHv(); const q = curQ(); if (q) { L.push(q); drawHv(); toast(`경유점 ${L.length} 추가 → [저장]`); } };
 }
-async function viaGo(q, label) {
+async function viaGo(q, label, vset) {
   if (!q || q.length !== 6) return toast("관절값 6개가 필요합니다", "err");
   if (!confirm(`${S.rid} 를 '${label}' 자세 [${q.map(v => Number(v).toFixed(1)).join(", ")}] 로 옮깁니다 (경유 속도, 사전검증 후). 툴 Z 교시점에 있으면 먼저 툴 방향으로 빠지고, 경유점이 더 높으면 먼저 수직으로 올라갑니다. 주변을 확인하세요.`)) return;
-  act("via_move_safe", S.rid, q, label);
+  act("via_move_safe", S.rid, q, label, vset || "");
 }
 function drawVv() {
   if (!Array.isArray(S.vv)) S.vv = [];          // 설정에 vias 가 없을 때 새 배열을 S.vv 에 붙여야 추가한 점이 화면에 남음
   const L = S.vv;
   $("#vvTbl").innerHTML = !L.length ? "<tr><td class='dim'>등록한 경유점 없음 - 로봇을 거칠 자세로 옮기고 이름을 넣은 뒤 [+ 현재 위치를 이 이름으로]</td></tr>" :
-    "<tr><th>이름</th>" + AX_J.map(j => `<th>${j}</th>`).join("") + "<th></th></tr>" + L.map((v, i) => `<tr data-vv="${i}"><td><input data-vn value="${esc(v.name)}" style="width:120px"></td>` +
+    "<tr><th>이름</th>" + AX_J.map(j => `<th>${j}</th>`).join("") + `<th title="이 경유점을 지날 때 속도 %. 비우면 위 HOME 경유점의 '경유 속도 %' (${cfg().home_via_vel})">속도 %</th><th title="비우면 위 '가속 %' (${cfg().home_via_acc})">가속 %</th><th></th></tr>` + L.map((v, i) => `<tr data-vv="${i}"><td><input data-vn value="${esc(v.name)}" style="width:120px"></td>` +
       (v.q || []).map((x, k) => `<td><input type="number" step="0.1" data-vk="${k}" value="${Number(x).toFixed(2)}" style="width:68px"></td>`).join("") +
+      `<td><input type="number" min="1" max="100" data-vvel value="${v.vel || ""}" placeholder="${cfg().home_via_vel}" style="width:56px"></td><td><input type="number" min="1" max="100" data-vacc value="${v.acc || ""}" placeholder="${cfg().home_via_acc}" style="width:56px"></td>` +
       `<td style="white-space:nowrap"><button class="btn" data-vvre="${i}" title="현재 위치로 다시 교시">교시</button>
         <button class="btn run" data-vvgo="${i}" title="이 경유점 자세로 경유 속도로 이동해서 위치 확인 (사전검증 후)">▶ 안전 이동</button>
         <button class="btn" data-vvx="${i}">✕</button></td></tr>`).join("");
-  $$("[data-vvgo]").forEach(b => b.onclick = () => { readVv(); const v = L[+b.dataset.vvgo]; viaGo(v.q, v.name || "경유점"); });
+  $$("[data-vvgo]").forEach(b => b.onclick = () => { readVv(); const v = L[+b.dataset.vvgo]; viaGo(v.q, v.name || "경유점", v.name); });
   const curQ = () => { const st = S.status && S.status.robots[S.rid]; if (!st || !st.connected || !Array.isArray(st.q)) { toast("로봇이 연결돼 있어야 현재 위치를 읽을 수 있습니다", "err"); return null; } return st.q.map(v => Math.round(v * 100) / 100); };
   $$("[data-vvre]").forEach(b => b.onclick = () => { readVv(); const q = curQ(); if (q) { L[+b.dataset.vvre].q = q; drawVv(); toast("다시 교시 → [저장]"); } });
   $$("[data-vvx]").forEach(b => b.onclick = () => { readVv(); L.splice(+b.dataset.vvx, 1); drawVv(); });
@@ -782,7 +783,8 @@ function drawVv() {
     const c = JSON.parse(JSON.stringify(cfg())); if (!readHvInto(c)) return;   // 추가하면 바로 저장 (교시점 '경유' 드롭다운에 바로 보이게)
     await saveRobot(S.rid, c); fillSafety(); renderPts(); toast(`경유점 ${n} 추가·저장`, "ok"); };
 }
-function readVv() { $$("#vvTbl tr[data-vv]").forEach(tr => { const v = S.vv[+tr.dataset.vv]; v.name = $("[data-vn]", tr).value.trim(); $$("[data-vk]", tr).forEach(i => v.q[+i.dataset.vk] = Number(i.value)); }); }
+function readVv() { $$("#vvTbl tr[data-vv]").forEach(tr => { const v = S.vv[+tr.dataset.vv]; v.name = $("[data-vn]", tr).value.trim(); $$("[data-vk]", tr).forEach(i => v.q[+i.dataset.vk] = Number(i.value));
+  for (const k of ["vel", "acc"]) { const n = parseInt($(`[data-v${k}]`, tr).value, 10); if (n >= 1 && n <= 100) v[k] = n; else delete v[k]; } }); }
 function readHv() { $$("#hvTbl tr[data-hv]").forEach(tr => { const q = S.hv[+tr.dataset.hv]; $$("[data-hk]", tr).forEach(i => q[+i.dataset.hk] = Number(i.value)); }); }
 function readHvInto(c) {
   readHv();
@@ -798,8 +800,13 @@ function readHvInto(c) {
   return true;
 }
 function buildSafety() {
-  $("#vvSave").onclick = async () => { const c = JSON.parse(JSON.stringify(cfg())); if (!readHvInto(c)) return; await saveRobot(S.rid, c); fillSafety(); renderPts(); };
-  $("#hvSave").onclick = async () => { const c = JSON.parse(JSON.stringify(cfg())); if (!readHvInto(c)) return; await saveRobot(S.rid, c); fillSafety(); };
+  const readHome = c => {                     // HOME 칸(속도·가속·관절값)은 어느 [저장]을 눌러도 같이 저장 (예전엔 맨 아래 [저장]만 읽어 경유점 [저장]을 누르면 사라짐)
+    formRead("#homeForm", c);
+    if (!Array.isArray(c.home_jpos) || c.home_jpos.length !== 6 || c.home_jpos.some(isNaN)) { toast("HOME 관절값: 숫자 6개", "err"); return false; }
+    return true;
+  };
+  $("#vvSave").onclick = async () => { const c = JSON.parse(JSON.stringify(cfg())); if (!readHome(c) || !readHvInto(c)) return; await saveRobot(S.rid, c); fillSafety(); renderPts(); };
+  $("#hvSave").onclick = async () => { const c = JSON.parse(JSON.stringify(cfg())); if (!readHome(c) || !readHvInto(c)) return; await saveRobot(S.rid, c); fillSafety(); };
   $("#safeSave").onclick = async () => {
     const c = JSON.parse(JSON.stringify(cfg()));
     formRead("#safeForm", c.safety);
@@ -1018,6 +1025,14 @@ function fillK2(k) {
   $("#k2Rid").textContent = S.rid;
   $("#k2Form").innerHTML = k2FormHtml(k);
   $$('#k2Form input[data-t="str"]').forEach(i => i.oninput = () => i.classList.toggle("unused", !i.value.trim()));
+  // 판정 방식은 고르면 바로 저장·적용 (예전엔 맨 아래 [저장]을 눌러야 해서, 고른 게 안 먹는 것처럼 보였음). 다른 칸의 저장 안 한 변경은 건드리지 않음
+  const cm = $('#k2Form select[data-s="check_mode"]');
+  if (cm) cm.onchange = async () => {
+    const c = JSON.parse(JSON.stringify(cfg())); c.k2 = { ...c.k2, check_mode: cm.value };
+    const r = await saveRobot(S.rid, c, true);
+    if (r.ok) toast(`${S.rid} CHECK 판정 방식: ${cm.value} (바로 적용)`, "ok");
+    else cm.value = (cfg().k2 || {}).check_mode || "manual";
+  };
   const codes = K2_JOBS[k.station] || Object.keys(k.job_programs || {});
   const progOpts = sel => `<option value=""></option>` + (S.files || []).filter(f => f.kind === "program").map(f => `<option ${f.file === sel ? "selected" : ""}>${esc(f.file)}</option>`).join("") +
     (sel && !(S.files || []).some(f => f.file === sel) ? `<option selected>${esc(sel)}</option>` : "");
@@ -1052,7 +1067,10 @@ async function exportStandalone(rid) {
 function renderK2Live() {
   const k2 = S.status.k2; if (!k2) return;
   $("#k2Mode").innerHTML = (k2.running ? "<b style='color:var(--ok)'>감시 중</b>" : "<span class='dim'>꺼짐</span>") +
-    (S.status.vplc ? " · <b style='color:var(--warn)'>가상 PLC (시험)</b>" : "");
+    (S.status.vplc ? " · <b style='color:var(--warn)'>가상 PLC (시험)</b>" : "") +
+    ` · <label class="chk" title="켜면 PLC의 JOB 요청에 로봇을 움직이지 않고 바로 DONE을 보냅니다(BUSY 0.5초 뒤). 로봇 연결이 없어도 됩니다. Studio를 다시 켜면 꺼집니다"><input type="checkbox" id="k2Skip" ${(k2.channels[S.rid] || {}).skip ? "checked" : ""}> ${esc(S.rid)} JOB 했다치고 넘어가기</label>` +
+    ((k2.channels[S.rid] || {}).skip ? " <b style='color:var(--err)'>⚠ 로봇 실행 없이 DONE 보내는 중</b>" : "");
+  const sk = $("#k2Skip"); if (sk) sk.onchange = async () => { const r = await call("k2_skip", S.rid, sk.checked); toast(r.msg, r.ok ? "ok" : "err"); };
   const col = { IDLE: "var(--ok)", BUSY: "var(--acc)", DONE: "var(--ok)", ERROR: "var(--err)", CONFIG_ERROR: "var(--err)" };
   $("#k2Tbl").innerHTML = "<tr><th>로봇</th><th>ST</th><th>상태</th><th>REQ</th><th>RESET</th><th>JOB</th><th>CYCLE_ID</th><th>경과(s)</th><th>REASON</th><th>내용</th></tr>" +
     RIDS.map(rid => { const c = k2.channels[rid]; if (!c) return "";
@@ -1607,7 +1625,8 @@ function renderPts() {
     <td><b class="ptpick${S.ptSel === x.name ? " on" : ""}" data-pts="${esc(x.name)}" title="클릭 = 패드 Enter 로 교시할 점">${S.ptSel === x.name ? "▶ " : ""}${esc(x.name)}</b></td><td><input data-ptd="${i}" value="${esc(x.desc)}" style="width:100%;min-width:180px"></td>
     <td><input data-ptg="${i}" value="${esc(x.group || "")}" style="width:80px"></td>
     <td style="white-space:nowrap"><input data-pta="${i}" type="number" value="${x.approach ?? ""}" placeholder="${PJ.d.approach_mm ?? 30}" style="width:56px" title="이 점의 진입 높이 mm (빈칸 = 기본 ${PJ.d.approach_mm ?? 30})">
-      <select data-ptad="${i}" title="진입 방향: 수직 위 = 베이스 Z 위쪽 / 툴 Z = 그리퍼가 향한 방향 뒤쪽으로 빠진 지점에서 툴 방향으로 직선 진입 (비스듬히 꽂는 점)"><option value="base_z">↑ 수직</option><option value="tool_z" ${x.approach_dir === "tool_z" ? "selected" : ""}>툴 Z</option></select></td>
+      <select data-ptad="${i}" title="진입 방향: 수직 위 = 베이스 Z 위쪽 / 툴 Z = 그리퍼가 향한 방향 뒤쪽으로 빠진 지점에서 툴 방향으로 직선 진입 (비스듬히 꽂는 점)"><option value="base_z">↑ 수직</option><option value="tool_z" ${x.approach_dir === "tool_z" ? "selected" : ""}>툴 Z</option></select>
+      <label class="small" style="white-space:nowrap" title="놓는 위치 카메라 보정: 이 점으로 내려가기 직전(진입 지점)에 작업 자리 카메라로 부품이 홈에서 얼마나 밀렸나·돌아갔나를 재서 저속으로 맞춘 뒤 내려감. 비전 탭 → 작업 자리 카메라에서 기준 사진·네모·캘리브레이션을 먼저 하세요"><input type="checkbox" data-ptvg="${i}" ${x.vision_guide ? "checked" : ""}> 카메라 보정</label></td>
     <td><select data-ptv="${i}" title="이 점으로 들어가고 나올 때 거칠 경유점 (안전 설정 탭에서 등록)" style="max-width:130px">${viaOpts(x.via === true ? "@home" : (x.via || ""))}</select></td>
     <td class="small">${x.taught ? `<span style="color:var(--ok)">교시 ${esc(x.taught.slice(5, 16).replace("T", " "))}</span>` + (x.joint ? "" : " <span class='dim'>(관절값 없음)</span>") : "<span style='color:var(--warn)'>미교시</span>"}</td>
     <td>${ptUseBadge(x.name)}</td>
@@ -1644,6 +1663,11 @@ function renderPts() {
     const n = (cfg().home_via || []).length;
     if (v === "@home" && !n) toast("HOME 경유점이 없습니다 - 안전 설정 → HOME 경유점에서 교시하세요", "err");
     else toast(v ? `경유: ${v === "@home" ? `HOME 경유점 ${n}개` : v} - 이 점으로 들어가고 나올 때 거침 (순서 파일 자동 갱신)` : "경유 없음");
+  });
+  $$("[data-ptvg]").forEach(el => el.onchange = async () => {
+    if (el.checked && !confirm(`${list[+el.dataset.ptvg].name} 에 놓는 위치 카메라 보정을 켤까요?\n이 점으로 내려가기 직전에 카메라로 재고 로봇이 최대 상한(mm·°)만큼 저속으로 옮긴 뒤 내려갑니다.\n처음에는 사람이 지켜보며 저속으로 시험하세요.`)) { el.checked = false; return; }
+    await save(+el.dataset.ptvg, { vision_guide: el.checked });
+    toast(el.checked ? "카메라 보정 켬 - 이 점으로 내려가기 직전에 재고 맞춤" : "카메라 보정 끔");
   });
   $$("[data-ptad]").forEach(el => el.onchange = async () => { await save(+el.dataset.ptad, { approach_dir: el.value });
     toast(el.value === "tool_z" ? "툴 Z 진입: 위 N·관절 위·안전 이동·순서의 '위로' 단계가 툴 방향으로 바뀝니다 (순서 파일 자동 갱신)" : "수직 위 진입으로 바꿈"); });

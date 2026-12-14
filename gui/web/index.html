@@ -379,7 +379,8 @@
 
     <!-- PLC -->
     <section class="tab" id="tab-vision">
-      <h2>비전 카메라 <small>ST2 Camera 1 · 부품 빠짐 / 위치 틀어짐 검사</small></h2>
+      <h2>비전 카메라 <small id="visTitleSub">ST2 Camera 1 · 부품 빠짐 / 위치 틀어짐 검사</small>
+        <span class="seg" id="visCamSel" style="margin-left:12px"><button data-vc="main" class="on" title="부품 빠짐·틀어짐 검사 (PLC CHECK 1 판정)">검사 카메라 (D435)</button><button data-vc="work" title="로봇이 놓는 자리(탱크 홈)를 보는 두 번째 USB 카메라. 기준 사진·네모를 따로 씀. 검사 판정·PLC 에는 안 씀">작업 자리 카메라</button></span></h2>
       <div class="vis-grid">
         <div class="panel">
           <div class="row wrap toolbar">
@@ -389,16 +390,63 @@
             <span class="small mono" id="visInfo"></span>
           </div>
           <div class="vis-stage"><img id="visImg" alt="" draggable="false"><canvas id="visCv"></canvas><div id="visMsg" class="vis-msg">카메라가 꺼져 있습니다</div></div>
-          <div class="vis-refs-wrap"><b class="small">기준 사진들</b> <span class="small dim">누르면 크게</span><div id="visRefs" class="vis-refs"></div></div>
-          <div id="visBig" class="vis-modal" hidden><div class="vis-modal-box"><div class="row"><b id="visBigT"></b><div class="spacer"></div><button class="btn" id="visBigX">닫기</button></div><img id="visBigImg" alt=""></div></div>
+          <div class="vis-refs-wrap"><b class="small">기준 사진들</b> <span class="small dim">누르면 크게 · 이전 기준은 크게 본 뒤 다시 기준으로 쓸 수 있음</span><div id="visRefs" class="vis-refs"></div></div>
+          <div id="visBig" class="vis-modal" hidden><div class="vis-modal-box"><div class="row"><b id="visBigT"></b><div class="spacer"></div><button class="btn" id="visBigX">닫기</button></div><div id="visBigTools" class="row wrap small"></div><img id="visBigImg" alt=""></div></div>
           <div class="row wrap"><b class="small">사진 저장</b>
             <button class="btn" data-cap="normal">정상</button><button class="btn" data-cap="ng">NG</button><button class="btn" data-cap="undecidable">판정불가</button>
             <span class="small dim" id="visCounts"></span><div class="spacer"></div><button class="btn" id="visClearSamples">저장된 사진 전부 지우기</button><button class="btn" id="visFolder">사진 폴더 열기</button></div>
+          <details class="small" id="visSmpBox"><summary>저장한 사진 보기 · 하나씩 빼기 <span class="dim">(정상/NG/판정불가 버튼으로 찍은 사진, 학습 사진에도 같이 들어감)</span></summary>
+            <div id="visSmp" class="vis-ds"></div></details>
         </div>
         <div>
           <div class="panel">
-            <h3>검사 준비 <small>위에서부터 차례로</small></h3>
+            <div class="seg vis-tabs" id="visTabs"><button data-vt="guide">놓는 위치 보정</button><button data-vt="insp" class="on">검사</button><button data-vt="train">AI 학습</button><button data-vt="cam">카메라 설정</button></div>
+            <div id="visGuide" class="vis-guide" hidden>
+              <div class="vis-stage-h"><b>놓는 위치 보정 만들기</b> <small>위에서부터 하나씩 · 끝나면 초록 체크</small></div>
+              <div class="vg-auto"><div class="row wrap"><button class="btn run" id="vgAuto">▶ 자동 설정 (이동 → 재기 → 캘리브레이션 → 확인)</button><button class="btn" id="vgAutoStop" hidden>■ 중단</button></div>
+                <div class="row wrap small"><label class="chk"><input type="checkbox" id="vgAutoPick" checked> 슬라이드 끝(SLIDE_END_PICK)에서 파워팩을 주워서 시작 (JOB201 과 같은 순서)</label>
+                  <label class="chk"><input type="checkbox" id="vgAutoPut" checked> 끝나면 탱크에 넣기</label></div>
+                <div class="small dim">슬라이드 끝에 파워팩을 두고 누르세요 (그 색의 정답 사진이 있어야 함). 아래 체크를 끄면 부품을 흡착한 채 지금 자리에서 시작합니다. 1번 이동부터 6번까지 알아서 하고, 맞지 않으면 이유를 보여주고 멈춥니다. 로봇이 움직이니 지켜보세요.</div>
+                <pre id="vgAutoLog" class="small mono" hidden></pre></div>
+              <div class="vg-step" data-vg="pose"><span class="vs-mark"></span><div><b>1. 로봇을 놓는 자리 바로 위로</b>
+                <div class="small dim">R2 가 부품을 <b>흡착한 채</b>, 놓는 점(TANK_INSERT)의 <b>진입 지점</b>(홈 바로 위)에 서고, 부품이 홈에 <b>딱 맞게 들어갈 자리</b>에 있게 하세요. 왼쪽 화면에 로봇·부품과 홈이 같이 보여야 합니다. (2~5번은 로봇이 이 자리에 있는 채로 합니다)</div>
+                <div class="row wrap"><button class="btn run" id="vgGoPt">▶ 놓는 점 진입 지점으로 안전 이동</button><span class="small dim">아래 7번에서 고른 점 (기본 TANK_INSERT) · 내려가지 않고 진입 지점에서 멈춤</span></div></div></div>
+              <div class="vg-step" data-vg="ref"><span class="vs-mark"></span><div><b>2. 지금 화면을 정답 사진으로</b>
+                <div class="small dim">이 사진이 "제대로 맞은 상태"가 됩니다. 앞의 사진은 아래 '이전 기준'으로 남습니다.<br>
+                  <b>파워팩 색마다 한 장씩</b> 추가합니다 (앞 사진은 덮어쓰지 않음). 잴 때 가장 잘 맞는 사진으로 저절로 비교합니다. 예전에 찍은 사진은 아래 '이전 기준'을 눌러 [다른 색 기준으로 추가].</div>
+                <div class="row wrap"><button class="btn" id="vgRef">지금 화면을 정답 사진으로 추가</button><button class="btn" id="vgRefAlt" hidden>다른 색 정답 사진 추가</button><span class="small" id="vgRefSt"></span></div></div></div>
+              <div class="vg-step" data-vg="part"><span class="vs-mark"></span><div><b>3. 부품 네모</b>
+                <div class="small dim">버튼을 누른 뒤 왼쪽 화면에서 <b>흡착한 부품만</b> 감싸도록 끌어서 그리세요.</div>
+                <div class="row wrap"><button class="btn" id="vgDrawPart">부품 네모 그리기</button><button class="btn small" id="vgDelPart">지우기</button><span class="small" id="vgPartSt"></span></div></div></div>
+              <div class="vg-step" data-vg="hole"><span class="vs-mark"></span><div><b>4. 홈 네모</b>
+                <div class="small dim">버튼을 누른 뒤 <b>부품 네모보다 넉넉히 크게</b>, 홈과 둘레 테두리까지 들어가게 그리세요. (부품 크기의 1.5배쯤)</div>
+                <div class="row wrap"><button class="btn" id="vgDrawHole">홈 네모 그리기</button><button class="btn small" id="vgDelHole">지우기</button><span class="small" id="vgHoleSt"></span></div></div></div>
+              <div class="vg-step" data-vg="meas"><span class="vs-mark"></span><div><b>5. 재 보기</b> <span class="small dim">(로봇 안 움직임)</span>
+                <div class="small dim">로봇이 1번 자리에 있으면 0 근처가 나와야 합니다. 찾은 부품(하늘색)·홈(노랑)이 화면에 점선으로 그려집니다.</div>
+                <div class="row wrap"><button class="btn run" id="vgMeasure">재기</button></div><div id="vgMsg" class="small"></div></div></div>
+              <div class="vg-step" data-vg="cal"><span class="vs-mark"></span><div><b>6. 캘리브레이션</b> <span class="small dim">(로봇이 조금 움직임 · 지켜보며)</span>
+                <div class="small dim">로봇이 지금 자리에서 X·Y 4 mm, 툴 4° 를 느리게 움직여 보고 제자리로 돌아옵니다. 화면 픽셀이 몇 mm 인지 배웁니다.</div>
+                <div class="row wrap"><button class="btn" id="vgCal">캘리브레이션 시작</button><button class="btn small" id="vgCalClear">지우기</button></div><div id="vgCalMsg" class="small"></div></div></div>
+              <div class="vg-step" data-vg="on"><span class="vs-mark"></span><div><b>7. 놓는 점에 켜기</b>
+                <div class="small dim">켜면 JOB 에서 이 점으로 내려가기 직전에 재고 맞춘 뒤 내려갑니다. 첫 번째는 꼭 지켜보세요.</div>
+                <div class="row wrap"><select id="vgPt"></select><button class="btn" id="vgOn">카메라 보정 켜기</button><button class="btn small" id="vgOff">끄기</button><span class="small" id="vgPtSt"></span></div></div></div>
+              <details class="small"><summary>세부 설정 (보통 그대로)</summary>
+              <div class="row wrap small"><label>부품 네모 <select id="vgPart"></select></label><label>홈 네모 <select id="vgHole"></select></label></div>
+              <div class="row wrap small">
+                <label title="한 번에 옮길 수 있는 총량">상한 <input id="vg_guide_max_mm" type="number" step="0.5" style="width:56px"> mm</label>
+                <label><input id="vg_guide_max_deg" type="number" step="1" style="width:48px"> °</label>
+                <label title="이 안이면 맞은 것으로 봄">허용 <input id="vg_guide_tol_mm" type="number" step="0.1" style="width:52px"> mm</label>
+                <label><input id="vg_guide_tol_deg" type="number" step="0.1" style="width:52px"> °</label>
+                <label title="옮기고 다시 찍는 최대 횟수">최대 <input id="vg_guide_iters" type="number" step="1" style="width:44px"> 번</label>
+                <label title="보정·캘리브레이션 이동 속도 %">속도 <input id="vg_guide_vel" type="number" step="1" style="width:44px"> %</label>
+                <label title="찾는 범위 (픽셀)">찾는 범위 <input id="vg_guide_search_px" type="number" step="10" style="width:56px"> px</label>
+                <label title="부품·홈이 돌아갔을 수 있는 각도 범위">각도 ±<input id="vg_guide_rot_deg" type="number" step="1" style="width:44px"> °</label>
+                <label title="끄면 X·Y 만 고치고 회전(툴 J6)은 안 고침"><input type="checkbox" id="vg_guide_rot_on"> 회전도 고침</label>
+                <label title="움직인 뒤 사진 찍기 전 기다리는 시간">기다림 <input id="vg_guide_settle_s" type="number" step="0.1" style="width:48px"> 초</label>
+                <button class="btn small" id="vgSave">저장</button></div></details>
+            </div>
             <div id="visNow" class="vis-now"></div>
+            <div class="vis-stage-h"><b>A. 기본 판정</b> <small>기준 사진과 비교 · 이것만 해도 검사됨</small><span id="visStageA"></span></div>
             <div class="vis-step" data-step="cam">
               <div class="vs-head"><span class="vs-mark"></span><b>1. 카메라 켜기</b><span class="vs-state"></span></div>
               <div class="vs-body"><p class="note">왼쪽에 실시간 화면이 나오면 됩니다.</p><button class="btn" id="visStepCam" data-main>카메라 켜기</button></div>
@@ -406,11 +454,15 @@
             <div class="vis-step" data-step="ref">
               <div class="vs-head"><span class="vs-mark"></span><b>2. 기준 사진 찍기</b><span class="vs-state"></span></div>
               <div class="vs-body"><p class="note">부품이 제대로 들어간 <b>정상 제품</b>을 판정 자리(JOB201 뒤 멈추는 곳)에 놓고 누르세요. 이 사진과 비교해서 판정합니다.</p>
-                <div class="row wrap"><button class="btn" id="visSetRef" data-main>지금 화면을 기준 사진으로 저장</button><button class="btn small" id="visPickRef" title="저장해 둔 사진을 기준 사진으로 사용 (네모는 그대로)">저장된 사진에서 고르기</button></div></div>
+                <div class="row wrap"><button class="btn" id="visSetRef" data-main>지금 화면을 기준 사진으로 저장</button><button class="btn small" id="visPickRef" title="저장해 둔 사진을 기준 사진으로 사용 (네모는 그대로)">저장된 사진에서 고르기</button></div>
+                <div class="row wrap small"><label class="chk" title="카메라가 조금 움직이거나 기울어도, 배경(프레임·레일·바닥)을 기준 사진과 맞춰서 판정합니다"><input type="checkbox" id="visAlign"> 카메라 흔들림 자동 보정</label>
+                  <button class="btn small" id="visDrift">지금 얼마나 움직였나</button><span id="visDriftMsg" class="dim"></span></div>
+                <div class="row wrap small"><button class="btn small" id="visAlignPick" title="화면 위에서 컨베이어 양쪽 프레임·레일(볼트·브래킷 포함)을 네모로 끄세요. 벨트 면·케이블·바닥은 피하세요">보정 기준(컨베이어) 그리기</button>
+                  <button class="btn small" id="visAlignClear">보정 기준 지우기</button><span id="visAlignMsg" class="dim"></span></div></div>
             </div>
             <div class="vis-step" data-step="roi">
               <div class="vs-head"><span class="vs-mark"></span><b>3. 부품마다 네모 그리기</b><span class="vs-state"></span></div>
-              <div class="vs-body"><p class="note">왼쪽 화면 위를 마우스로 <b>끌어서</b> 검사할 부품을 네모로 감싸세요. 부품마다 하나씩. 이름과 까다롭기는 아래 표에서 바꿉니다.</p>
+              <div class="vs-body"><p class="note">왼쪽 화면 위를 마우스로 <b>끌어서</b> 검사할 부품을 네모로 감싸세요. 부품마다 하나씩. 이름과 까다롭기는 아래 표에서 바꿉니다. 탱크(본체) 네모를 <b>기준</b>으로 고르면, 탱크가 조금 다른 자리에 와도 탱크를 먼저 찾고 다른 부품은 탱크에 붙은 자리에서 찾습니다.</p>
                 <table class="list" id="visRois"></table></div>
             </div>
             <div class="vis-step" data-step="alt">
@@ -424,11 +476,38 @@
                 <button class="btn" id="visJudge" data-main>시험 판정</button>
                 <div id="visResult"></div></div>
             </div>
+            <div class="vis-stage-h"><b>B. AI(YOLO) 학습</b> <small>선택 · 사진이 쌓이면 색·조명이 달라도 더 정확하게</small><span id="visStageB"></span></div>
+            <div class="vis-step" data-step="collect">
+              <div class="vs-head"><span class="vs-mark"></span><b>6. 학습 사진 모으기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">[시험 판정]이나 실제 검사를 할 때마다 사진이 저절로 모입니다. 부품을 넣었다 뺐다, 색을 바꿔 가며 누르세요. 판정이 틀렸으면 5번 결과 표의 <b>학습 라벨</b>을 고치고, 맞으면 [라벨 맞음].</p>
+                <div class="row wrap"><button class="btn" id="visJudge2" data-main>시험 판정 (사진 1장 추가)</button><button class="btn small" id="visYoloRefresh">다시 세기</button></div>
+                <div id="visYolo" class="small"></div>
+                <details class="small" id="visDsBox"><summary>모은 사진 보기 · 라벨 고치기 · 빼기</summary>
+                  <div class="row wrap"><button class="btn small" id="visDsNoLabel">라벨 없는 사진 모두 빼기</button><span class="dim">뺀 사진은 지우지 않고 vision_data\dataset_예전 으로 옮깁니다</span></div>
+                  <div id="visDs" class="vis-ds"></div></details></div>
+            </div>
+            <div class="vis-step" data-step="train">
+              <div class="vs-head"><span class="vs-mark"></span><b>7. 학습하기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">라인을 안 돌릴 때 누르세요. 200장이면 40~50분쯤. 끝나면 다음 판정부터 새 모델을 씁니다.</p>
+                <div class="row wrap">
+                  <label class="small">모델 <select id="visBase"></select></label>
+                  <label class="small">반복 <input type="number" id="visEpochs" value="60" min="5" max="300" style="width:64px"></label>
+                  <label class="chk small"><input type="checkbox" id="visReviewed">라벨 확인한 사진만</label>
+                </div>
+                <div class="row wrap"><button class="btn" id="visTrain" data-main>학습 시작</button><button class="btn" id="visTrainStop">학습 멈춤</button></div>
+                <div id="visModel" class="small"></div>
+                <pre id="visTrainLog" class="small mono" style="max-height:160px;overflow:auto;white-space:pre-wrap"></pre></div>
+            </div>
+            <div class="vis-step" data-step="yolo">
+              <div class="vs-head"><span class="vs-mark"></span><b>8. YOLO 로 판정하기</b><span class="vs-state"></span></div>
+              <div class="vs-body"><p class="note">YOLO 로 바꾼 뒤 [시험 판정]을 누르면 결과 옆에 OpenCV 판정도 같이 나와 비교됩니다. 모델이 없거나 부품 네모 수가 바뀌면 자동으로 OpenCV(기준 사진)로 판정합니다.</p>
+                <label class="small">판정 방식 <select id="visMethod"><option value="opencv">OpenCV 규칙 (기준 사진)</option><option value="yolo">YOLO (모델 없으면 OpenCV)</option></select></label></div>
+            </div>
             <details class="small" style="margin-top:8px"><summary class="dim">지우기 (처음부터 다시 할 때만)</summary>
               <div class="row wrap"><button class="btn" id="visClearRef">기준 사진 전부 지우기</button></div>
               <p class="note">기준 사진(다른 색 포함)을 휴지통으로 보냅니다. 부품 네모는 남습니다.</p></details>
           </div>
-          <div class="panel" style="margin-top:12px">
+          <div class="panel" style="margin-top:12px" data-vtab="cam">
             <h3>카메라 조절</h3>
             <div class="form" id="visCam"></div>
             <h3>화면 보정 <small>보기용 · 판정에는 영향 없음</small></h3>
@@ -440,18 +519,6 @@
             <div class="row"><button class="btn run" id="visSave">저장</button></div>
             <p class="note">제품이 멈춘 뒤에 판정합니다. 최대 기다림 안에 안 멈추면 CHECK 1 에는 ERROR(3)를 보냅니다.</p>
             <p class="note">실제 CHECK 1 에 카메라 판정을 쓰려면 PLC 탭 → K2 → CHECK → 판정 방식을 'vision' 으로 바꿉니다. 기본은 사람이 고르는 'manual' 입니다.</p>
-          </div>
-          <div class="panel" style="margin-top:12px">
-            <h3>YOLO 학습 <small>판정할 때마다 사진이 모이고, 결과 표에서 라벨을 고칩니다</small></h3>
-            <div class="row wrap">
-              <label class="small">판정 방식 <select id="visMethod"><option value="opencv">OpenCV 규칙 (기준 사진)</option><option value="yolo">YOLO (모델 없으면 OpenCV)</option></select></label>
-              <label class="small">모델 <select id="visBase"></select></label>
-              <label class="small">반복 <input type="number" id="visEpochs" value="60" min="5" max="300" style="width:64px"></label>
-              <label class="chk small"><input type="checkbox" id="visReviewed">확인한 사진만</label>
-            </div>
-            <div class="row wrap"><button class="btn run" id="visTrain">학습 시작</button><button class="btn" id="visTrainStop">학습 멈춤</button><button class="btn" id="visYoloRefresh">새로 보기</button></div>
-            <div id="visYolo" class="small"></div>
-            <pre id="visTrainLog" class="small mono" style="max-height:160px;overflow:auto;white-space:pre-wrap"></pre>
           </div>
         </div>
       </div>

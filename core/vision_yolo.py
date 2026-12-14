@@ -60,13 +60,80 @@ def _yolo_lines(rois, parts, w, h):
     return out
 
 
+BOX_COL = {"ok": (60, 200, 80), "missing": (60, 60, 240), "shifted": (0, 160, 255)}
+
+
+def boxed_image(img, meta):
+    """학습 사진에 라벨 박스·클래스를 그린 확인용 사진 (원본은 그대로)"""
+    out = img.copy()
+    h, w = out.shape[:2]
+    rois, parts = meta.get("rois") or [], meta.get("parts") or []
+    texts = []
+    if parts and len(parts) == len(rois):
+        for i, (ln, r, p) in enumerate(zip(_yolo_lines(rois, parts, w, h), rois, parts)):
+            cls, cx, cy, bw, bh = ln.split()
+            cx, cy, bw, bh = float(cx) * w, float(cy) * h, float(bw) * w, float(bh) * h
+            x0, y0, x1, y1 = int(cx - bw / 2), int(cy - bh / 2), int(cx + bw / 2), int(cy + bh / 2)
+            col = BOX_COL.get(p["state"], (200, 200, 200))
+            cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
+            texts.append(((x0 + 3, max(18, y0 - 6)), f"{cls}:{i + 1}_{p['state']}", col))
+        head = f"{meta.get('stamp', '')}  " + ("checked" if meta.get("reviewed") else "auto label (not checked)")
+    else:
+        head = f"{meta.get('stamp', '')}  no label (not used for training)"
+    texts.append(((6, 22), head, (255, 255, 255)))
+    # 글자는 영어·숫자만 (이 PC 의 PIL 글꼴 그리기가 멈춰서 cv2 로). 클래스 이름 = 학습에 쓰는 이름 그대로 (부품 번호_상태)
+    sc = max(0.5, h / 900.0)
+    for (x, y), t, col in texts:
+        (tw, th), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, sc, 2)
+        cv2.rectangle(out, (x - 3, y - th - 5), (x + tw + 3, y + 5), (0, 0, 0), -1)
+        cv2.putText(out, t, (x, y), cv2.FONT_HERSHEY_SIMPLEX, sc, col, 2, cv2.LINE_AA)
+    return out
+
+
 class Dataset:
     def __init__(self, root):
         self.root = root
         self.img_dir = os.path.join(root, "images")
         self.lbl_dir = os.path.join(root, "labels")
         self.meta_dir = os.path.join(root, "meta")
+        self.box_dir = os.path.join(os.path.dirname(root), os.path.basename(root) + "_boxed")   # 박스 그린 확인용 사본
         self._lock = threading.Lock()
+
+    def _boxed(self, stamp, meta=None):
+        """확인용 사본 다시 그림 (실패해도 학습 사진에는 영향 없음)"""
+        try:
+            img = cv2.imdecode(np.fromfile(os.path.join(self.img_dir, stamp + ".jpg"), np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return
+            os.makedirs(self.box_dir, exist_ok=True)
+            ok, buf = cv2.imencode(".jpg", boxed_image(img, meta or self.meta(stamp)), [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if ok:
+                buf.tofile(os.path.join(self.box_dir, stamp + ".jpg"))
+        except Exception:
+            pass
+
+    def boxed_sync(self) -> int:
+        """박스 사본이 없거나 학습 사진보다 오래된 것을 그림, 학습 사진이 없는 사본은 지움 (처음 한 번 채우기)"""
+        n = 0
+        try:
+            stamps = [x[:-5] for x in os.listdir(self.meta_dir) if x.endswith(".json")]
+        except OSError:
+            return 0
+        for s in stamps:
+            b = os.path.join(self.box_dir, s + ".jpg")
+            m = os.path.join(self.meta_dir, s + ".json")
+            if not os.path.exists(b) or os.path.getmtime(b) < os.path.getmtime(m):
+                with self._lock:
+                    self._boxed(s)
+                n += 1
+        try:
+            keep = set(stamps)
+            for x in os.listdir(self.box_dir):
+                if x.endswith(".jpg") and x[:-4] not in keep:
+                    os.remove(os.path.join(self.box_dir, x))
+        except OSError:
+            pass
+        return n
 
     def add(self, stamp, img, cfg, res, write_img) -> str | None:
         """판정 1번 → 사진 + 미리 채운 라벨. 판정 불가(부품 결과 없음)는 라벨 없이 사진만 남김"""
@@ -81,6 +148,7 @@ class Dataset:
         with self._lock:
             write_img(os.path.join(self.img_dir, stamp + ".jpg"), img)
             self._write(stamp, meta)
+            self._boxed(stamp, meta)
             self._trim()
         return stamp
 
@@ -112,6 +180,7 @@ class Dataset:
             m["parts"][int(index)]["state"] = state
             m["reviewed"] = True
             self._write(stamp, m)
+            self._boxed(stamp, m)
         return m
 
     def confirm(self, stamp) -> dict:
@@ -120,6 +189,7 @@ class Dataset:
             m = self.meta(stamp)
             m["reviewed"] = True
             self._write(stamp, m)
+            self._boxed(stamp, m)
         return m
 
     def _trim(self):
@@ -136,10 +206,50 @@ class Dataset:
                     continue
             except Exception:
                 pass
-            for p in (os.path.join(self.img_dir, s + ".jpg"), os.path.join(self.lbl_dir, s + ".txt"), os.path.join(self.meta_dir, s + ".json")):
+            for p in (os.path.join(self.img_dir, s + ".jpg"), os.path.join(self.lbl_dir, s + ".txt"), os.path.join(self.meta_dir, s + ".json"),
+                      os.path.join(self.box_dir, s + ".jpg")):
                 if os.path.exists(p):
                     os.remove(p)
             extra -= 1
+
+    def _paths(self, stamp):
+        return (os.path.join(self.img_dir, stamp + ".jpg"), os.path.join(self.lbl_dir, stamp + ".txt"),
+                os.path.join(self.meta_dir, stamp + ".json"))
+
+    def items(self, rois) -> list:
+        """사진 목록 (새것부터): stamp, 판정, 라벨, 확인 여부, 학습에 쓰이나"""
+        try:
+            names = sorted((n[:-5] for n in os.listdir(self.meta_dir) if n.endswith(".json")), reverse=True)
+        except OSError:
+            return []
+        out = []
+        for s in names:
+            try:
+                m = self.meta(s)
+            except Exception:
+                continue
+            parts = m.get("parts", [])
+            out.append({"stamp": s, "source": m.get("source", ""), "result": m.get("result"), "msg": m.get("msg", ""),
+                        "states": [p["state"] for p in parts], "names": [p["name"] for p in parts],
+                        "reviewed": bool(m.get("reviewed")), "usable": bool(parts) and len(parts) == len(rois)})
+        return out
+
+    def remove(self, stamps) -> int:
+        """학습에서 뺌: 사진·라벨·기록을 지우지 않고 dataset_예전 폴더로 옮김 (되돌리려면 다시 옮기면 됨)"""
+        old = os.path.join(os.path.dirname(self.root), "dataset_예전")
+        n = 0
+        with self._lock:
+            for s in stamps:
+                if not s or os.path.basename(s) != s:
+                    raise ValueError("사진 이름이 이상합니다")
+                moved = False
+                for src, sub in zip(self._paths(s) + (os.path.join(self.box_dir, s + ".jpg"),), ("images", "labels", "meta", "boxed")):
+                    if os.path.exists(src):
+                        os.makedirs(os.path.join(old, sub), exist_ok=True)
+                        os.replace(src, os.path.join(old, sub, os.path.basename(src)))
+                        moved = True
+                n += moved
+        return n
 
     def stats(self, rois) -> dict:
         """사진 수, 확인한 수, 클래스별 박스 수 (지금 부품 네모와 개수가 같은 사진만 학습에 씀)"""

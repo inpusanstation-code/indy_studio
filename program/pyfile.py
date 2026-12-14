@@ -90,8 +90,19 @@ class ProgramBuilder:
 
     def movel(self, tpos, vel=None, acc=None, label=""):
         self._via_zone(tpos)
-        self._add({"type": "movel", "tpos": _pos(tpos, "task"), "vel": vel or self._vel,
-                   "acc": acc or self._acc, "label": label})
+        pt = tpos if isinstance(tpos, dict) else getattr(tpos, "pt", None)
+        c = {"type": "movel", "tpos": _pos(tpos, "task"), "vel": vel or self._vel, "acc": acc or self._acc, "label": label}
+        if isinstance(pt, dict) and pt.get("vision_guide") and pt.get("name"):
+            # 교시점 '카메라 보정' 켜짐: 그 점으로 내려가기 직전(진입 지점)에서 재고 옮김, 이 점 직선 이동에 같이 적용
+            if tpos is pt and not any(x.get("type") == "vision_guide" and x.get("point") == pt["name"] for x in self.commands[-2:]):
+                self._add({"type": "vision_guide", "point": pt["name"], "label": f"{pt['name']} 카메라 보정"})
+            c["guide"] = pt["name"]
+        self._add(c)
+
+    def vision_guide(self, pt, label=""):
+        """놓는 위치 카메라 보정을 직접 넣을 때 (지금 자세에서). 이후 이 점으로 가는 직선 이동에 적용"""
+        name = pt.get("name") if isinstance(pt, dict) else str(pt)
+        self._add({"type": "vision_guide", "point": name, "label": label})
 
     def home(self, label=""):
         self._zone = ""                         # HOME 은 경유 구역 밖 (HOME 경유점은 HOME 명령이 따로 처리)

@@ -54,6 +54,16 @@ CTRL_SIM_MSG = ("컨트롤러가 Indy 시뮬레이션 모드(파란불)입니다
                 "Conty/티치펜던트에서 끄거나 연결 탭의 '컨트롤러 시뮬레이션 해제'를 누르세요")
 
 
+EMG_STATES = {2, 3, 15}   # VIOLATE / RECOVER_HARD / VIOLATE_HARD: 이때 sim_mode 값은 믿지 않음
+
+
+def violation_msg(v: str) -> str:
+    if "EMG" in (v or "").upper():
+        return ("컨트롤러가 비상정지 회로 열림(EMG Button Activated)으로 보고합니다 - 버튼이 멀쩡하면 "
+                "판넬 안전 릴레이 리셋·컨트롤 박스 Safety I/O 비상정지 입력·티치펜던트 커넥터를 확인한 뒤 Recover")
+    return f"컨트롤러 안전 위반: {v} - 원인 해결 후 Recover"
+
+
 def _blocked_set_simulation_mode(*a, **k):
     """이 앱은 실제 컨트롤러를 Indy 시뮬레이션 모드로 바꾸지 않는다 (켜면 실기가 안 움직임)"""
     raise PermissionError("Indy Studio는 컨트롤러 시뮬레이션 모드를 켜지 않습니다")
@@ -80,6 +90,8 @@ class RobotController:
         self.last_error = ""
         self.ctrl_sim = False                    # 실제 컨트롤러가 Indy 시뮬레이션 모드(sim_mode)인지
         self.hw_connected = None                 # 컨트롤러가 보고하는 로봇 본체 연결 여부
+        self.violation = ""                      # 컨트롤러 위반 문자열 (VIOLATE 계열일 때만)
+        self._viol_t = 0.0
 
     # ============================================================ 연결
     def connect(self) -> Tuple[bool, str]:
@@ -202,7 +214,24 @@ class RobotController:
             self.ctrl_sim, self.hw_connected = False, None
             return
         was = self.ctrl_sim
-        self.ctrl_sim = bool(rd.get("sim_mode", False))
+        op = rd.get("op_state", -1)
+        if op in EMG_STATES:
+            # 비상정지 등 위반 중 Recover 하면 컨트롤러가 몇 초간 sim_mode=True 를 돌려줌 (2026-12-14 R2 실측)
+            # → 이때는 시뮬레이션으로 보지 않고 위반 내용을 보여 준다
+            now = time.time()
+            if log or now - self._viol_t > 1.0:
+                self._viol_t = now
+                try:
+                    v = (self.indy.get_violation_data() or {}).get("violation_str", "") or ""
+                except Exception:
+                    v = ""
+                if v and v != self.violation:
+                    LOG.error(self.rid, violation_msg(v))
+                self.violation = v
+            self.ctrl_sim = False
+        else:
+            self.violation = ""
+            self.ctrl_sim = bool(rd.get("sim_mode", False))
         hw = rd.get("is_robot_connected")
         self.hw_connected = None if hw is None else bool(hw)
         if self.ctrl_sim and (log or not was):
@@ -214,6 +243,8 @@ class RobotController:
 
     def motion_block_reason(self) -> str:
         """실제 로봇을 움직일 수 없는 이유 (빈 문자열 = 가능)"""
+        if self.violation:
+            return violation_msg(self.violation)
         if self.ctrl_sim:
             return CTRL_SIM_MSG
         return ""
@@ -251,6 +282,7 @@ class RobotController:
             "fault": op in FAULT_STATES, "owner": self.owner or "",
             "last_error": self.last_error,
             "ctrl_sim": self.ctrl_sim, "hw_connected": self.hw_connected,
+            "violation": self.violation,
         })
         return st
 
@@ -310,8 +342,9 @@ class RobotController:
 
     def movej(self, q, vel=None, acc=None, abort: Optional[threading.Event] = None) -> Tuple[bool, str]:
         self._require()
-        if self.ctrl_sim:
-            return False, CTRL_SIM_MSG
+        blk = self.motion_block_reason()
+        if blk:
+            return False, blk
         chk = self.validate_movej(q, vel, acc)
         if not chk.ok:
             return False, "movej 거부 - " + chk.summary()
@@ -361,6 +394,24 @@ class RobotController:
                 return [list(map(float, x["q"]))]
         return None
 
+    def via_speed(self, vset: str = "@home"):
+        """경유 이동 속도·가속 %: 이름 붙인 경유점에 따로 적었으면 그 값, 비었으면 HOME 경유점의 공통 경유 속도·가속.
+        (최대 속도 제한은 check_movej/movej 의 clamp_speed 가 그대로 적용)"""
+        c = self.cfg
+        vel, acc = c.home_via_vel, c.home_via_acc
+        if vset and vset != "@home":
+            for x in (getattr(c, "vias", None) or []):
+                if x.get("name") == vset:
+                    try:
+                        if x.get("vel") not in (None, "", 0):
+                            vel = int(x["vel"])
+                        if x.get("acc") not in (None, "", 0):
+                            acc = int(x["acc"])
+                    except (TypeError, ValueError):
+                        pass
+                    break
+        return vel, acc
+
     def via_plan(self, direction: str = "in", q=None, near=None, vset: str = "@home") -> list:
         """교시점 '경유' 이동: 안전 설정의 경유점 목록을 거침.
         in(경유 구역 점으로 들어감) = 목록 거꾸로 (HOME 쪽 → 작업 쪽), out = 목록 순서.
@@ -399,13 +450,14 @@ class RobotController:
         if not vias:
             return True, "경유 생략 (이미 근처)"
         q = self.current_q()
+        vel, acc = self.via_speed(vset)
         for k, v in enumerate(vias):                 # 출발 전에 전 구간 검증
-            chk = self.validator.check_movej(q, v, c.home_via_vel, c.home_via_acc)
+            chk = self.validator.check_movej(q, v, vel, acc)
             if not chk.ok:
                 return False, f"경유점 경로 거부 ({k + 1}번째) - {chk.summary()}"
             q = chk.end_q if chk.end_q is not None else v
         for k, v in enumerate(vias):
-            ok, msg = self.movej(v, c.home_via_vel, c.home_via_acc, abort)
+            ok, msg = self.movej(v, vel, acc, abort)
             if not ok:
                 return False, f"경유점 이동 실패: {msg}"
         LOG.info(self.rid, f"경유점 {len(vias)}개 통과 ({'들어감' if direction != 'out' else '나옴'})")
@@ -438,8 +490,9 @@ class RobotController:
 
     def movel(self, p, vel=None, acc=None, abort: Optional[threading.Event] = None) -> Tuple[bool, str]:
         self._require()
-        if self.ctrl_sim:
-            return False, CTRL_SIM_MSG
+        blk = self.motion_block_reason()
+        if blk:
+            return False, blk
         chk = self.validate_movel(p, vel, acc)
         if not chk.ok:
             return False, "movel 거부 - " + chk.summary()
@@ -559,6 +612,8 @@ class RobotController:
             time.sleep(0.5)
             op = self.op_state()
             LOG.info(self.rid, f"Recover 후 상태: {OP_NAMES.get(op, op)}")
+            if op in NEED_RECOVER and self.violation:
+                return False, f"{OP_NAMES.get(op, op)} - {violation_msg(self.violation)}"
             return op not in NEED_RECOVER, OP_NAMES.get(op, str(op))
         except Exception as e:
             return False, f"Recover 실패: {e}"
