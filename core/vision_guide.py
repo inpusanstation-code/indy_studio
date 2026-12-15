@@ -25,10 +25,15 @@ from .sim_indy import _mm, rot_to_uvw, uvw_to_rot
 DEFAULTS = {"guide_part": "", "guide_hole": "", "guide_search_px": 120, "guide_rot_deg": 20.0,
             "guide_max_mm": 10.0, "guide_max_deg": 15.0, "guide_tol_mm": 0.5, "guide_tol_deg": 0.5,
             "guide_iters": 3, "guide_vel": 10, "guide_settle_s": 1.0, "guide_min_score": 0.7,
-            "guide_cal_mm": 4.0, "guide_cal_deg": 4.0, "guide_cal": None, "guide_rot_on": True}
+            "guide_cal_mm": 4.0, "guide_cal_deg": 4.0, "guide_cal": None, "guide_rot_on": True,
+            "guide_meas_mm": 0.0, "guide_ref_mm": -1.0, "guide_down_vel": 40,
+            "guide_ref_taught": False,
+            "guide_verify_mm": 1.5, "guide_verify_deg": 2.0}   # 처음 잰 보정량이 이보다 작으면 옮긴 뒤 다시 재지 않고 바로 넣음 (0 = 항상 다시 잼)   # 정답 사진을 '실제로 홈에 넣은 자리에서 들어 올려' 찍었나 (그러면 자동 설정이 안 바꿈)   # guide_ref_mm: 정답 사진을 잡은 재는 높이 (-1 = 모름, 예전 것)       # 재는 높이: 놓는 점에서 진입 방향으로 이 mm (0 = 진입 지점 그대로). 진입 지점에서 여기까지 천천히 내려와 잼
 RANGE = {"guide_search_px": (20, 400), "guide_rot_deg": (0, 45), "guide_max_mm": (0.5, 30), "guide_max_deg": (0, 30),
          "guide_tol_mm": (0.1, 5), "guide_tol_deg": (0.1, 5), "guide_iters": (1, 5), "guide_vel": (1, 30),
-         "guide_settle_s": (0, 3), "guide_min_score": (0.2, 0.95), "guide_cal_mm": (1, 10), "guide_cal_deg": (1, 10)}
+         "guide_settle_s": (0, 3), "guide_min_score": (0.2, 0.95), "guide_cal_mm": (1, 10), "guide_cal_deg": (1, 10),
+         "guide_meas_mm": (0, 300), "guide_ref_mm": (-1, 300), "guide_down_vel": (5, 60),
+         "guide_verify_mm": (0, 5), "guide_verify_deg": (0, 5)}
 
 
 def norm(c: dict, roi_names) -> dict:
@@ -37,12 +42,15 @@ def norm(c: dict, roi_names) -> dict:
     for k in ("guide_part", "guide_hole"):
         c[k] = c.get(k) if c.get(k) in roi_names else ""
     c["guide_rot_on"] = bool(c.get("guide_rot_on", True))
+    c["guide_ref_taught"] = bool(c.get("guide_ref_taught", False))
     cal = c.get("guide_cal")
     try:
         if cal:
             cal = {"J": [[float(v) for v in row][:2] for row in cal["J"]][:2], "Jr": [float(v) for v in cal["Jr"]][:2],
                    "kth": float(cal["kth"]), "at": str(cal.get("at", "")), "rid": str(cal.get("rid", "")),
-                   "px_per_mm": float(cal.get("px_per_mm", 0) or 0)}
+                   "px_per_mm": float(cal.get("px_per_mm", 0) or 0),
+                   "h": float(cal.get("h", -1)),
+                   "rot": bool(cal.get("rot", abs(float(cal["kth"]) - 1.0) > 1e-9 or any(float(v) for v in cal["Jr"])))}
             if len(cal["J"]) != 2 or abs(np.linalg.det(np.array(cal["J"]))) < 1e-6:
                 cal = None
     except Exception:
@@ -192,7 +200,7 @@ def correction(meas, cal, rot_on=True):
     J = np.array(cal["J"], float)
     Jr = np.array(cal["Jr"], float)
     kth = cal["kth"]
-    dth = -meas["eth"] / kth if rot_on and abs(kth) > 1e-3 else 0.0
+    dth = -meas["eth"] / kth if rot_on and cal.get("rot", True) and abs(kth) > 1e-3 else 0.0   # 회전을 캘리브레이션 안 했으면 회전은 안 고침
     d = -np.linalg.solve(J, np.array([meas["ex"], meas["ey"]], float) + Jr * dth)
     return float(d[0]), float(d[1]), float(dth)
 
@@ -214,7 +222,17 @@ class GuideError(Exception):
     pass
 
 
-def run(vision, robot, abort=None, log=None) -> dict:
+INSERT_VEL = 30.0          # 보정 뒤 홈에 넣는 마지막 직선 속도 상한 % (자동 설정과 같음)
+FIRST_SETTLE_S = 1.2       # 첫 재기 전 기다림: 빠르게 와서 바로 재면 흡착 컵에서 부품이 아직 흔들림 (자동 설정은 1.5초 기다림)
+
+
+def height_ok(cfg) -> bool:
+    """정답 사진·캘리브레이션이 지금 '재는 높이'에서 잡은 것인가 (예전 것은 진입 지점 = 0 으로 봄)"""
+    ref = float(cfg.get("guide_ref_mm", -1))
+    return abs((0.0 if ref < 0 else ref) - float(cfg.get("guide_meas_mm") or 0)) < 0.5
+
+
+def run(vision, robot, abort=None, log=None, start=None) -> dict:
     """지금 자세(진입 지점)에서 재고 → 조금 옮기고 → 다시 재기 (최대 guide_iters 번).
     반환 {"dx","dy","dth","tries"} = 진입 지점에서 옮긴 양 (이후 이 점으로 가는 직선 이동에 같이 적용).
     못 찾거나 상한을 넘으면 GuideError (프로그램 정지)"""
@@ -222,14 +240,25 @@ def run(vision, robot, abort=None, log=None) -> dict:
     cal = cfg.get("guide_cal")
     if not cal:
         raise GuideError("놓는 위치 보정: 캘리브레이션이 안 돼 있습니다 (비전 → 작업 자리 카메라 → 놓는 위치 보정)")
-    p0 = robot.current_p()
+    if start is not None:                         # 재는 높이까지 천천히 내려옴
+        if log:
+            log("놓는 위치 보정: 재는 높이로 내려감")
+        dv = cfg.get("guide_down_vel", 40)
+        ok, msg = robot.movel(list(start), vel=dv, acc=dv, abort=abort)
+        if not ok:
+            raise GuideError(f"놓는 위치 보정: 재는 높이로 못 내려감: {msg}")
+        p0 = list(start)
+    else:
+        p0 = robot.current_p()
     if not p0:
         raise GuideError("놓는 위치 보정: 로봇 현재 위치를 못 읽음")
     tot = [0.0, 0.0, 0.0]
     for i in range(int(cfg["guide_iters"]) + 1):
+        if i == 0 and not height_ok(cfg):
+            raise GuideError(f"놓는 위치 보정: 재는 높이({cfg['guide_meas_mm']:g} mm)가 정답 사진을 잡은 높이와 다릅니다 → [자동 설정]을 한 번 하세요")
         if abort is not None and abort.is_set():
             raise GuideError("중단됨")
-        m = vision.guide_measure(settle=cfg["guide_settle_s"])
+        m = vision.guide_measure(settle=max(cfg["guide_settle_s"], FIRST_SETTLE_S) if i == 0 else cfg["guide_settle_s"])
         if not m.get("ok"):
             raise GuideError(f"놓는 위치 보정: {m.get('why', '못 잼')}")
         d = correction(m, cal, cfg.get("guide_rot_on", True))
@@ -249,6 +278,11 @@ def run(vision, robot, abort=None, log=None) -> dict:
         ok, msg = robot.movel(shifted(p0, *tot), vel=cfg["guide_vel"], acc=cfg["guide_vel"], abort=abort)
         if not ok:
             raise GuideError(f"놓는 위치 보정 이동 실패: {msg}")
+        vm, vd = float(cfg.get("guide_verify_mm", 0) or 0), float(cfg.get("guide_verify_deg", 0) or 0)
+        if i == 0 and vm > 0 and mm <= vm and abs(d[2]) <= vd:      # 작은 보정은 캘리브레이션을 믿고 다시 재지 않음 (시간 줄임)
+            if log:
+                log(f"놓는 위치 보정: 보정량이 작아 다시 재지 않고 넣음 ({mm:.1f} mm ≤ {vm:g}, {d[2]:+.1f}° ≤ {vd:g})")
+            return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": 1}
     raise GuideError("놓는 위치 보정: 끝나지 않음")
 
 
@@ -309,5 +343,7 @@ def calibrate(vision, robot, abort=None, log=None) -> dict:
                          "부품이 흡착 컵에서 흔들리는지 보거나, 세부 설정에서 '회전도 고침'을 끄고 X·Y 만 캘리브레이션 하세요")
     cal = {"J": [[round(float(x), 4) for x in row] for row in J], "Jr": [round(float(x), 4) for x in (er - e0) / r],
            "kth": round(float(kth), 4), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "rid": robot.rid,
+           "rot": bool(cfg.get("guide_rot_on", True)),
+           "h": float(cfg.get("guide_meas_mm") or 0),         # 이 재는 높이에서 잰 것 (색이 바뀌어도 그대로 씀)
            "px_per_mm": round(px_mm, 2)}
     return cal

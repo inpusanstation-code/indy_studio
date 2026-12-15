@@ -110,11 +110,22 @@ class RobotManager:
             r.owner = None
             r.remove_abort_hook(ev.set)
 
-    def _vision_guide(self, robot, abort):
+    def guide_meas_pose(self, rid, point):
+        """재는 높이 자세: 놓는 점에서 진입 방향으로 guide_meas_mm (0 이면 None = 진입 지점 그대로)"""
+        v = getattr(self, "vision2", None)
+        h = float((v.cfg if v else {}).get("guide_meas_mm") or 0)
+        if not h or not point:
+            return None
+        from core.project import point_dir
+        from program.palletizing import approach_of
+        pt = self.projects.context(rid)["PT"][point]
+        return [round(x, 3) for x in approach_of(list(pt["task"]), h, point_dir(pt))]
+
+    def _vision_guide(self, robot, abort, point=None):
         v = getattr(self, "vision2", None)
         if v is None:
             raise RuntimeError("놓는 위치 보정: 작업 자리 카메라가 없습니다")
-        return v.guide_run(robot, abort)
+        return v.guide_run(robot, abort, self.guide_meas_pose(robot.rid, point))
 
     # ------------------------------------------------------------ 설정 반영
     def apply_robot_config(self, rid: str, d: dict) -> Tuple[bool, str]:

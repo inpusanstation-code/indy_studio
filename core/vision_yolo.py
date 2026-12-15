@@ -379,7 +379,7 @@ class Model:
 
 def judge_yolo(model: Model, img, cfg) -> dict:
     """확대한 곳 사진(img)에서 부품 네모마다 그 부품 클래스 중 가장 확실한 것을 고름"""
-    from .vision import PASS, NG, UNDECIDED, _px
+    from .vision import PASS, UNDECIDED, _px, ng_result
     names = model.info.get("classes", [])
     if names != class_names(cfg["rois"]):
         return {"result": UNDECIDED, "parts": [], "msg": "YOLO 모델이 지금 부품 네모와 다릅니다 (네모 수가 바뀜) - 다시 학습하세요"}
@@ -413,4 +413,4 @@ def judge_yolo(model: Model, img, cfg) -> dict:
     bad = [p for p in parts if not p["ok"]]
     if not bad:
         return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상 (YOLO)", "parts": parts}
-    return {"result": NG, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad) + " (YOLO)", "parts": parts}
+    return {"result": ng_result(parts, cfg["rois"]), "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad) + " (YOLO)", "parts": parts}

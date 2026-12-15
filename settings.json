@@ -143,6 +143,8 @@
         "echo_job_code": "D113",
         "robot_clear": "M154",
         "heartbeat": "M155",
+        "pack_color_word": "",
+        "pack_color": 1,
         "job_pause": "",
         "job_programs": {
           "101": ""
@@ -336,10 +338,13 @@
         "echo_job_code": "D1048",
         "robot_clear": "",
         "heartbeat": "",
+        "pack_color_word": "",
+        "pack_color": 1,
         "job_pause": "M3003",
         "job_programs": {
-          "201": "IndyProg_SEQ_ST2_JOB201.py",
-          "202": "IndyProg_SEQ_ST2_JOB202.py"
+          "200": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
+          "201": "IndyProg_SEQ_JOB201_OLD_FULL.py",
+          "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py"
         },
         "job_timeouts_ms": {
           "201": 0,
@@ -508,6 +513,8 @@
         "echo_job_code": "D313",
         "robot_clear": "M354",
         "heartbeat": "M355",
+        "pack_color_word": "",
+        "pack_color": 1,
         "job_pause": "",
         "job_programs": {
           "301": "",

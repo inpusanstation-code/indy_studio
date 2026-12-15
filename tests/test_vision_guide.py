@@ -114,6 +114,11 @@ def main():
     res = g.run(v, r)
     check("보정 실행: 맞춰짐", abs(res["dx"] + 3) < 0.5 and abs(res["dy"] - 2) < 0.5 and abs(res["dth"] + 5) < 0.7 and res["tries"] <= 3, res)
     check("보정·캘리브레이션 이동은 저속 (10%)", r.vels and all(x == 10 for x in r.vels), r.vels)
+    r.p = [500.0, 380.0, 250.0, 180.0, 0.0, 90.0]     # 재는 높이: 진입 지점(위)에서 start 까지 내려와 그 자리를 기준으로 맞춤
+    n0 = len(r.moves)
+    res2 = g.run(v, r, start=list(r.p0))
+    check("재는 높이: 먼저 그 자리로 천천히 내려감", r.moves[n0] == r.p0 and r.vels[n0] == 40, r.moves[n0:n0 + 1])
+    check("재는 높이: 거기서 맞춤", abs(res2["dx"] + 3) < 0.5 and abs(res2["dy"] - 2) < 0.5, res2)
     r.p = list(r.p0)
     SKEW.update(x=6.0, y=0.0, a=0.0)                  # 상한을 5 mm 로 낮추고 6 mm 틀어짐
     v.cfg = {**cfg, "guide_max_mm": 5.0}
@@ -179,7 +184,7 @@ def main():
             pass
     rr = R2()
     run = ProgramRunner(rr)
-    run.guide = lambda robot, ab: {"dx": 1.0, "dy": -2.0, "dth": 3.0}
+    run.guide = lambda robot, ab, point=None: {"dx": 1.0, "dy": -2.0, "dth": 3.0}
     ok, _ = run._exec({"type": "vision_guide", "point": "TANK_INSERT"})
     run._exec({"type": "movel", "tpos": [500, 380, 150, 180, 0, 90], "guide": "TANK_INSERT"})
     a = rr.moves[-1]
@@ -189,7 +194,7 @@ def main():
     check("보정 표시 이동은 옮겨서", abs(a[0] - 501) < 1e-6 and abs(a[1] - 378) < 1e-6 and a[2] == 150, a)
     check("다른 점은 그대로", b == [300, 300, 150, 180, 0, 90], b)
 
-    def boom(robot, ab):
+    def boom(robot, ab, point=None):
         raise g.GuideError("놓는 위치 보정: 부품을 못 찾음")
     run.guide = boom
     ok, msg = run._exec({"type": "vision_guide", "point": "TANK_INSERT"})

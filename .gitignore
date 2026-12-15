@@ -54,3 +54,6 @@ ladder_viewer/work/_backup/
 # 손으로 만든 파일 백업, 작업 자리 카메라 사진·설정 (PC마다 다름)
 *.bak_*
 vision_work/
+
+# 프로그램·교시점 옛 버전 백업
+projects/*/_old/

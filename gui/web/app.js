@@ -926,8 +926,8 @@ function renderSigLive() {
 }
 
 // ------------------------------------------------------------------ K2 JOB 핸드셰이크
-const K2_JOBS = { ST1: ["101"], ST2: ["201", "202"], ST3: ["301", "401"] };
-const K2_NAMES = { "101": "하부차체", "201": "파워팩", "202": "덮개", "301": "포탑", "401": "번호 표기" };
+const K2_JOBS = { ST1: ["101"], ST2: ["200", "201", "202"], ST3: ["301", "401"] };
+const K2_NAMES = { "101": "하부차체", "200": "파워팩 사전조립", "201": "파워팩 탱크 투입", "202": "덮개", "301": "포탑", "401": "번호 표기" };
 const K2_F = [["enabled", "K2 핸드셰이크 사용", "bool"], ["station", "스테이션", ["ST1", "ST2", "ST3"]],
   ["job_req", "JOB_REQ 비트 (PLC→)", "str"], ["job_reset", "JOB_RESET 비트 (PLC→)", "str"],
   ["cycle_id", "CYCLE_ID 워드 (PLC→)", "str"], ["cycle_id_words", "CYCLE_ID 워드 수", [1, 2]], ["job_code", "JOB_CODE 워드 (PLC→)", "str"],
@@ -965,8 +965,10 @@ function k2Cfg() { return cfg().k2 || k2Default(S.rid); }
 const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리면 작업 요청. 0→1 순간 1회만 실행"],
   ["cycle_id", "사이클 번호", "값", "이번 작업 번호. 받은 값을 Echo 로 그대로 돌려줌"],
   ["cycle_id_words", "사이클 번호 크기", [[1, "1워드"], [2, "2워드"]], "1워드 = 0~65535, 2워드 = 이어진 두 칸 (MAIN 과 맞춤)"],
-  ["job_code", "JOB 번호", "값", "201 파워팩 / 202 덮개 → 아래 ⑤ 표의 프로그램 실행"],
-  ["job_reset", "오류 리셋", "신호 0/1", "오류 해제 신호. 비우면 PLC 가 REQ 를 0 으로 내리면 해제"]];
+  ["job_code", "JOB 번호", "값", "200 파워팩 사전조립 / 201 탱크 투입 / 202 덮개 → 아래 ⑤ 표의 프로그램 실행"],
+  ["job_reset", "오류 리셋", "신호 0/1", "오류 해제 신호. 비우면 PLC 가 REQ 를 0 으로 내리면 해제"],
+  ["pack_color_word", "제품 색", "값", "JOB 200·201·202 때 읽음: 1 흰색 / 2 검정 / 3 파랑 → 순서 JOB200_PACK_색 / JOB201_TANK_INSERT_색 / JOB202_COVER_색. 비우거나 0 이면 아래 '기본 색'"],
+  ["pack_color", "제품 기본 색", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200·201·202 가 쓰는 색"]];
 const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 수 있음"],
   ["job_busy", "실행 중", "신호 0/1", "1 = 로봇 동작 중"],
   ["job_done", "완료", "신호 0/1", "1 = JOB 끝남. PLC 가 REQ 를 내리면 0"],
@@ -1081,7 +1083,7 @@ function renderK2Live() {
   $("#k2ChkBox").innerHTML = (kc.check_enabled && ck) ? `<h3>CHECK (Camera 1 중간 검사) <small>${esc(S.rid)} · 판정 ${esc(kc.check_mode || "manual")}</small></h3>
     <div class="row wrap"><b style="color:${ck.state === "JUDGING" ? "var(--warn)" : ck.state === "IDLE" ? "var(--ok)" : "var(--acc)"}">${esc(ck.state)}</b>
     <span class="mono">REQ ${ck.req} · ACK ${ck.ack} · CYCLE_ID ${ck.cycle_id || "-"} · CHECK_ID ${ck.check_id || "-"} · ATTEMPT ${ck.attempt || "-"} · 결과 ${ck.result ? ck.result + " " + esc(ck.result_name) : "-"}${ck.elapsed_s ? " · " + ck.elapsed_s + "s" : ""}</span>
-    ${ck.state === "JUDGING" && ["manual", "vision"].includes(kc.check_mode || "manual") ? `${kc.check_mode === "vision" ? `<span class="small">${esc(ck.detail)}</span>` : ""}` + `<button class="btn run" data-chk="1">PASS</button><button class="btn" data-chk="2">NG</button><button class="btn" data-chk="3">ERROR (판정 불가)</button>` : ""}</div>` : "";
+    ${ck.state === "JUDGING" && ["manual", "vision"].includes(kc.check_mode || "manual") ? `${kc.check_mode === "vision" ? `<span class="small">${esc(ck.detail)}</span>` : ""}` + `<button class="btn run" data-chk="1">PASS</button><button class="btn" data-chk="2">NG</button><button class="btn" data-chk="4" title="ST1에서 조립불량으로 넘어온 제품 - PLC30 D1074=4, 공정 밖으로 배출">조립불량 NG</button><button class="btn" data-chk="3">ERROR (판정 불가)</button>` : ""}</div>` : "";
   $$("#k2ChkBox [data-chk]").forEach(b => b.onclick = async () => { const r = await call("k2_check_result", S.rid, Number(b.dataset.chk)); toast(r.msg, r.ok ? "ok" : "err"); });
   const h = cc.history || [];
   $("#k2Hist").innerHTML = "<tr><th>시각</th><th>이벤트</th><th>내용</th></tr>" + h.slice().reverse().map(e => `<tr><td>${e.t}</td><td>${e.ev}</td><td>${esc(e.msg)}</td></tr>`).join("");
@@ -1703,8 +1705,12 @@ function renderPts() {
 function renderSeq() {
   if (!pjHas()) return;
   const seqs = PJ.d.sequences || {};
-  $("#seqSel").innerHTML = `<option value="">(순서 고르기)</option>` + Object.entries(seqs).map(([n, s]) =>
-    `<option value="${esc(n)}" ${PJ.seq && PJ.seq.orig === n ? "selected" : ""}>${esc(n)} · ${s.rid} · ${s.steps.length}단계</option>`).join("");
+  const seqOrd = n => (/OLD/i.test(n) ? "~" : "") + n;            // 이름 순, 예전(OLD) 것은 맨 아래
+  $("#seqSel").innerHTML = `<option value="">(순서 고르기)</option>` + Object.entries(seqs)
+    .sort(([a], [b]) => seqOrd(a).localeCompare(seqOrd(b))).map(([n, s]) => {
+      const what = (s.desc || "").split(/[:(]/)[0].trim();          // 설명 앞부분 = 무슨 동작인지
+      return `<option value="${esc(n)}" ${PJ.seq && PJ.seq.orig === n ? "selected" : ""}>${what ? esc(what) + " · " : ""}${esc(n)} · ${s.rid} · ${s.steps.length}단계</option>`;
+    }).join("");
   const q = PJ.seq;
   if (document.activeElement !== $("#apMm")) $("#apMm").value = PJ.d.approach_mm ?? 30;
   $("#seqName").value = q ? q.name : ""; $("#seqRid").value = q ? q.rid : S.rid; $("#seqDesc").value = q ? q.desc : "";

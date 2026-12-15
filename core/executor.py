@@ -375,14 +375,18 @@ class ProgramRunner:
             tp = c["tpos"]
             off = self._goff.get(c.get("guide")) if c.get("guide") else None
             if off:
-                from .vision_guide import shifted
+                from .vision_guide import shifted, INSERT_VEL
                 tp = shifted(tp, off["dx"], off["dy"], off["dth"])
+                # 보정해서 홈에 넣는 마지막 직선은 자동 설정과 같이 천천히 (빠르면 흡착 컵에서 부품이 흔들려 걸림)
+                v = min(float(c.get("vel") or INSERT_VEL), INSERT_VEL)
+                a = min(float(c.get("acc") or INSERT_VEL), INSERT_VEL)
+                return self._move(lambda ab: r.movel(tp, v, a, ab))
             return self._move(lambda ab: r.movel(tp, c.get("vel"), c.get("acc"), ab))
         if t == "vision_guide":
             if not self.guide:
                 return False, "놓는 위치 카메라 보정을 쓸 수 없습니다 (작업 자리 카메라 없음)"
             try:
-                self._goff[c["point"]] = self.guide(r, _Trip(self._abort, self._pause))
+                self._goff[c["point"]] = self.guide(r, _Trip(self._abort, self._pause), c["point"])
             except Exception as e:
                 return False, str(e)
             return True, ""

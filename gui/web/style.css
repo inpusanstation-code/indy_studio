@@ -262,6 +262,7 @@ html{color-scheme:dark}
 .vg-step.now .vs-mark { border-color: var(--acc); }
 .vg-step .row { margin: 4px 0 0; }
 .panel.vis-work > #visNow { display: none; }
+.vg-sub { border: 1px dashed var(--line); border-radius: 6px; padding: 8px 10px; margin: 10px 0; }
 .vg-auto { border: 1px solid var(--acc); border-radius: 6px; padding: 8px 10px; margin: 6px 0 10px; background: var(--panel2); }
 .vg-auto pre { margin: 6px 0 0; white-space: pre-wrap; max-height: 200px; overflow: auto; }
 .vis-guide .row { margin: 4px 0; }

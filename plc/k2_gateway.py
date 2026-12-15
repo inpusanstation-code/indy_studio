@@ -30,6 +30,7 @@ JOB_DONE 은 JOB 하나의 완료다. ST 공정 완료(ST_DONE / B안 OBSERVED)�
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -68,7 +69,11 @@ BIT_OUT = ("job_ready", "job_busy", "job_done", "job_error", "robot_clear", "hea
 WORD_OUT = ("job_reason_code", "echo_job_code")
 REQUIRED = ("job_req", "cycle_id", "job_code", "job_ready", "job_busy",
             "job_done", "echo_cycle_id", "echo_job_code")
-OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat", "job_pause")
+OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat", "job_pause", "pack_color_word")
+PACK_COLORS = {1: ("WHITE", "흰색"), 2: ("BLACK", "검정"), 3: ("BLUE", "파랑")}   # 제품 색 (파워팩·덮개)
+# 색마다 순서가 따로인 JOB. K2 표 연결이 비었거나 이 접두의 파일일 때만 색으로 고름 (201 이 JOB201_OLD_FULL 이면 그대로)
+COLOR_JOBS = {"200": ("JOB200_PACK_", "파워팩 사전조립"), "201": ("JOB201_TANK_INSERT_", "탱크 투입"),
+              "202": ("JOB202_COVER_", "덮개")}
 CHECK_REQUIRED = ("vsn_req", "vsn_cycle_id", "vsn_check_id", "vsn_attempt", "vsn_ack",
                   "vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                   "vsn_echo_attempt", "vsn_result")
@@ -76,7 +81,7 @@ CHECK_OPTIONAL = ("vsn_recovery_seq",)
 CHECK_OUT_BLOCK = ("vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                    "vsn_echo_attempt", "vsn_result")
 CHECK_MODES = ("manual", "vision", "pass", "ng")
-RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR"}
+RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR", 4: "ASM_NG"}   # 4 조립불량 NG (ST1 조립불량, 공정 밖 배출)
 
 
 def offset_device(dev: str, k: int) -> str:
@@ -417,13 +422,13 @@ class K2JobGateway:
 
     # ------------------------------------------------------------ CHECK (Camera 1)
     def check_result(self, rid, result) -> tuple:
-        """화면에서 고른 검사 결과 (1 PASS, 2 NG, 3 ERROR). 판정 대기(JUDGING) 중일 때만 받음"""
+        """화면에서 고른 검사 결과 (1 PASS, 2 NG, 3 ERROR, 4 조립불량 NG). 판정 대기(JUDGING) 중일 때만 받음"""
         c = self.ch.get(rid)
         if c is None:
             return False, f"{rid} 없음"
         result = int(result)
-        if result not in (1, 2, 3):
-            return False, "결과는 1 PASS / 2 NG / 3 ERROR"
+        if result not in RESULT_NAMES or result == 0:
+            return False, "결과는 1 PASS / 2 NG / 3 ERROR / 4 조립불량 NG"
         if c.chk.state != "JUDGING":
             return False, f"검사 요청 대기 중이 아님 (상태 {c.chk.state})"
         c.chk.pending = result
@@ -500,13 +505,13 @@ class K2JobGateway:
                 self._check_idle(c, k2)
 
     def _vision_judge(self, c, token):
-        """카메라 판정 (별도 스레드). PASS·NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
+        """카메라 판정 (별도 스레드). PASS·NG·조립불량 NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
         h = c.chk
         r = self.m.vision.judge(f"CHECK {h.check_id}")
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
-        if r["result"] in (1, 2):
+        if r["result"] in (1, 2, 4):
             h.detail = r["msg"]
             h.pending = r["result"]
             self._clog(c, "VISION", f"카메라 판정 {r['text']} - {r['msg']}")
@@ -583,7 +588,11 @@ class K2JobGateway:
             c.skip_job, c.skip_at = True, time.time()
             self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
             return
-        prog = (k2.job_programs or {}).get(code, "")
+        prog = self._renamed((k2.job_programs or {}).get(code, "")) or self._default_program(k2, code)
+        if code in COLOR_JOBS and (not prog or prog.startswith("IndyProg_SEQ_" + COLOR_JOBS[code][0])):  # 색에 맞는 순서
+            prog, err = self._pack_program(c, k2, prog)
+            if err:
+                return self._to_error(c, R_RECIPE, err)
         if not prog:
             return self._to_error(c, R_RECIPE, f"JOB {code} 에 연결된 프로그램 없음 (settings.json k2.job_programs)")
         ok, reason, msg = self._robot_ready(robot, runner)
@@ -596,6 +605,53 @@ class K2JobGateway:
         tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
         if tmo <= 0:
             LOG.warn("K2", f"{c.rid} JOB {code} 제한시간 미설정 (Contract TBD) - 실측 후 job_timeouts_ms 에 입력")
+
+    # 2026-12-15 움직임 순서 이름을 동작이 보이게 바꿈 (옛 파일 이름 → 새 파일 이름). 예전 설정이 남아 있어도 새 파일로 돌게
+    RENAMED = {"IndyProg_SEQ_ST2_JOB201.py": "IndyProg_SEQ_JOB201_OLD_FULL.py",
+               "IndyProg_SEQ_ST2_JOB202.py": "IndyProg_SEQ_JOB202_COVER_WHITE.py",
+               "IndyProg_SEQ_JOB202_COVER.py": "IndyProg_SEQ_JOB202_COVER_WHITE.py",
+               "IndyProg_SEQ_ST2_JOB200.py": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
+               "IndyProg_SEQ_JOB200_PACK_ASSEMBLY.py": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
+               "IndyProg_SEQ_ST2_JOB201_INSERT.py": "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py",
+               "IndyProg_SEQ_JOB201_TANK_INSERT.py": "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py"}
+    DEFAULT_PROGRAMS = {"200": "IndyProg_SEQ_JOB200_PACK_WHITE.py"}
+
+    def _pack_program(self, c, k2, prog):
+        """JOB 200·202: PLC 색 번호(pack_color_word, 0 이면 Studio 기본 pack_color) → IndyProg_SEQ_<JOB 접두><색>.py"""
+        pre, what = COLOR_JOBS[str(c.job_code)]
+        src, v = "Studio 기본", int(getattr(k2, "pack_color", 1) or 1)
+        word = str(getattr(k2, "pack_color_word", "") or "").strip()
+        if word:
+            w = self._plc(k2).read(word) & 0xFFFF
+            if w:
+                src, v = f"PLC {word}", w
+        if v not in PACK_COLORS:
+            return "", f"색 번호 {v} ({src}) 잘못됨 - 1 흰색 / 2 검정 / 3 파랑"
+        en, ko = PACK_COLORS[v]
+        fn = f"IndyProg_SEQ_{pre}{en}.py"
+        c.pack_color = ko
+        if self._prog_exists(fn):
+            self._log(c, "COLOR", f"{what} {ko} ({src}) → {fn}")
+            return fn, ""
+        if prog and v == 1:
+            return prog, ""
+        return "", f"{what} {ko} 순서 파일 없음: {fn}"
+
+    def _prog_exists(self, fn) -> bool:
+        try:
+            d = self.m.projects.program_dir()
+        except Exception:
+            return False
+        return bool(d) and os.path.exists(os.path.join(d, fn))
+
+    def _renamed(self, prog) -> str:
+        new = self.RENAMED.get(prog, "")
+        return new if new and self._prog_exists(new) else prog
+
+    def _default_program(self, k2, code) -> str:
+        """K2 표에 없는 JOB 200(사전조립)은 시퀀스 JOB200_PACK_ASSEMBLY 파일이 있으면 그것 (설정 저장으로 표가 덮여도 돌게)"""
+        fn = self.DEFAULT_PROGRAMS.get(code, "")
+        return fn if fn and self._prog_exists(fn) else ""
 
     def _pause_step(self, c, runner):
         """PLC 정지 비트: 켜지면 로봇 감속 정지(일시정지), 꺼지면 이어서 실행. 멈춘 시간은 JOB 제한시간에서 뺌"""

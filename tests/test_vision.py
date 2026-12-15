@@ -110,6 +110,15 @@ def rules():
     check("냉각팩(민무늬) 빠짐 → NG, 냉각팩만", r["result"] == 2 and [p["name"] for p in r["parts"] if not p["ok"]] == ["냉각팩"], r)
     r = j(gear=False, gain=1.3)
     check("밝아진 상태에서 빠짐 → NG", r["result"] == 2, r)
+    ca = vision.norm_cfg({"rois": [ROIS[0], {**ROIS[1], "asm": True}]})       # 냉각팩 = ST1 조립 부위로 표시
+    check("조립 부위 표시 저장", ca["rois"][1].get("asm") is True and "asm" not in ca["rois"][0], ca["rois"])
+    r = vision.judge_images(ref, scene(seed=5, pack=False), ca)
+    check("조립 부위 틀림 → 조립불량 NG 4", r["result"] == 4, r)
+    r = vision.judge_images(ref, scene(seed=5, gear=False), ca)
+    check("다른 부품만 틀림 → NG 2", r["result"] == 2, r)
+    r = vision.judge_images(ref, scene(seed=5, gear=False, pack=False), ca)
+    check("둘 다 틀림 → 조립불량 NG 4 우선", r["result"] == 4, r)
+    check("조립불량 NG 글자", vision.RESULT_TEXT[4] == "조립불량 NG")
     r = j(gear_dx=6)
     check("6픽셀 밀림 (허용 안) → PASS", r["result"] == 1, r)
     r = j(gear_dx=28)
@@ -222,6 +231,17 @@ def rules():
     check("팩 다른 색을 추가 기준으로 → PASS", r2["result"] == 1, r2["msg"])
     r3 = vision.judge_multi(tref, [tankscene((235, 235, 235))], tankscene(pack=False), tc)
     check("추가 기준 있어도 팩 빠지면 NG", r3["result"] == 2 and [p["ok"] for p in r3["parts"]] == [True, False], r3["msg"])
+    # ST1 조립 누락: 탱크 중간 바디가 없음 (12-15 Dan 시나리오). 탱크 네모에 기준+ST1 조립 둘 다 → 조립불량 NG 4
+    def nobody():
+        img = tankscene()
+        img[200:401, 480:780] = NOISE_BG[200:401, 480:780]
+        return img
+    ta = vision.norm_cfg({"rois": [{**TW[0], "asm": True}, TW[1]], "anchor": "탱크"})
+    r4 = vision.judge_images(tref, nobody(), ta)
+    check("탱크 중간 바디 없음 + 탱크에 ST1 조립 → 4", r4["result"] == 4 and not r4["parts"][0]["ok"], r4["msg"])
+    r5 = vision.judge_multi(tref, [tankscene((235, 235, 235))], nobody(), ta)
+    check("추가 기준 있어도 바디 없음 → 4", r5["result"] == 4, r5["msg"])
+    check("ST1 조립 표시 없으면 같은 사진이 NG 2", vision.judge_images(tref, nobody(), tc)["result"] == 2)
     img = vision.annotate(product(60), anc, rs[0])
     check("판정 사진의 네모가 찾은 자리에", img.shape == ref.shape)
     check("기준 사진 없음 → 판정 불가", vision.judge_images(None, ref, cfg)["result"] == 3)
@@ -268,7 +288,7 @@ def camera():
     check("화면 들어옴", wait(lambda: v.cam.frame()[0] is not None) and bool(v.frame_jpg()["img"]))
     for k in vision.LABELS:
         v.capture(k)
-    check("정상/NG/판정불가 저장", v.counts() == {"normal": 1, "ng": 1, "undecidable": 1}, v.counts())
+    check("정상/NG/조립불량NG/판정불가 저장", v.counts() == {"normal": 1, "ng": 1, "asm_ng": 1, "undecidable": 1}, v.counts())
     v.set_reference()
     v.set_reference()
     v.save({"rois": ROIS, "settle_s": 0})
@@ -281,7 +301,12 @@ def camera():
     m2 = v.data.meta(v.last_capture_ds)
     check("[사진 저장] NG → 판정한 라벨(확인 전)", len(m2["parts"]) == 2 and not m2["reviewed"] and m2["source"] == "사진 저장(NG)", m2)
     sl = v.sample_list()
-    check("저장한 사진 목록", len(sl) == 5 and sl[0]["label"] == "NG" and v.sample_img(sl[0]["id"], 200), sl[:1])
+    check("저장한 사진 목록", len(sl) == 6 and sl[0]["label"] == "NG" and v.sample_img(sl[0]["id"], 200), sl[:1])
+    nid = v.sample_relabel(sl[0]["id"], "asm_ng")
+    sl2 = v.sample_list()
+    check("저장한 사진 종류 바꾸기 NG → 조립불량NG", nid.startswith("asm_ng/조립불량NG_") and sl2[0]["id"] == nid and v.counts()["asm_ng"] == 2 and v.counts()["ng"] == 1, sl2[:1])
+    v.sample_relabel(nid, "ng")
+    check("다시 NG 로", v.counts()["ng"] == 2 and v.counts()["asm_ng"] == 1)
     c0 = v.counts()["ng"]
     n = v.sample_remove([sl[0]["id"]])
     check("저장한 사진 빼기 → samples_예전 + 학습 사진도 dataset_예전", n == 1 and v.counts()["ng"] == c0 - 1
@@ -441,6 +466,11 @@ def gateway():
     request()
     check("냉각팩 빠짐 → RESULT 2", wait(lambda: rd("D1070") == 1) and rd("D1074") == 2, v.last)
     finish()
+    v.save({"rois": [ROIS[0], {**ROIS[1], "asm": True}]})
+    request()
+    check("조립 부위 빠짐 → RESULT 4", wait(lambda: rd("D1070") == 1) and rd("D1074") == 4, v.last)
+    finish()
+    v.save({"rois": ROIS})
 
     v.ref, keep = None, v.ref
     old = v.last
@@ -506,6 +536,12 @@ def gateway():
     m.k2.check_result(rid, 1)
     wait(lambda: rd("D1070") == 1)
     check("manual 은 예전과 같음", rd("D1074") == 1)
+    finish()
+    request()
+    wait(lambda: chk.state == "JUDGING")
+    check("화면에서 5 는 안 받음", not m.k2.check_result(rid, 5)[0])
+    m.k2.check_result(rid, 4)
+    check("화면에서 조립불량 NG → RESULT 4", wait(lambda: rd("D1070") == 1) and rd("D1074") == 4)
     finish()
     m.shutdown()
     check("종료 시 카메라 꺼짐", not v.cam.running)

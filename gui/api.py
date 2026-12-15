@@ -496,10 +496,11 @@ class Api:
     _auto = None
 
     GUIDE_PICK = "SLIDE_END_PICK"          # 자동 설정 집기: JOB201 처럼 파워팩 슬라이드 끝에서 주움
-    GUIDE_AUTO_VEL = 30                    # 자동 설정 집기·넣기 속도 % (JOB201 은 60)
+    GUIDE_AUTO_VEL = 60                    # 자동 설정 집기·옮기기 속도 % (JOB201 과 같음)
+    GUIDE_INSERT_VEL = 30                  # 홈에 넣으며 내려가는 마지막 직선만 천천히
 
     @_safe
-    def vision_guide_auto(self, rid, name="TANK_INSERT", pick=False, put_back=True):
+    def vision_guide_auto(self, rid, name="TANK_INSERT", pick=False, put_back=True, auto_ref=True, only_move=False):
         if self._auto and self._auto.get("running"):
             return {"ok": False, "msg": "자동 설정이 이미 진행 중입니다"}
         if self._m.vision2 is None:
@@ -508,13 +509,89 @@ class Api:
         if pick and self.GUIDE_PICK not in self._m.projects.context(rid)["PT"]:
             self._auto = None
             return {"ok": False, "msg": f"{rid} 에 {self.GUIDE_PICK} 교시점이 없습니다"}
-        threading.Thread(target=self._guide_auto, args=(rid, name, st, bool(pick), bool(put_back)), daemon=True, name="vision-guide-auto").start()
+        threading.Thread(target=self._guide_auto, args=(rid, name, st, bool(pick), bool(put_back), bool(auto_ref), bool(only_move)), daemon=True, name="vision-guide-auto").start()
         return {"ok": True, "msg": "자동 설정 시작"}
 
     @_safe
     def vision_guide_auto_state(self):
         st = self._auto or {}
         return {"ok": True, **{k: v for k, v in st.items() if k != "stop"}}
+
+    @_safe
+    def vision_guide_teach(self, rid, name="TANK_INSERT"):
+        """부품이 실제로 홈에 제대로 들어간 자리(손으로 맞춤, 흡착 켠 채)에서 툴 방향으로 '재는 높이'만큼 천천히 들어 올려
+        그 화면을 정답 사진으로. → 보정은 '진짜로 들어간 자리'를 따라감 (교시 좌표·그린 네모가 아니라)"""
+        from core.project import point_dir
+        from program.palletizing import approach_of
+        m, v = self._m, self._m.vision2
+        if v is None:
+            raise ValueError("작업 자리 카메라가 없습니다")
+        if self._auto and self._auto.get("running"):
+            raise ValueError("자동 설정이 진행 중입니다")
+        pt = m.projects.context(rid)["PT"].get(name)
+        if not pt or not pt.get("task"):
+            raise ValueError(f"{name} 교시점이 없습니다")
+        r = m.robots[rid]
+        cur = r.current_p()
+        if not cur:
+            raise ValueError("로봇 현재 위치를 못 읽음")
+        d = [cur[i] - pt["task"][i] for i in range(3)]
+        if abs(d[0]) > 15 or abs(d[1]) > 15 or abs(d[2]) > 15:
+            raise ValueError(f"로봇이 {name} 에서 너무 멉니다 (X {d[0]:+.1f} Y {d[1]:+.1f} Z {d[2]:+.1f} mm) - "
+                             f"부품을 홈에 제대로 넣은 자리(15 mm 안)에서 누르세요")
+        h = float(v.cfg.get("guide_meas_mm") or 0) or 100.0
+        up = [round(x, 3) for x in approach_of(list(cur), h, point_dir(pt))]
+        vel = int(v.cfg.get("guide_vel", 10))
+        ok, msg = m.run_program(rid, "넣은 자리에서 정답 잡기", [normalize(
+            {"type": "movel", "tpos": up, "vel": vel, "acc": vel, "label": f"넣은 자리에서 {h:g} mm 들어 올림"})], False)
+        if not ok:
+            raise ValueError(f"들어 올리기 시작 못 함: {msg}")
+        t0 = time.time()
+        time.sleep(0.5)
+        while m.runners[rid].running or r.owner:
+            if time.time() - t0 > 60:
+                raise ValueError("들어 올리기가 너무 오래 안 끝남")
+            time.sleep(0.2)
+        err = (getattr(m.runners[rid], "state", None) or {}).get("error") or ""
+        if err:
+            raise ValueError(f"들어 올리기 실패: {err}")
+        time.sleep(1.0)
+        g0 = v.guide_measure(settle=0.0) if v.ref is not None else {}
+        if v.ref is not None and (g0.get("part") or {}).get("score", 0) < 0.85:
+            # 지금 정답 사진과 잘 안 맞음 = 대개 다른 색 → 정답 사진은 그대로 두고 '다른 색' 정답 사진으로 추가 (네모 그대로)
+            n_alt = v.add_alt_reference()
+            LOG.info(rid, f"넣은 자리에서 {h:g} mm 들어 올려 '다른 색' 정답 사진 추가 (모두 {n_alt}장)")
+            return {"ok": True, "msg": f"색이 달라 '다른 색' 정답 사진으로 추가했습니다 (모두 {n_alt}장) · 네모와 기존 정답 사진은 그대로", **v.state()}
+        info = v.guide_auto_reference(taught=True, same_h=True)
+        g = v.guide_measure(settle=0.3)
+        LOG.info(rid, f"넣은 자리({[round(x, 1) for x in cur[:3]]})에서 {h:g} mm 들어 올려 정답 사진 잡음 · 다시 재기 "
+                      + (f"{g['ex']:+.1f}, {g['ey']:+.1f}px" if g.get("ok") else g.get("why", "")))
+        return {"ok": True, "msg": f"정답 사진을 넣은 자리 기준으로 새로 잡음 (부품 일치 {info['score']}) · "
+                                   f"이제 보정은 이 자리를 따라갑니다. 캘리브레이션이 없으면 6번을 하세요", **v.state()}
+
+    @_safe
+    def vision_guide_return(self, rid, name="TANK_INSERT"):
+        """자동 설정이 멈춘 뒤 들고 있는 부품을 슬라이드 끝(SLIDE_END_PICK)에 다시 내려놓음.
+        지금 자리 → 놓는 점 진입 지점(툴 방향 위로) → 경유점 → 슬라이드 진입 지점 → 내려가 흡착 풀기 → 진입 지점"""
+        from program.pyfile import ProgramBuilder, via_set
+        if self._auto and self._auto.get("running"):
+            raise ValueError("자동 설정이 진행 중입니다")
+        m = self._m
+        PT = m.projects.context(rid)["PT"]
+        gp = self.GUIDE_PICK
+        if gp not in PT or name not in PT:
+            raise ValueError(f"{gp} 또는 {name} 교시점이 없습니다")
+        b = ProgramBuilder()
+        b._zone = via_set(PT[name].get("via")) if "via" in PT[name] else ""
+        b.speed(vel=self.GUIDE_AUTO_VEL, acc=self.GUIDE_AUTO_VEL)
+        b.movel(b.approach(PT[name], 100.0), label=f"{name} 진입100 (위로)")
+        b.movel(b.approach(PT[gp], 100.0), label=f"{gp} 진입100")
+        b._add({"type": "movel", "tpos": list(PT[gp]["task"]), "vel": self.GUIDE_INSERT_VEL, "acc": self.GUIDE_INSERT_VEL, "label": gp})
+        b.vacuum("off")
+        b.wait(0.4, label="흡착 풀림 기다림")
+        b.movel(b.approach(PT[gp], 100.0), label=f"{gp} 진입100")
+        ok, msg = m.run_program(rid, "자동 설정: 부품 슬라이드에 되돌리기", [normalize(c) for c in b.commands], False)
+        return {"ok": ok, "msg": "부품을 슬라이드에 되돌리는 중" if ok else msg}
 
     @_safe
     def vision_guide_auto_stop(self, rid):
@@ -524,7 +601,7 @@ class Api:
         self._m.stop_program(rid)
         return {"ok": True, "msg": "자동 설정 중단 (로봇 정지)"}
 
-    def _guide_auto(self, rid, name, st, pick=False, put_back=True):
+    def _guide_auto(self, rid, name, st, pick=False, put_back=True, auto_ref=True, only_move=False):
         from program.pyfile import ProgramBuilder, via_set
         v, m = self._m.vision2, self._m
         stop = st["stop"]
@@ -568,13 +645,15 @@ class Api:
                 t += " · 부품은 흡착한 채 그 자리에 있습니다"
             st["lines"].append("✕ " + t)
             st["need_ref"] = need_ref
+            st["held"] = bool(held["on"])
+            st["why"] = t
             LOG.warn("VISION", f"자동 설정 멈춤: {t}")
 
         try:
             if pick:                                  # JOB201 5)번과 같은 순서: 슬라이드 끝에서 흡착 → 탱크 진입 지점
                 gp = self.GUIDE_PICK
                 say(1, f"{gp} 진입 지점으로 안전 이동")
-                r = self.point_move_safe(rid, gp, True)
+                r = self.point_move_safe(rid, gp, True, False)     # 슬라이드는 진입 지점에서 멈춤 (재는 높이 없음)
                 if not r.get("ok"):
                     return halt(f"이동 시작 못 함: {r.get('msg')}")
                 e = wait_idle()
@@ -587,6 +666,8 @@ class Api:
                 b.wait(0.5, label="흡착 기다림")
                 b.movel(b.approach(PT[gp], 100.0), label=f"{gp} 진입100")
                 b.movel(b.approach(PT[name], 100.0), label=f"{name} 진입100")
+                for c in self._meas_down(rid, name, force=True):
+                    b._add(c)
                 held["on"] = True
                 e = run(b, "슬라이드에서 집기")
                 if e:
@@ -599,12 +680,39 @@ class Api:
                 e = wait_idle()
                 if e:
                     return halt(e)
+            if only_move:                             # 1번 버튼: 집어서 재는 자리까지만 (재기·캘리브레이션은 안 함)
+                say(1, f"{name} 위 재는 자리에 도착 · " + ("부품을 흡착한 채 멈춤" if pick else "멈춤"))
+                st["ok"] = True
+                return
             say(2, "흔들림이 멈출 때까지 대기 (1.5초)")
             time.sleep(1.5)
             say(3, "재기")
             g = v.guide_measure(settle=1.0)
             need = max(float(v.cfg.get("guide_min_score", 0.7)), 0.85)
             ps = (g.get("part") or {}).get("score", 0)
+            from core.vision_guide import height_ok
+            same_h = height_ok(v.cfg)
+            if (not g.get("ok") or ps < need or not same_h) and auto_ref and v.cfg.get("guide_ref_taught") and same_h:
+                st["lines"].append("   정답 사진이 '넣은 자리에서 잡기'로 찍은 것이라 자동으로 바꾸지 않음")
+            elif (not g.get("ok") or ps < need) and auto_ref and same_h and v.ref is not None:
+                # 같은 높이인데 안 맞음 = 대개 파워팩·탱크 색이 다름 → 네모는 그대로 두고 '다른 색' 정답 사진으로 추가
+                st["lines"].append(f"   정답 사진과 안 맞음 (부품 일치 {ps}) → 색이 다른 것으로 보고 지금 화면을 '다른 색' 정답 사진으로 추가 (네모는 그대로)")
+                n_alt = v.add_alt_reference()
+                LOG.info("VISION", f"자동 설정: 다른 색 정답 사진 추가 (모두 {n_alt}장)")
+                time.sleep(0.3)
+                g = v.guide_measure(settle=0.3)
+                ps = (g.get("part") or {}).get("score", 0)
+            elif (not g.get("ok") or ps < need or not same_h) and auto_ref:
+                st["lines"].append(f"   " + (f"정답 사진과 안 맞음 (부품 일치 {ps})" if same_h else f"재는 높이({v.cfg.get('guide_meas_mm', 0):g} mm)가 정답 사진 높이와 다름")
+                                   + f" → 지금 자리({name} 위 재는 높이)를 정답으로 새로 잡음")
+                info = v.guide_auto_reference()
+                st["ref_moved"] = True          # 재는 높이·네모가 바뀜 → 캘리브레이션 다시
+                st["lines"].append(f"   부품 찾음 (일치 {info['score']}, 크기 x{info['scale']}) · 부품 네모 옮김 · 예전 정답 사진은 '이전 기준'으로")
+                time.sleep(0.3)
+                g = v.guide_measure(settle=0.5)
+                ps = (g.get("part") or {}).get("score", 0)
+            if not height_ok(v.cfg):
+                return halt("재는 높이가 정답 사진 높이와 다릅니다 - '정답 사진이 안 맞으면 새로 잡기'를 켜고 다시 하세요")
             if not g.get("ok") or ps < need:
                 return halt(f"정답 사진과 잘 안 맞음 (부품 일치 {ps}, {need} 이상 필요). 이 색의 정답 사진이 없거나, 부품을 제대로 물지 않았거나(슬라이드에 부품이 없었거나), 높이가 다릅니다",
                             need_ref=bool(g.get("hole")))
@@ -613,9 +721,16 @@ class Api:
             st["lines"].append(f"   화면 차이 {g['ex']:+.1f}, {g['ey']:+.1f} 픽셀 · 부품 일치 {ps} · {g.get('ref', '')}")
             if stop.is_set():
                 return halt("중단함")
-            say(4, "캘리브레이션 (로봇이 조금 움직였다가 제자리로)")
-            cal = m.guide_calibrate(rid)
-            st["lines"].append(f"   {cal['px_per_mm']} 픽셀/mm" + ("" if 2.5 <= cal["px_per_mm"] <= 6 else "  ← 보통 3~4 근처. 이상하면 다시 하세요"))
+            old = v.cfg.get("guide_cal")
+            mh = float(v.cfg.get("guide_meas_mm") or 0)
+            keep = bool(old) and (old.get("h", -1) < 0 or abs(old["h"] - mh) < 0.5) \
+                and (old.get("rot") or not v.cfg.get("guide_rot_on", True)) and not st.get("ref_moved")
+            if keep:      # 픽셀↔mm 관계는 카메라·높이로 정해짐 → 색만 바뀌면 다시 안 함 (6번 버튼으로 언제든 다시)
+                say(4, f"캘리브레이션: 이미 되어 있어 그대로 씀 ({old.get('px_per_mm')} 픽셀/mm" + (", 회전 포함" if old.get("rot") else "") + f" · {old.get('at', '')[11:16]})")
+            else:
+                say(4, "캘리브레이션 (로봇이 조금 움직였다가 제자리로)")
+                cal = m.guide_calibrate(rid)
+                st["lines"].append(f"   {cal['px_per_mm']} 픽셀/mm" + ("" if 2.5 <= cal["px_per_mm"] <= 6 else "  ← 보통 3~4 근처. 이상하면 다시 하세요"))
             if stop.is_set():
                 return halt("중단함")
             say(5, "다시 재서 확인")
@@ -624,10 +739,12 @@ class Api:
             if not g2.get("ok"):
                 return halt("다시 잰 결과를 못 찾음")
             st["lines"].append(f"   보정량 X {g2.get('dx_mm', 0):+.2f}  Y {g2.get('dy_mm', 0):+.2f} mm")
-            if held["on"] and put_back:              # JOB201 과 같이 탱크에 넣음 (보정 없이 교시점 그대로)
-                say(6, f"탱크에 넣기: {name} 까지 내려가 흡착 풀기 → 진입 지점으로 올라옴")
+            if held["on"] and put_back:              # JOB201 과 같이 탱크에 넣음: 카메라로 재서 맞춘 뒤 내려감 (JOB 의 '카메라 보정'과 같은 길)
+                say(6, f"탱크에 넣기: 재서 맞추고 → {name} 까지 내려가 흡착 풀기 → 진입 지점으로 올라옴")
                 b = builder(name)
-                b.movel(list(PT[name]["task"]), label=name)
+                b.vision_guide(PT[name], label=f"{name} 카메라 보정")
+                b._add({"type": "movel", "tpos": list(PT[name]["task"]), "vel": self.GUIDE_INSERT_VEL, "acc": self.GUIDE_INSERT_VEL,
+                        "guide": name, "label": f"{name} (보정 적용)"})
                 b.vacuum("off")
                 b.wait(0.4, label="흡착 풀림 기다림")
                 b.movel(b.approach(PT[name], 100.0), label=f"{name} 진입100")
@@ -642,6 +759,15 @@ class Api:
             halt(f"오류: {e}")
         finally:
             st["running"] = False
+
+    def _meas_down(self, rid, name, force=False):
+        if not force and not getattr(self, "_safe_meas", True):
+            return []
+        mp = self._m.guide_meas_pose(rid, name)
+        if not mp:
+            return []
+        vel = int(self._m.vision2.cfg.get("guide_down_vel", 40))
+        return [{"type": "movel", "tpos": mp, "vel": vel, "acc": vel, "label": f"{name} 재는 높이까지 천천히"}]
 
     @_safe
     def vision_guide_cal_clear(self):
@@ -727,8 +853,29 @@ class Api:
         return {"ok": True, "items": self._vis.sample_list()}
 
     @_safe
+    def vision_guide_photos(self):
+        v = self._m.vision2
+        return {"ok": True, "items": v.guide_photo_list() if v else []}
+
+    @_safe
+    def vision_guide_photo_img(self, name, big=False):
+        return {"ok": True, "img": self._m.vision2.guide_photo_img(name, 1280 if big else 200)}
+
+    @_safe
+    def vision_guide_photo_folder(self):
+        d = os.path.join(self._m.vision2.dir, "guide_photos_boxed")
+        os.makedirs(d, exist_ok=True)
+        os.startfile(d)
+        return {"ok": True, "msg": d}
+
+    @_safe
     def vision_sample_img(self, sid, big=False):
         return {"ok": True, "img": self._vis.sample_img(sid, 1280 if big else 200)}
+
+    @_safe
+    def vision_sample_relabel(self, sid, label):
+        nid = self._vis.sample_relabel(sid, label)
+        return {"ok": True, "id": nid, "msg": "사진 종류를 바꿨습니다", "counts": self._vis.counts()}
 
     @_safe
     def vision_sample_remove(self, ids):
@@ -1130,11 +1277,12 @@ class Api:
         return {"ok": ok, "msg": msg}
 
     @_safe
-    def point_move_safe(self, rid, name, above=False):
+    def point_move_safe(self, rid, name, above=False, meas=True):
         """안전 이동: 수직 상승 → 목표 위까지 관절 이동 → 수직 하강 (높이 = 진입 높이).
         지금 '툴 Z' 교시점(예: 슬라이드 끝 집기)에 있으면 수직 상승 대신 먼저 그 점의 툴 방향으로 빠진다.
         above=True: 마지막 하강 없이 진입 지점에서 멈춤 (놓는 위치 보정 1단계)"""
         self._safe_above = bool(above)
+        self._safe_meas = bool(meas)           # above 일 때 '재는 높이'까지 더 내려감 (놓는 점만. 슬라이드 집기 등은 False)
         from core.project import safe_move_cmds
         P = self._m.projects
         pt = P.context(rid)["PT"][name]
@@ -1176,6 +1324,7 @@ class Api:
             if sz > tgt_z + up + 1.0:              # 더 높이 지나왔으면 진입 높이까지 내려와 멈춤 (JOB 의 진입 지점과 같은 높이)
                 a = list(pt["task"]); a[2] = tgt_z + up
                 cmds.append({"type": "movel", "tpos": a, "label": f"안전: {name} 위 {up:g} (진입 지점)"})
+            cmds += self._meas_down(rid, name)
         cmds = self._via_wrap(rid, name, cmds, at)
         if pre:
             cmds = [pre] + cmds
@@ -1263,6 +1412,7 @@ class Api:
         at = 1 if cmds and cmds[0]["type"] == "movel" and len(cmds) == 3 else 0
         if getattr(self, "_safe_above", False):
             cmds = cmds[:-1]                       # 진입 지점에서 멈춤 (놓는 위치 보정)
+            cmds += self._meas_down(rid, name)
         cmds = self._via_wrap(rid, name, cmds, at)
         if pre:
             cmds = [pre] + cmds

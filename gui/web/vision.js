@@ -10,17 +10,18 @@ const VIS_LIM = [["max_diff_pct", "달라져도 되는 면적 (%)", 1], ["pixel_
   ["still_s", "멈춘 걸로 볼 시간 (초)", 0.1], ["still_timeout_s", "멈춤 최대 기다림 (초, 0=확인 안 함)", 0.5], ["still_pct", "움직임으로 볼 화면 변화 (%)", 0.1],
   ["align_max_px", "카메라가 이보다 많이 움직이면 판정 불가 (픽셀)", 5], ["anchor_px", "탱크(기준 부품) 찾는 범위 (픽셀)", 5]];
 
-const VG_NUM = ["guide_max_mm", "guide_max_deg", "guide_tol_mm", "guide_tol_deg", "guide_iters", "guide_vel", "guide_search_px", "guide_rot_deg", "guide_settle_s"];
+const VG_NUM = ["guide_max_mm", "guide_max_deg", "guide_tol_mm", "guide_tol_deg", "guide_iters", "guide_vel", "guide_search_px", "guide_rot_deg", "guide_settle_s", "guide_meas_mm", "guide_down_vel"];
 function visGuideFill() {
   const st = VIS.st || {}, c = st.cfg || {}, work = st.cam === "work";
   $("#visGuide").hidden = !work;
+  $("#visGpBox").hidden = !work;
   if (VIS.camShown !== st.cam) { VIS.camShown = st.cam; visTab(work ? "guide" : (VIS.tab === "guide" ? "insp" : VIS.tab || "insp")); }
   $("#visGuide").parentElement.classList.toggle("vis-work", work);     // 작업 자리 카메라: 검사·학습 단계는 숨김
   if (!work) return;
   const rois = c.rois || [], rr = n => (rois.find(r => r.name === n) || {}).rect;
   const pr = rr(c.guide_part), hr = rr(c.guide_hole);
-  const inside = pr && hr && hr[0] <= pr[0] && hr[1] <= pr[1] && hr[0] + hr[2] >= pr[0] + pr[2] && hr[1] + hr[3] >= pr[1] + pr[3];
-  const big = inside && hr[2] * hr[3] >= 1.8 * pr[2] * pr[3];
+  const inside = !!(pr && hr);     // 진입 높이에서는 부품이 홈과 떨어져 보이므로 (비스듬한 카메라) 감쌀 필요 없음
+  const big = inside && hr[2] * hr[3] >= 0.8 * pr[2] * pr[3];
   const gl = st.guide_last, pts = (typeof PJ !== "undefined" && PJ.d && (PJ.d.points || {})[S.rid]) || [];
   const onPts = pts.filter(p => p.vision_guide).map(p => p.name);
   const done = { pose: !!st.has_ref, ref: !!st.has_ref, part: !!pr, hole: !!(hr && inside),
@@ -31,13 +32,19 @@ function visGuideFill() {
   $("#vgRefSt").innerHTML = st.has_ref ? `<span class='dim'>정답 사진 <b>${1 + (st.alt_refs || 0)}장</b> (색마다 한 장) · 아래 '기준 사진들'에서 보고 지움</span>` : "";
   $("#vgPartSt").innerHTML = pr ? "<span class='dim'>그려짐 (다시 누르면 새로 그림)</span>" : "";
   $("#vgHoleSt").innerHTML = !hr ? "" : !inside ? "<span style='color:var(--err)'>홈 네모가 부품 네모를 다 감싸야 합니다 - 더 크게 다시 그리세요</span>"
-    : big ? "<span class='dim'>그려짐</span>" : "<span style='color:var(--warn)'>조금 작습니다 - 테두리가 넉넉히 들어가게 더 크게 그리면 더 잘 찾습니다</span>";
+    : big ? "<span class='dim'>그려짐</span>" : "<span style='color:var(--warn)'>조금 작습니다 - 홈 테두리가 넉넉히 들어가게 더 크게 그리면 더 잘 찾습니다</span>";
   if (VIS.vgPick) $(VIS.vgPick === "part" ? "#vgPartSt" : "#vgHoleSt").innerHTML = "<b style='color:var(--acc)'>← 왼쪽 화면에서 끌어서 그리세요</b>";
   const sel = $("#vgPt");
   if (document.activeElement !== sel) {
     const cur = sel.value || onPts[0] || (pts.find(p => p.name === "TANK_INSERT") || {}).name || "";
     sel.innerHTML = pts.map(p => `<option ${p.name === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
+  if (document.activeElement !== $("#vgAlign")) $("#vgAlign").checked = !!c.align;
+  $("#vgAlignPick").classList.toggle("on", !!VIS.alignPick);
+  if (!$("#vgAlignMsg").dataset.keep) { const n = (c.align_rects || []).length;
+    $("#vgAlignMsg").innerHTML = !c.align ? "<span class='dim'>꺼짐 (카메라가 움직이면 다시 찍어야 함)</span>"
+      : n ? `<span class='dim'>컨베이어 기준 ${n}곳으로 맞춤</span>` + (gl && gl.align ? ` · 마지막 재기: ${gl.align.ok ? `카메라 ${gl.align.dx >= 0 ? "+" : ""}${gl.align.dx}, ${gl.align.dy >= 0 ? "+" : ""}${gl.align.dy}픽셀 ${gl.align.deg}° 맞춤` : "<span style='color:var(--warn)'>못 맞춤 (그대로 잼)</span>"}` : "")
+      : "<span style='color:var(--warn)'>컨베이어 기준 없음 → 배경 전체로 맞춤 (로봇·케이블이 섞이면 덜 정확) - [컨베이어 기준 그리기]</span>"; }
   $("#vgPtSt").innerHTML = onPts.length ? `켜짐: <b>${onPts.map(esc).join(", ")}</b>` : "<span class='dim'>켜진 점 없음 (보정 안 함)</span>";
   const names = (c.rois || []).map(r => r.name);
   const opts = v => `<option value="">고르기</option>` + names.map(n => `<option ${n === v ? "selected" : ""}>${esc(n)}</option>`).join("");
@@ -92,16 +99,21 @@ function buildVision() {
     const pts = (PJ.d && (PJ.d.points || {})[S.rid]) || [], n = $("#vgPt").value || "TANK_INSERT", x = pts.find(p => p.name === n);
     if (!x) return toast(`${S.rid} 에 ${n} 교시점이 없습니다`, "err");
     const up = x.approach ?? PJ.d.approach_mm ?? 30, via = x.via === true ? "@home" : (x.via || "");
-    if (!confirm(`${S.rid} ${x.name} 안전 이동 (진입 지점까지만): 올라감 →${via ? ` 경유점(${via === "@home" ? "HOME 경유점" : via}) →` : ""} ${x.approach_dir === "tool_z" ? "툴 방향 " : ""}${up} mm 진입 지점까지 관절 이동 → 멈춤 (내려가지 않음).\n부품을 흡착한 채인지, 주변을 확인하세요.`)) return;
-    act("point_move_safe", S.rid, x.name, true);
+    const gp = $("#vgGoPick").checked;
+    if (gp && !confirm(`${S.rid}: SLIDE_END_PICK 으로 안전 이동 → 슬라이드 파워팩 흡착 → ${n} 진입 지점 (속도 60%) → 재는 높이까지 내려가 멈춤 (넣지 않음).\n\n슬라이드 끝에 파워팩이 있는지, 주변을 확인하세요.`)) return;
+    if (!gp && !confirm(`${S.rid} ${x.name} 안전 이동 (재는 자리까지만): 올라감 →${via ? ` 경유점(${via === "@home" ? "HOME 경유점" : via}) →` : ""} ${x.approach_dir === "tool_z" ? "툴 방향 " : ""}${up} mm 진입 지점까지 관절 이동 → 멈춤 (내려가지 않음).\n부품을 흡착한 채인지, 주변을 확인하세요.`)) return;
+    vgRunAuto(n, $("#vgGoPick").checked, false, false, true);
   };
   $("#vgAuto").onclick = async () => {
     const n = $("#vgPt").value || "TANK_INSERT";
     if (!VIS.st.has_ref) return toast("정답 사진이 없습니다. 먼저 2번으로 정답 사진을 찍으세요", "err");
-    const pick = $("#vgAutoPick").checked, put = $("#vgAutoPut").checked;
-    if (!confirm(`${S.rid} 자동 설정:\n1) ` + (pick ? `SLIDE_END_PICK 으로 안전 이동 → 슬라이드 파워팩 흡착 → ${n} 진입 지점 (속도 30%)` : `${n} 진입 지점으로 안전 이동 (내려가지 않음)`) + `\n2) 재기\n3) 캘리브레이션 (X·Y 몇 mm 느리게 움직였다 제자리)\n4) 다시 재기` + (pick && put ? `\n5) 탱크에 넣고 진입 지점으로 올라옴` : "") +
+    const pick = $("#vgAutoPick").checked, put = $("#vgAutoPut").checked, aref = $("#vgAutoRef").checked;
+    if (!confirm(`${S.rid} 자동 설정:\n1) ` + (pick ? `SLIDE_END_PICK 으로 안전 이동 → 슬라이드 파워팩 흡착 → ${n} 진입 지점 (속도 60%) → 홈 위 재는 높이까지 천천히` : `${n} 진입 지점으로 안전 이동 (내려가지 않음)`) + `\n2) 재기` + (aref ? " (정답 사진이 안 맞으면 지금 자리로 새로 잡음)" : "") + `\n3) 캘리브레이션 (X·Y 몇 mm 느리게 움직였다 제자리)\n4) 다시 재기` + (pick && put ? `\n5) 다시 재서 맞춘 뒤 탱크에 넣고 (넣는 마지막 직선은 30%) 진입 지점으로 올라옴` : "") +
       `\n\n` + (pick ? "슬라이드 끝에 파워팩이 있는지" : "부품을 흡착한 채인지") + `, 주변에 부딪힐 것이 없는지 확인하고 지켜보세요. 진행할까요?`)) return;
-    const r = await act("vision_guide_auto", S.rid, n, pick, put);
+    vgRunAuto(n, pick, put, aref, false);
+  };
+  async function vgRunAuto(n, pick, put, aref, only) {
+    const r = await act("vision_guide_auto", S.rid, n, pick, put, aref, only);
     if (!r.ok) return;
     $("#vgAutoStop").hidden = false; $("#vgAuto").disabled = true; $("#vgAutoLog").hidden = false;
     let st;
@@ -112,15 +124,33 @@ function buildVision() {
     } while (st && st.running);
     $("#vgAutoStop").hidden = true; $("#vgAuto").disabled = false;
     await visState(); visGuideFill(); visDraw();
-    if (st.ok) toast("자동 설정 끝", "ok");
+    if (st.ok) toast(only ? "재는 자리에 도착" : "자동 설정 끝", "ok");
+    else if (st.why) toast("자동 설정 멈춤: " + st.why, "err");
+    if (!st.ok && st.held && !st.need_ref) {
+      if (confirm(`자동 설정이 멈췄습니다.\n${st.why || ""}\n\n로봇이 부품을 흡착한 채 멈춰 있습니다.\n[확인] 부품을 슬라이드 끝(SLIDE_END_PICK)에 다시 내려놓기 (위로 → 경유점 → 슬라이드, 내려놓는 직선은 30%)\n[취소] 그 자리에 그대로 두기 (네모를 고치고 다시 하려면)\n\n슬라이드 끝이 비어 있는지 확인하세요.`))
+        act("vision_guide_return", S.rid, n);
+      return;
+    }
     else if (st.need_ref && confirm("정답 사진과 잘 안 맞습니다.\n로봇이 지금 제대로 된 자리(홈에 딱 맞게 들어갈 자리)에 있고 부품을 바로 물고 있다면,\n지금 화면을 이 색의 정답 사진으로 추가할까요?\n(추가한 뒤 [자동 설정]을 다시 누르세요)")) {
       const a = await act("vision_add_ref"); if (a.ok) { VIS.st = { ...VIS.st, ...a }; visRefs(); visGuideFill(); }
     }
   };
   $("#vgAutoStop").onclick = () => act("vision_guide_auto_stop", S.rid);
+  $("#vgAlign").onchange = async () => { const r = await act("vision_save", { align: $("#vgAlign").checked }); if (r.ok) { VIS.st = { ...r, cam: "work" }; visGuideFill(); } };
+  $("#vgAlignPick").onclick = () => { $("#visAlignPick").click(); $("#vgAlignPick").classList.toggle("on", !!VIS.alignPick); };
+  $("#vgAlignClear").onclick = () => { if (confirm("컨베이어 기준 네모를 지울까요?")) $("#visAlignClear").click(); };
+  $("#vgDrift").onclick = async () => { await $("#visDrift").onclick(); const e = $("#vgAlignMsg"); e.innerHTML = $("#visDriftMsg").innerHTML; e.dataset.keep = 1; setTimeout(() => delete e.dataset.keep, 20000); };
   $("#vgRef").onclick = () => {                      // 이미 정답 사진이 있으면 덮어쓰지 않고 다른 색으로 추가
     if (VIS.st.has_ref) return $("#vgRefAlt").click();
     $("#visSetRef").click();
+  };
+  $("#vgTeach").onclick = async () => {
+    const h = Number((VIS.st.cfg || {}).guide_meas_mm) || 100, n = ($("#vgPt") && $("#vgPt").value) || "TANK_INSERT";
+    if (!confirm(`${S.rid}: 부품이 ${n} 홈에 제대로 들어간 상태(흡착 켠 채)인가요?\n\n` +
+      `로봇이 지금 자리에서 툴 방향으로 ${h} mm 천천히 들어 올린 뒤, 그 화면을 정답 사진으로 잡습니다 (예전 것은 '이전 기준'으로).\n` +
+      `이후 카메라 보정은 이 '실제로 들어간 자리'를 따라갑니다.`)) return;
+    const r = await act("vision_guide_teach", S.rid, n);
+    if (r.ok) { VIS.st = { ...VIS.st, ...r }; visRefs(); visGuideFill(); }
   };
   $("#vgRefAlt").onclick = async () => {
     if (!VIS.st.has_ref) return toast("먼저 [지금 화면을 정답 사진으로 저장]으로 첫 색을 찍으세요", "err");
@@ -128,8 +158,12 @@ function buildVision() {
     const r = await act("vision_add_ref");
     if (r.ok) { VIS.st = { ...VIS.st, ...r }; visRefs(); visGuideFill(); }
   };
-  $("#vgDrawPart").onclick = () => { VIS.vgPick = "part"; visGuideFill(); };
-  $("#vgDrawHole").onclick = () => { VIS.vgPick = "hole"; visGuideFill(); };
+  const vgOff = () => {                         // 다른 그리기 상태(컨베이어 기준·확대)는 끔 - 한 번에 하나만
+    if (VIS.alignPick) { VIS.alignPick = false; $("#visAlignPick").classList.remove("on"); $("#vgAlignPick").classList.remove("on"); }
+    if (VIS.zoomPick) $("#visZoom").click();
+  };
+  $("#vgDrawPart").onclick = () => { vgOff(); VIS.vgPick = "part"; visGuideFill(); visDraw(); };
+  $("#vgDrawHole").onclick = () => { vgOff(); VIS.vgPick = "hole"; visGuideFill(); visDraw(); };
   VIS.vgRect = async rect => {                       // 3·4번: 끌어서 그린 네모를 부품/홈 네모로 (같은 이름 네모는 바꿈)
     const k = VIS.vgPick; VIS.vgPick = null;
     const c = VIS.st.cfg || {}, nm = k === "part" ? (c.guide_part || "부품") : (c.guide_hole || "홈");
@@ -149,7 +183,7 @@ function buildVision() {
   $("#vgHole").onchange = () => vgSave({ guide_hole: $("#vgHole").value });
   $("#vgSave").onclick = () => { const d = {}; VG_NUM.forEach(k => d[k] = Number($(`#vg_${k}`).value)); d.guide_rot_on = $("#vg_guide_rot_on").checked; vgSave(d); };
   $("#vg_guide_rot_on").onchange = () => vgSave({ guide_rot_on: $("#vg_guide_rot_on").checked });
-  $("#vgMeasure").onclick = async () => { const r = await call("vision_guide_measure"); if (!r.ok) return toast(r.msg, "err"); VIS.st.guide_last = r.m; visGuideMsg(r.m); visGuideFill(); visDraw(); };
+  $("#vgMeasure").onclick = async () => { const r = await call("vision_guide_measure"); if (!r.ok) return toast(r.msg, "err"); VIS.st.guide_last = r.m; visGuideMsg(r.m); visGuideFill(); visDraw(); if ($("#visGpBox").open) visGuidePhotos(); };
   $("#vgCal").onclick = async () => {
     if (!confirm(`${S.rid} 로봇이 지금 자리에서 X·Y 로 몇 mm, 툴을 몇 ° 를 느리게(속도 ${$("#vg_guide_vel").value}%) 움직였다가 제자리로 돌아옵니다.\n` +
       "부품이 홈 바로 위(진입 지점)에 있고, 주변에 부딪힐 것이 없는지 확인하세요. 진행할까요?")) return;
@@ -171,7 +205,9 @@ function buildVision() {
   const apick = on => { VIS.alignPick = on; $("#visAlignPick").classList.toggle("on", on); };
   $("#visAlignPick").onclick = () => {
     if (VIS.zoomPick) $("#visZoom").click();
+    VIS.vgPick = null;
     apick(!VIS.alignPick);
+    if (typeof visGuideFill === "function") visGuideFill();
     if (VIS.alignPick) toast("컨베이어 양쪽 프레임·레일을 화면 위에서 네모로 끄세요 (여러 개 가능). 다 그렸으면 버튼을 다시 누르세요");
     visDraw();
   };
@@ -192,6 +228,7 @@ function buildVision() {
       `${r.bg_gap > 5 ? ` · <span style="color:var(--warn)">배경과 ${r.bg_gap}픽셀 다름 (케이블·물건이 움직였을 수 있음)</span>` : ""}` +
       `${r.conv_fail ? ` · <span style="color:var(--warn)">컨베이어로 못 맞춰서 배경으로 맞춤</span>` : ""}`;
   };
+  document.body.appendChild($("#visBig"));      // 크게 보기 창을 맨 위 층으로 (패널 안에 있으면 옆 패널 버튼이 창 위로 비쳐 보였음)
   const closeBig = () => { $("#visBig").hidden = true; $("#visBigImg").removeAttribute("src"); $("#visBigTools").innerHTML = ""; };
   $("#visBig").onclick = e => { if (e.target.id === "visBig") closeBig(); };
   $("#visBigX").onclick = closeBig;
@@ -259,6 +296,9 @@ function buildVision() {
   $("#visYoloRefresh").onclick = yloop;
   $("#visJudge2").onclick = () => $("#visJudge").click();
   $("#visSmpBox").ontoggle = () => { if ($("#visSmpBox").open) visSamples(); };
+  $("#visGpBox").ontoggle = () => { if ($("#visGpBox").open) visGuidePhotos(); };
+  $("#visGpRe").onclick = () => visGuidePhotos();
+  $("#visGpFolder").onclick = () => act("vision_guide_photo_folder");
   $("#visDsBox").ontoggle = () => { if ($("#visDsBox").open) visDataset(); };
   $("#visDsNoLabel").onclick = async () => {
     const r = await call("vision_dataset"); if (!r.ok) return toast(r.msg, "err");
@@ -286,14 +326,71 @@ function buildVision() {
   const cv = $("#visCv");
   const clamp = v => Math.min(1, Math.max(0, v));
   const pos = e => { const b = cv.getBoundingClientRect(); return [clamp((e.clientX - b.left) / b.width), clamp((e.clientY - b.top) / b.height)]; };
+  // 그려 둔 네모 끌어서 옮기기 (안쪽) · 모서리 끌어서 크기 바꾸기. 그리기 버튼이 켜져 있거나 Shift 를 누르면 새로 그림
+  const boxes = () => [...VIS.rois.map((r, i) => ({ kind: "roi", i, rect: r.rect })),
+    ...((VIS.st && VIS.st.cfg && VIS.st.cfg.align_rects) || []).map((r, i) => ({ kind: "align", i, rect: r }))];
+  const hitBox = p => {
+    if (VIS.alignPick || VIS.vgPick || VIS.zoomPick) return null;
+    const b = cv.getBoundingClientRect(), tx = 9 / b.width, ty = 9 / b.height;
+    let best = null;
+    boxes().forEach(o => {
+      const [x, y, w, h] = o.rect;
+      const cs = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+      const corner = cs.findIndex(q => Math.abs(p[0] - q[0]) <= tx && Math.abs(p[1] - q[1]) <= ty);
+      const inside = p[0] >= x && p[0] <= x + w && p[1] >= y && p[1] <= y + h;
+      if (corner < 0 && !inside) return;
+      const sc = corner >= 0 ? -1 : w * h;                 // 모서리가 먼저, 그다음 작은 네모 (겹치면 안쪽 것)
+      if (!best || sc < best.sc) best = { ...o, rect: [...o.rect], corner, sc };
+    });
+    return best;
+  };
+  const editRect = (ed, p) => {
+    const [x, y, w, h] = ed.rect, dx = p[0] - ed.a[0], dy = p[1] - ed.a[1];
+    if (ed.corner < 0) return [Math.min(1 - w, Math.max(0, x + dx)), Math.min(1 - h, Math.max(0, y + dy)), w, h];
+    const fx = ed.corner % 2 ? x : x + w, fy = ed.corner < 2 ? y + h : y;          // 반대쪽 모서리는 그대로
+    const mx = clamp((ed.corner % 2 ? x + w : x) + dx), my = clamp((ed.corner < 2 ? y : y + h) + dy);
+    return [Math.min(fx, mx), Math.min(fy, my), Math.max(0.01, Math.abs(mx - fx)), Math.max(0.01, Math.abs(my - fy))];
+  };
+  const r5 = a => a.map(v => Math.round(v * 1e5) / 1e5);
+  const editApply = (ed, rect) => {
+    if (ed.kind === "roi") VIS.rois = VIS.rois.map((r, i) => i === ed.i ? { ...r, rect } : r);
+    else VIS.st.cfg.align_rects = VIS.st.cfg.align_rects.map((r, i) => i === ed.i ? rect : r);
+  };
   cv.onpointerdown = e => {
     if (!$("#visImg").getAttribute("src")) return;
     cv.setPointerCapture(e.pointerId);
-    const p = pos(e); VIS.drag = { a: p, b: p };
+    const p = pos(e);
+    const hb = e.shiftKey ? null : hitBox(p);
+    if (hb) { VIS.edit = { ...hb, a: p, moved: false, rois0: VIS.rois, al0: [...((VIS.st.cfg || {}).align_rects || [])] }; return; }
+    VIS.drag = { a: p, b: p };
   };
-  cv.onpointermove = e => { if (VIS.drag) { VIS.drag.b = pos(e); visDraw(); } };
-  cv.onpointercancel = () => { VIS.drag = null; visDraw(); };
-  cv.onpointerup = () => {
+  cv.onpointermove = e => {
+    const p = pos(e);
+    if (VIS.edit) {
+      const ed = VIS.edit;
+      if (Math.abs(p[0] - ed.a[0]) + Math.abs(p[1] - ed.a[1]) > 0.003) ed.moved = true;
+      if (ed.moved) { editApply(ed, editRect(ed, p)); visDraw(); }
+      return;
+    }
+    if (VIS.drag) { VIS.drag.b = p; visDraw(); return; }
+    const hb = !e.shiftKey && $("#visImg").getAttribute("src") ? hitBox(p) : null;
+    cv.style.cursor = !hb ? "" : hb.corner < 0 ? "move" : (hb.corner === 0 || hb.corner === 3) ? "nwse-resize" : "nesw-resize";
+  };
+  cv.onpointercancel = () => {
+    if (VIS.edit) { VIS.rois = VIS.edit.rois0; if (VIS.st && VIS.st.cfg) VIS.st.cfg.align_rects = VIS.edit.al0; VIS.edit = null; }
+    VIS.drag = null; visDraw();
+  };
+  cv.onpointerup = async e => {
+    if (VIS.edit) {
+      const ed = VIS.edit; VIS.edit = null;
+      if (!ed.moved) return visDraw();
+      const rect = r5(editRect(ed, pos(e)));
+      if (ed.kind === "roi") return visSaveRois(ed.rois0.map((r, i) => i === ed.i ? { ...r, rect } : r));
+      const r = await call("vision_save", { align_rects: ed.al0.map((x, i) => i === ed.i ? rect : x) });
+      if (!r.ok) { VIS.st.cfg.align_rects = ed.al0; toast(r.msg, "err"); return visDraw(); }
+      VIS.st = { ...r, cam: VIS.st.cam }; visAlignMsg(); visDraw();
+      return;
+    }
     if (!VIS.drag) return;
     const { a, b } = VIS.drag; VIS.drag = null;
     const rect = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])];
@@ -332,7 +429,7 @@ async function visState() {
   visGuideFill();
   if (r.cam === "work" && r.guide_last && r.guide_last.time !== VIS.vgKey) { VIS.vgKey = r.guide_last.time; visGuideMsg(r.guide_last); }
   const editing = document.activeElement && document.activeElement.closest("#visRois");
-  if (!VIS.drag && !editing && JSON.stringify(VIS.rois) !== JSON.stringify(r.cfg.rois)) { VIS.rois = r.cfg.rois; visRoiTable(); visDraw(); }
+  if (!VIS.drag && !VIS.edit && !editing && JSON.stringify(VIS.rois) !== JSON.stringify(r.cfg.rois)) { VIS.rois = r.cfg.rois; visRoiTable(); visDraw(); }
   $("#visPower").textContent = r.running ? "카메라 끄기" : "카메라 켜기";
   visCounts(r.counts);
   if (r.last) visResult(r.last);
@@ -405,6 +502,27 @@ async function visDsOpen(stamp) {
   $("#visBigImg").src = "data:image/jpeg;base64," + r.img;
   $("#visBig").hidden = false;
 }
+// 작업 자리 카메라: 재기·보정 때 남긴 박스 사진
+async function visGuidePhotos() {
+  const r = await call("vision_guide_photos");
+  if (!r.ok) return;
+  const t = s => `${s.slice(4, 6)}/${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)}:${s.slice(13, 15)}`;
+  $("#visGpN").textContent = r.items.length ? `최근 ${r.items.length}장` : "";
+  $("#visGp").innerHTML = r.items.length ? r.items.map(x => `<figure data-gp="${esc(x.id)}"><img alt=""><figcaption>${esc(t(x.stamp))}${x.ok ? "" : ' · <b style="color:var(--err)">못 찾음</b>'}</figcaption></figure>`).join("")
+    : `<span class="dim">아직 없습니다. 보정 탭의 [재기]나 [자동 설정]을 하면 생깁니다</span>`;
+  $$("#visGp [data-gp]").forEach(async f => {
+    f.onclick = async () => {
+      const q = await call("vision_guide_photo_img", f.dataset.gp, true);
+      if (!q.ok || !q.img) return toast("사진을 못 읽었습니다", "err");
+      $("#visBigT").textContent = "재기·보정 사진 " + f.querySelector("figcaption").textContent;
+      $("#visBigTools").innerHTML = "";
+      $("#visBigImg").src = "data:image/jpeg;base64," + q.img;
+      $("#visBig").hidden = false;
+    };
+    const q = await call("vision_guide_photo_img", f.dataset.gp);
+    if (q.ok && q.img) f.querySelector("img").src = "data:image/jpeg;base64," + q.img;
+  });
+}
 // [사진 저장]으로 찍은 사진: 작은 사진, 누르면 크게 + 빼기
 async function visSamples() {
   const r = await call("vision_samples");
@@ -422,7 +540,15 @@ async function visSmpOpen(id, title) {
   const r = await call("vision_sample_img", id, true);
   if (!r.ok) return toast(r.msg, "err");
   $("#visBigT").textContent = "저장한 사진 " + title;
-  $("#visBigTools").innerHTML = `<span class="dim">학습 라벨은 ⑥ '모은 사진 보기'에서 고칩니다</span><div class="spacer"></div><button class="btn small" id="visSmpDel">이 사진 빼기</button>`;
+  const kind = String(id).split("/")[0];
+  const KINDS = [["normal", "정상"], ["ng", "NG"], ["asm_ng", "조립불량NG"], ["undecidable", "판정불가"]];
+  $("#visBigTools").innerHTML = `<span class="small">사진 종류</span>` + KINDS.map(([k, t]) => `<button class="btn small${k === kind ? " run" : ""}" data-smk="${k}">${t}</button>`).join("") +
+    `<span class="dim">학습 라벨(부품별)은 ⑥ '모은 사진 보기'에서 고칩니다</span><div class="spacer"></div><button class="btn small" id="visSmpDel">이 사진 빼기</button>`;
+  $$("#visBigTools [data-smk]").forEach(b => b.onclick = async () => {
+    if (b.dataset.smk === kind) return;
+    const q = await act("vision_sample_relabel", id, b.dataset.smk);
+    if (q.ok) { visCounts(q.counts); visSamples(); visSmpOpen(q.id, title.replace(/·.*$/, "· " + b.textContent)); }
+  });
   $("#visSmpDel").onclick = async () => {
     if (!confirm("이 사진을 뺄까요? 같이 들어간 학습 사진도 빠집니다.\n(지우지 않고 samples_예전 / dataset_예전 폴더로 옮깁니다)")) return;
     const q = await act("vision_sample_remove", [id]);
@@ -492,7 +618,7 @@ function visSteps() {
   });
   $("#visStepCam").textContent = st.running ? "카메라 끄기" : "카메라 켜기";
 }
-function visCounts(c) { const a = (VIS.st && VIS.st.alt_refs) || 0; $("#visCounts").textContent = `저장된 사진: 정상 ${c.normal} · NG ${c.ng} · 판정불가 ${c.undecidable}` + (a ? ` · 추가 기준 ${a}장` : ""); }
+function visCounts(c) { const a = (VIS.st && VIS.st.alt_refs) || 0; $("#visCounts").textContent = `저장된 사진: 정상 ${c.normal} · NG ${c.ng} · 조립불량NG ${c.asm_ng || 0} · 판정불가 ${c.undecidable}` + (a ? ` · 추가 기준 ${a}장` : ""); }
 
 async function visFrame() {
   const r = await call("vision_frame");
@@ -577,8 +703,8 @@ function visRoiTable() {
   const anc = (VIS.st && VIS.st.cfg && VIS.st.cfg.anchor) || "";
   const gc = (VIS.st && VIS.st.cam === "work" && VIS.st.cfg) || {}, gn = [gc.guide_part, gc.guide_hole].filter(Boolean);
   const shown = VIS.rois.filter(r => !gn.includes(r.name));           // 놓는 위치 보정용 네모는 '놓는 위치 보정' 탭에서만
-  $("#visRois").innerHTML = shown.length ? `<tr><th></th><th>이름</th><th>까다롭기</th><th title="탱크처럼 다른 부품이 붙어 있는 큰 부품. 이것을 먼저 찾고 다른 부품은 여기에 붙여 찾음">기준(탱크)</th><th></th></tr>` + VIS.rois.map((r, i) => gn.includes(r.name) ? "" :
-    `<tr><td>${i + 1}</td><td><input data-rn="${i}" value="${esc(r.name)}" maxlength="30"></td><td><select data-rt="${i}" title="이 부품을 얼마나 까다롭게 볼지">${VIS_TOL.map(([k, t]) => `<option value="${k}" ${k === (r.tol || "mid") ? "selected" : ""}>${t}</option>`).join("")}</select></td><td style="text-align:center"><input type="checkbox" data-ra="${i}" ${r.name === anc ? "checked" : ""}></td><td><button class="btn" data-rd="${i}">삭제</button></td></tr>`).join("")
+  $("#visRois").innerHTML = shown.length ? `<tr><th></th><th>이름</th><th>까다롭기</th><th title="탱크처럼 다른 부품이 붙어 있는 큰 부품. 이것을 먼저 찾고 다른 부품은 여기에 붙여 찾음">기준(탱크)</th><th title="ST1에서 조립된 부위. 이 네모가 틀리면 NG 대신 조립불량 NG(PLC 4)로 보냄">ST1 조립</th><th></th></tr>` + VIS.rois.map((r, i) => gn.includes(r.name) ? "" :
+    `<tr><td>${i + 1}</td><td><input data-rn="${i}" value="${esc(r.name)}" maxlength="30"></td><td><select data-rt="${i}" title="이 부품을 얼마나 까다롭게 볼지">${VIS_TOL.map(([k, t]) => `<option value="${k}" ${k === (r.tol || "mid") ? "selected" : ""}>${t}</option>`).join("")}</select></td><td style="text-align:center"><input type="checkbox" data-ra="${i}" ${r.name === anc ? "checked" : ""}></td><td style="text-align:center"><input type="checkbox" data-rs="${i}" ${r.asm ? "checked" : ""}></td><td><button class="btn" data-rd="${i}">삭제</button></td></tr>`).join("")
     : `<tr><td class="dim">아직 검사 네모가 없습니다${gn.length ? " (놓는 위치 보정 네모는 '놓는 위치 보정' 탭에)" : ""}</td></tr>`;
   visSteps();
   $$("#visRois [data-rn]").forEach(x => x.onchange = () => { const old = VIS.rois[Number(x.dataset.rn)].name;
@@ -589,6 +715,7 @@ function visRoiTable() {
     visRoiTable();
   });
   $$("#visRois [data-rt]").forEach(x => x.onchange = () => visSaveRois(VIS.rois.map((r, i) => i === Number(x.dataset.rt) ? { ...r, tol: x.value } : r)));
+  $$("#visRois [data-rs]").forEach(x => x.onchange = () => visSaveRois(VIS.rois.map((r, i) => i === Number(x.dataset.rs) ? { ...r, asm: x.checked } : r)));
   $$("#visRois [data-rd]").forEach(x => x.onclick = () => visSaveRois(VIS.rois.filter((_, i) => i !== Number(x.dataset.rd))));
 }
 const VIS_LBL = [["ok", "정상"], ["missing", "빠짐"], ["shifted", "틀어짐"]];
