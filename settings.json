@@ -145,6 +145,9 @@
         "heartbeat": "M155",
         "pack_color_word": "",
         "pack_color": 1,
+        "slide_end_mode": "stop",
+        "asm_ng_block": 1,
+        "slide_ignore_wait_s": 1.5,
         "job_pause": "",
         "job_programs": {
           "101": ""
@@ -340,15 +343,20 @@
         "heartbeat": "",
         "pack_color_word": "",
         "pack_color": 1,
+        "slide_end_mode": "stop",
+        "asm_ng_block": 1,
+        "slide_ignore_wait_s": 1.5,
         "job_pause": "M3003",
         "job_programs": {
           "200": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
           "201": "IndyProg_SEQ_JOB201_OLD_FULL.py",
-          "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py"
+          "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py",
+          "203": "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
         },
         "job_timeouts_ms": {
           "201": 0,
-          "202": 0
+          "202": 0,
+          "203": 0
         },
         "home_tol_deg": 2,
         "echo_clear_on_idle": true,
@@ -515,6 +523,9 @@
         "heartbeat": "M355",
         "pack_color_word": "",
         "pack_color": 1,
+        "slide_end_mode": "stop",
+        "asm_ng_block": 1,
+        "slide_ignore_wait_s": 1.5,
         "job_pause": "",
         "job_programs": {
           "301": "",

@@ -54,7 +54,6 @@ DEFAULTS = {"index": 0, "cam_name": "", "width": 1280, "height": 720, "autostart
             "adj_dark": 1.0, "adj_bright": 0, "adj_contrast": 1.0,        # 화면 보정 (볼 때만. 저장·판정은 원본)
             "method": "opencv", "yolo_base": "yolo26n.pt",     # 판정 방식: opencv 규칙 / yolo (모델 없으면 opencv)
             "align": True, "align_max_px": 80,                 # 카메라 흔들림 자동 보정, 이보다 많이 움직이면 판정 불가
-            "asm_match": 0.88,               # ST1 조립 네모는 모양 일치가 이만큼은 돼야 정상 (검정 탱크 바디 없음이 0.79로 정상이 됐음, 12-15)
             "anchor": "", "anchor_px": 150,                    # 기준 부품(탱크) 이름: 넓게 찾고 다른 부품은 거기에 붙여 찾음
             "align_rects": [],               # 흔들림 보정 기준 영역(컨베이어 프레임·레일). 비우면 부품 네모 주변 뺀 배경 전체
             "zoom": [0.0, 0.0, 1.0, 1.0],    # 확대해서 볼 곳 (전체 화면에 대한 비율). 부품 네모는 이 안에서의 비율
@@ -62,7 +61,7 @@ DEFAULTS = {"index": 0, "cam_name": "", "width": 1280, "height": 720, "autostart
 _RANGE = {"index": (0, 9), "settle_s": (0, 5), "still_s": (0.2, 5), "still_timeout_s": (0, 30), "still_pct": (0.1, 50),
           "adj_dark": (0.3, 5), "adj_bright": (-100, 100), "adj_contrast": (0.3, 3), "pixel_diff": (5, 200), "max_diff_pct": (1, 100),
           "max_shift_px": (1, 200), "search_px": (0, 200), "min_match": (0.6, 1),
-          "align_max_px": (5, 400), "anchor_px": (10, 400), "asm_match": (0.6, 0.99)}     # 실제 사진: 정상 0.93 이상, 빠짐 0.55 이하 → 0.6 아래로는 못 내림
+          "align_max_px": (5, 400), "anchor_px": (10, 400)}     # 실제 사진: 정상 0.93 이상, 빠짐 0.55 이하 → 0.6 아래로는 못 내림
 # 부품별 엄격함: (모양 일치 최소값에 더할 값, 달라져도 되는 면적 배수, 허용 위치 차이 배수)
 TOL = {"loose": (-0.1, 1.6, 1.6), "mid": (0.0, 1.0, 1.0), "strict": (0.1, 0.6, 0.6)}
 MIN_CONTRAST = 0.35        # 네모 안 명암이 기준 사진의 이 배수보다 약하면 빠진 것으로 봄
@@ -448,8 +447,6 @@ def _judge_core(ref, cur, cfg) -> dict:
         sx0, sy0, sx1, sy1 = max(0, bx - s), max(0, by - s), min(w, bx + rw + s), min(h, by + rh + s)
         add, kd, ks = TOL[r["tol"]]
         need = max(0.6, min(0.95, cfg["min_match"] + add))
-        if r.get("asm"):                           # ST1 조립 부위: 어두운(검정) 탱크는 바디가 없어도 모양이 0.8쯤 맞아 더 엄격히
-            need = max(need, cfg.get("asm_match", DEFAULTS["asm_match"]))
         textured = float(cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)[keep].std()) >= 5
         if not textured and not _stands_out(bref, x0, y0, x1, y1, cfg["pixel_diff"]):
             raise _NoJudge(f"{r['name']}: 기준 사진에서 부품이 바탕과 구분되지 않습니다 - 네모를 부품 테두리가 들어가게 조금 크게 다시 그리세요")
@@ -517,6 +514,67 @@ def judge_multi(ref, alts, cur, cfg) -> dict:
         used = sorted({p["ref"] for p in parts if "ref" in p})
         return {"result": PASS, "msg": f"부품 {len(parts)}개 모두 정상 (추가 기준 {', '.join(map(str, used))}번과 맞음)", "parts": parts, **extra}
     return {"result": ng_result(parts, cfg["rois"]), "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad), "parts": parts, **extra}
+
+
+ASM_NEG_MAX = 12        # 조립불량 사진은 최근 것 이만큼만 비교 (한 장에 약 0.25초)
+
+
+def _asm_score(ref, cur, cfg, roi):
+    """ST1 조립 네모 하나만 ref 와 비교한 모양 일치 (흔들림 보정·탱크 넓게 찾기 포함). 못 재면 None"""
+    one = {**cfg, "rois": [{k: v for k, v in roi.items() if k != "asm"}],
+           "anchor": roi["name"] if cfg.get("anchor") == roi["name"] else ""}
+    try:
+        p = judge_images(ref, cur, one)["parts"]
+    except Exception:  # noqa: BLE001
+        return None
+    return p[0]["score"] if p else None
+
+
+def check_asm_negatives(r, refs, negs, cur, cfg):
+    """조립불량 사진(samples/asm_ng)과 비교: ST1 조립 네모가 정상 기준보다 조립불량 사진과 더 비슷하면 조립불량 NG.
+    어두운 검정 탱크는 바디가 빠져도 정상 기준과 0.8 넘게 맞고, 스티커·위치 차이로 정상도 0.85 쯤이라
+    점수 하나로는 못 가름 → 두 쪽 중 어디와 더 비슷한지로 봄 (2026-12-15)"""
+    if not negs or r.get("result") not in (PASS, NG) or cur is None:
+        return r
+    asm = {x["name"]: x for x in cfg["rois"] if x.get("asm")}
+    parts = [dict(p) for p in r.get("parts", [])]
+    hit = False
+    for p in parts:
+        roi = asm.get(p["name"])
+        if roi is None or not p["ok"]:
+            continue
+        bads = [s for s in (_asm_score(n, cur, cfg, roi) for n in negs) if s is not None]
+        if not bads or max(bads) < 0.6:
+            continue
+        sb = max(bads)
+        so = p["score"] if p.get("score") is not None else 0.0
+        if sb >= so:                               # 정상 쪽 점수를 모든 기준(다른 색 포함)에서 다시 재 봄
+            so = max([so] + [s for s in (_asm_score(x, cur, cfg, roi) for x in refs) if s is not None])
+        p["asm_ok"], p["asm_ng"] = round(float(so), 2), round(float(sb), 2)
+        if sb >= so:
+            p.update(ok=False, why=f"조립불량 사진과 더 비슷함 (조립불량 {sb:.2f} / 정상 {so:.2f})")
+            hit = True
+    if not hit:
+        return {**r, "parts": parts}
+    bad = [p for p in parts if not p["ok"]]
+    return {**r, "result": ASM_NG, "parts": parts, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad)}
+
+
+def only_asm(r, cfg) -> dict:
+    """도착 검사(ST1→ST2 인수, ST2 부품은 아직 안 넣음): ST1 조립 네모만 봄. 틀리면 조립불량 NG, 아니면 PASS.
+    ST2 부품(파워팩 등) 빠짐은 이때 당연하므로 무시. 판정 불가(3)는 그대로"""
+    if r.get("result") not in (PASS, NG, ASM_NG):
+        return r
+    asm = {x["name"] for x in cfg["rois"] if x.get("asm")}
+    if not asm:
+        return {**r, "result": UNDECIDED, "parts": [],
+                "msg": "도착 검사인데 'ST1 조립' 네모가 없습니다 - 비전 탭 부품 표에서 ST1 조립 부위에 체크하세요"}
+    parts = [p for p in r.get("parts", []) if p["name"] in asm]
+    bad = [p for p in parts if not p["ok"]]
+    if bad:
+        return {**r, "result": ASM_NG, "parts": parts,
+                "msg": "도착 검사(ST1 조립만): " + " / ".join(f"{p['name']}: {p['why']}" for p in bad)}
+    return {**r, "result": PASS, "parts": parts, "msg": f"도착 검사(ST1 조립만): {', '.join(sorted(asm))} 정상"}
 
 
 def _small_area(img, rois):
@@ -929,6 +987,15 @@ class Vision:
             return [os.path.join(self.alt_dir, n) for n in sorted(os.listdir(self.alt_dir)) if n.endswith(".png")]
         except OSError:
             return []
+
+    def _asm_negs(self):
+        """samples/asm_ng 최근 사진 (바뀌었을 때만 다시 읽음)"""
+        d = os.path.join(self.dir, "samples", "asm_ng")
+        names = sorted(n for n in os.listdir(d) if n.endswith(".png"))[-ASM_NEG_MAX:] if os.path.isdir(d) else []
+        if names != getattr(self, "_neg_names", None):
+            imgs = [_read_img(os.path.join(d, n)) for n in names]
+            self._neg_names, self._negs = names, [x for x in imgs if x is not None]
+        return self._negs
 
     def _load_alts(self):
         pairs = [(os.path.basename(p), _read_img(p)) for p in self._alt_paths()]
@@ -1434,8 +1501,9 @@ class Vision:
         _write_img(self.ref_path, f)
         self.ref = f
 
-    def judge(self, source="화면") -> dict:
-        """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'"""
+    def judge(self, source="화면", asm_only=False) -> dict:
+        """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'.
+        asm_only: 도착 검사 - ST1 조립 네모만 보고 PASS / 조립불량 NG"""
         with self._jlock:
             f = None
             try:
@@ -1454,9 +1522,13 @@ class Vision:
                          "msg": f"제품이 {cfg['still_timeout_s']:g}초 안에 멈추지 않았습니다 (마지막 변화 {pct:.1f}%)"}
                 else:
                     r = judge_multi(ref, alts, f, cfg)
+                    if any(x.get("asm") for x in cfg["rois"]):
+                        r = check_asm_negatives(r, [ref] + alts, self._asm_negs(), f, cfg)
                     f = apply_align(f, r.get("align"))      # 저장·YOLO 도 흔들림 맞춘 사진으로
                     if cfg["method"] == "yolo" and f is not None:
                         r = self._judge_yolo(f, cfg, r)
+                    if asm_only:
+                        r = only_asm(r, cfg)
                 r["still_s"] = round(sec, 1)
                 if f is None and self.cam.error:
                     r["msg"] = self.cam.error

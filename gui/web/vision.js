@@ -198,6 +198,10 @@ function buildVision() {
     $$("#visCamSel [data-vc]").forEach(x => x.classList.toggle("on", x === b));
     $("#visTitleSub").textContent = r.cam === "work" ? "작업 자리 카메라 · 두 번째 USB 카메라 (기준 사진·네모 따로, 검사 판정·PLC 에는 안 씀)" : "ST2 Camera 1 · 부품 빠짐 / 위치 틀어짐 검사";
     VIS.rois = []; VIS.st = null; $("#visImg").removeAttribute("src"); VIS.lastKey = "";
+    // 카메라를 바꾸면 그리기 모드(보정 기준·부품/홈·확대)는 모두 끔: 켜진 채 넘어오면 네모를 끌어도 옮겨지지 않고 새로 그려짐
+    VIS.vgPick = null; VIS.edit = null; VIS.drag = null;
+    if (VIS.alignPick) apick(false);
+    if (VIS.zoomPick) $("#visZoom").click();
     visOpen();
   });
   $("#visStepCam").onclick = () => $("#visPower").click();

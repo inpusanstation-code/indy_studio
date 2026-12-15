@@ -149,6 +149,9 @@
           "heartbeat": "M155",
           "pack_color_word": "",
           "pack_color": 1,
+          "slide_end_mode": "stop",
+          "asm_ng_block": 1,
+          "slide_ignore_wait_s": 1.5,
           "job_pause": "",
           "job_programs": {
             "101": ""
@@ -344,15 +347,20 @@
           "heartbeat": "",
           "pack_color_word": "",
           "pack_color": 1,
+          "slide_end_mode": "stop",
+          "asm_ng_block": 1,
+          "slide_ignore_wait_s": 1.5,
           "job_pause": "M3003",
           "job_programs": {
             "200": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
             "201": "IndyProg_SEQ_JOB201_OLD_FULL.py",
-            "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py"
+            "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py",
+            "203": "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
           },
           "job_timeouts_ms": {
             "201": 0,
-            "202": 0
+            "202": 0,
+            "203": 0
           },
           "home_tol_deg": 2,
           "echo_clear_on_idle": true,
@@ -519,6 +527,9 @@
           "heartbeat": "M355",
           "pack_color_word": "",
           "pack_color": 1,
+          "slide_end_mode": "stop",
+          "asm_ng_block": 1,
+          "slide_ignore_wait_s": 1.5,
           "job_pause": "",
           "job_programs": {
             "301": "",
@@ -3723,6 +3734,795 @@
         }
       ]
     },
+    "JOB203_REWORK_WHITE": {
+      "rid": "R2",
+      "desc": "재작업 흰색 (JOB 203): 사전조립 + 탱크 투입 한 번에",
+      "steps": [
+        {
+          "type": "comment",
+          "text": "JOB 203 재작업 [흰색]: Camera1 NG(빈 소켓) 뒤 사전조립 + 탱크 투입을 한 번에 (엔진·변속기·냉각팩 쌓기 → 파워팩 들기 → 슬라이드 → 탱크 삽입, 카메라 보정) → HOME"
+        },
+        {
+          "type": "home"
+        },
+        {
+          "type": "speed",
+          "vel": 60.0,
+          "acc": 60.0
+        },
+        {
+          "type": "comment",
+          "text": "슬라이드 끝이 비어 있어야 함 (파워팩이 남아 있으면 3초 뒤 오류로 멈춤)"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 0,
+          "timeout": 3.0
+        },
+        {
+          "type": "comment",
+          "text": "0) 엔진 → 쌓기 포켓"
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "1) 변속기 → 엔진 위"
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "2) 냉각팩 → 변속기 위"
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_WHITE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "3) 쌓기 포켓의 파워팩 전체 → 노란 슬라이드"
+        },
+        {
+          "type": "movej",
+          "point": "PACK_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_WHITE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_WHITE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_PLACE_1",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "4) 끝 센서 도착 확인 → 다시 집기"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 1,
+          "timeout": 10.0
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "5) 탱크 후방 개구부로 수직 하강"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "6) HOME 복귀 → ROBOT_CLEAR=1 → PLC 역이동·Camera1 검사"
+        },
+        {
+          "type": "home"
+        }
+      ]
+    },
+    "JOB203_REWORK_BLACK": {
+      "rid": "R2",
+      "desc": "재작업 검정 (JOB 203): 사전조립 + 탱크 투입 한 번에",
+      "steps": [
+        {
+          "type": "comment",
+          "text": "JOB 203 재작업 [검정]: Camera1 NG(빈 소켓) 뒤 사전조립 + 탱크 투입을 한 번에 (엔진·변속기·냉각팩 쌓기 → 파워팩 들기 → 슬라이드 → 탱크 삽입, 카메라 보정) → HOME"
+        },
+        {
+          "type": "home"
+        },
+        {
+          "type": "speed",
+          "vel": 60.0,
+          "acc": 60.0
+        },
+        {
+          "type": "comment",
+          "text": "슬라이드 끝이 비어 있어야 함 (파워팩이 남아 있으면 3초 뒤 오류로 멈춤)"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 0,
+          "timeout": 3.0
+        },
+        {
+          "type": "comment",
+          "text": "0) 엔진 → 쌓기 포켓"
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "1) 변속기 → 엔진 위"
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "2) 냉각팩 → 변속기 위"
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_BLACK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "3) 쌓기 포켓의 파워팩 전체 → 노란 슬라이드"
+        },
+        {
+          "type": "movej",
+          "point": "PACK_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_BLACK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_BLACK",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_PLACE_1",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "4) 끝 센서 도착 확인 → 다시 집기"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 1,
+          "timeout": 10.0
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "5) 탱크 후방 개구부로 수직 하강"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "6) HOME 복귀 → ROBOT_CLEAR=1 → PLC 역이동·Camera1 검사"
+        },
+        {
+          "type": "home"
+        }
+      ]
+    },
+    "JOB203_REWORK_BLUE": {
+      "rid": "R2",
+      "desc": "재작업 파랑 (JOB 203): 사전조립 + 탱크 투입 한 번에",
+      "steps": [
+        {
+          "type": "comment",
+          "text": "JOB 203 재작업 [파랑]: Camera1 NG(빈 소켓) 뒤 사전조립 + 탱크 투입을 한 번에 (엔진·변속기·냉각팩 쌓기 → 파워팩 들기 → 슬라이드 → 탱크 삽입, 카메라 보정) → HOME"
+        },
+        {
+          "type": "home"
+        },
+        {
+          "type": "speed",
+          "vel": 60.0,
+          "acc": 60.0
+        },
+        {
+          "type": "comment",
+          "text": "슬라이드 끝이 비어 있어야 함 (파워팩이 남아 있으면 3초 뒤 오류로 멈춤)"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 0,
+          "timeout": 3.0
+        },
+        {
+          "type": "comment",
+          "text": "0) 엔진 → 쌓기 포켓"
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "ENGINE_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "ENGINE_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "1) 변속기 → 엔진 위"
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "TRANS_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TRANS_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "2) 냉각팩 → 변속기 위"
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "COOL_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "COOL_PLACE_BLUE",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "3) 쌓기 포켓의 파워팩 전체 → 노란 슬라이드"
+        },
+        {
+          "type": "movej",
+          "point": "PACK_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_BLUE",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "PACK_PICK_BLUE",
+          "dz": null
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_PLACE_1",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_PLACE_1",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "4) 끝 센서 도착 확인 → 다시 집기"
+        },
+        {
+          "type": "wait_sig",
+          "signal": "SLIDE_END",
+          "value": 1,
+          "timeout": 10.0
+        },
+        {
+          "type": "movej",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "on"
+        },
+        {
+          "type": "wait",
+          "sec": 0.5
+        },
+        {
+          "type": "movel",
+          "point": "SLIDE_END_PICK",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "5) 탱크 후방 개구부로 수직 하강"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": 0.0
+        },
+        {
+          "type": "vacuum",
+          "action": "off"
+        },
+        {
+          "type": "movel",
+          "point": "TANK_INSERT",
+          "dz": null
+        },
+        {
+          "type": "comment",
+          "text": "6) HOME 복귀 → ROBOT_CLEAR=1 → PLC 역이동·Camera1 검사"
+        },
+        {
+          "type": "home"
+        }
+      ]
+    },
     "JOB201_OLD_FULL": {
       "rid": "R2",
       "desc": "예전 JOB 201: 사전조립(흰색 점) + 탱크 투입 한 번에 (지금 PLC 201)",
@@ -4046,7 +4846,7 @@
       ]
     }
   },
-  "modified": "2026-12-15T14:06:24",
+  "modified": "2026-12-15T16:26:02",
   "approach_mm": 100.0,
   "tcp": {
     "R2": [

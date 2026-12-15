@@ -153,8 +153,8 @@ class PlcFeedback:
 # 주소는 팀 주소표(PLC_주소_점유_및_할당계획.md)에서 아직 TBD 이므로,
 # 아래 기본값은 ST별 M/D 구획 안에서 고른 '임시 후보'다. 확정되면 settings.json 에서 바꾼다.
 K2_STATIONS = {"R1": "ST1", "R2": "ST2", "R3": "ST3"}
-K2_STATION_JOBS = {"ST1": ["101"], "ST2": ["200", "201", "202"], "ST3": ["301", "401"]}
-K2_JOB_NAMES = {"101": "LOWER_HULL_ASSEMBLY", "200": "POWERPACK_PREASSEMBLY", "201": "POWERPACK_INSERT",
+K2_STATION_JOBS = {"ST1": ["101"], "ST2": ["200", "201", "202", "203"], "ST3": ["301", "401"]}
+K2_JOB_NAMES = {"101": "LOWER_HULL_ASSEMBLY", "200": "POWERPACK_PREASSEMBLY", "201": "POWERPACK_INSERT", "203": "POWERPACK_REWORK",
                 "202": "ENGINE_COVER_ASSEMBLY", "301": "TURRET_ASSEMBLY", "401": "MARKING_EXECUTE"}
 
 
@@ -183,6 +183,15 @@ class K2JobConfig:
     # 파워팩 색 (JOB 200 사전조립, 2026-12-15): 1 흰색 / 2 검정 / 3 파랑 → 움직임 순서 JOB200_PACK_<색>
     pack_color_word: str = ""    # word, 선택: PLC 가 JOB 200 요청 때 색 번호를 쓰는 주소. 비우거나 0 이면 pack_color
     pack_color: int = 1          # PLC 값이 없을 때 쓸 색 (Studio 에서 고름)
+    # 슬라이드 끝 센서(신호 이름 SLIDE_END, R2 DI3)가 안 잡힐 때 (2026-12-15 Dan):
+    #   stop   = 지금처럼 정해진 시간 기다리고 없으면 멈춤 (JOB 오류)
+    #   retry  = JOB 201·203 에서 한 번 더 '사전조립+투입'(JOB203_REWORK_<색>), 그래도 없으면 멈춤 + MAIN 알림 + 로그
+    #   ignore = 센서를 보지 않음: 슬라이드에 놓은 뒤 slide_ignore_wait_s 만 기다리고 계속 (빈 슬라이드 확인도 안 함)
+    slide_end_mode: str = "stop"
+    # 도착 검사(CHECK_ID 3)에서 조립불량 NG(4)를 보낸 사이클(CYCLE_ID)에는 JOB 201·202·203 을 실행하지 않고 오류로 답함 (2026-12-15 Dan:
+    # "조립불량으로 4를 보내면 indy 가 작동하면 안 된다"). 1 = 켬(기본), 0 = 끔. JOB 200(사전조립, 사이클 없음)은 막지 않음
+    asm_ng_block: int = 1
+    slide_ignore_wait_s: float = 1.5
     job_pause: str = ""          # bit, 선택: ON 동안 JOB 일시정지(로봇 감속 정지), OFF 되면 같은 명령부터 이어감 (ST2: HMI 정지 M3003)
     # JOB_CODE → programs/ 안의 프로그램 파일
     job_programs: Dict[str, str] = field(default_factory=dict)

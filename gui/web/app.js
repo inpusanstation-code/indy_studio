@@ -926,8 +926,8 @@ function renderSigLive() {
 }
 
 // ------------------------------------------------------------------ K2 JOB 핸드셰이크
-const K2_JOBS = { ST1: ["101"], ST2: ["200", "201", "202"], ST3: ["301", "401"] };
-const K2_NAMES = { "101": "하부차체", "200": "파워팩 사전조립", "201": "파워팩 탱크 투입", "202": "덮개", "301": "포탑", "401": "번호 표기" };
+const K2_JOBS = { ST1: ["101"], ST2: ["200", "201", "202", "203"], ST3: ["301", "401"] };
+const K2_NAMES = { "101": "하부차체", "200": "파워팩 사전조립", "201": "파워팩 탱크 투입", "203": "재작업 (조립+투입)", "202": "덮개", "301": "포탑", "401": "번호 표기" };
 const K2_F = [["enabled", "K2 핸드셰이크 사용", "bool"], ["station", "스테이션", ["ST1", "ST2", "ST3"]],
   ["job_req", "JOB_REQ 비트 (PLC→)", "str"], ["job_reset", "JOB_RESET 비트 (PLC→)", "str"],
   ["cycle_id", "CYCLE_ID 워드 (PLC→)", "str"], ["cycle_id_words", "CYCLE_ID 워드 수", [1, 2]], ["job_code", "JOB_CODE 워드 (PLC→)", "str"],
@@ -968,7 +968,12 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
   ["job_code", "JOB 번호", "값", "200 파워팩 사전조립 / 201 탱크 투입 / 202 덮개 → 아래 ⑤ 표의 프로그램 실행"],
   ["job_reset", "오류 리셋", "신호 0/1", "오류 해제 신호. 비우면 PLC 가 REQ 를 0 으로 내리면 해제"],
   ["pack_color_word", "제품 색", "값", "JOB 200·201·202 때 읽음: 1 흰색 / 2 검정 / 3 파랑 → 순서 JOB200_PACK_색 / JOB201_TANK_INSERT_색 / JOB202_COVER_색. 비우거나 0 이면 아래 '기본 색'"],
-  ["pack_color", "제품 기본 색", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200·201·202 가 쓰는 색"]];
+  ["pack_color", "제품 기본 색", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200·201·202 가 쓰는 색"],
+  ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["ignore", "센서 무시하고 계속"]],
+    "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
+  ["asm_ng_block", "조립불량 제품 로봇 막기", [[1, "켬 (도착 검사 4 → 그 사이클 JOB 201·202·203 안 함)"], [0, "끔"]],
+    "도착 검사(CHECK 3)에서 조립불량 NG(4)를 보낸 제품(같은 CYCLE_ID)에 JOB 이 오면 로봇을 움직이지 않고 오류로 답함. JOB 200 사전조립은 그대로"],
+  ["slide_ignore_wait_s", "센서 무시 때 기다릴 초", "값", "센서 무시일 때 슬라이드에 놓은 뒤 이만큼 기다리고 집으러 감 (기본 1.5)"]];
 const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 수 있음"],
   ["job_busy", "실행 중", "신호 0/1", "1 = 로봇 동작 중"],
   ["job_done", "완료", "신호 0/1", "1 = JOB 끝남. PLC 가 REQ 를 내리면 0"],
@@ -993,7 +998,7 @@ const K2_OUT_CHK = [["vsn_ready", "검사 준비됨", "신호 0/1", "1 = 검사 
 function k2Field([key, name, kind, hint], k) {
   const v = k[key] ?? "";
   const ctl = Array.isArray(kind)
-    ? `<select data-s="${key}" data-t="int">${kind.map(([o, l]) => `<option value="${o}" ${String(v) === String(o) ? "selected" : ""}>${l}</option>`).join("")}</select>`
+    ? `<select data-s="${key}" data-t="${typeof kind[0][0] === "number" ? "int" : "str"}">${kind.map(([o, l]) => `<option value="${o}" ${String(v) === String(o) ? "selected" : ""}>${l}</option>`).join("")}</select>`
     : `<input data-s="${key}" data-t="str" value="${esc(v)}" placeholder="미사용" class="${String(v).trim() ? "" : "unused"}">`;
   return `<div class="k2f" title="${esc(hint)}"><div class="nm">${name}<code>${key.toUpperCase()}</code></div>${ctl}
     <div class="hint">${esc(hint)}${Array.isArray(kind) ? "" : ` <span class="kind">· ${kind}</span>`}</div></div>`;

@@ -87,6 +87,23 @@ class RobotManager:
         self.runners[rc.rid] = ProgramRunner(
             r, plc_write=self._plc_write, plc_read=self._plc_read, feedback=self.feedback)
         self.runners[rc.rid].guide = self._vision_guide
+        self.runners[rc.rid].di_policy = lambda label, state, rid=rc.rid: self._di_policy(rid, label, state)
+
+    def _di_policy(self, rid, label, state):
+        """SLIDE_END 센서 무시 설정이면 기다릴 초, 아니면 None (보통 대기)"""
+        if label != "SLIDE_END":
+            return None
+        try:
+            k2 = self.settings.robot(rid).k2
+        except Exception:
+            return None
+        if str(getattr(k2, "slide_end_mode", "stop")) != "ignore":
+            return None
+        try:
+            w = float(getattr(k2, "slide_ignore_wait_s", 1.5) or 0)
+        except (TypeError, ValueError):
+            w = 1.5
+        return max(0.0, min(w, 30.0)) if state else 0.0
 
     def guide_calibrate(self, rid):
         """놓는 위치 보정 캘리브레이션: 지금 자세에서 X·Y 몇 mm, 툴 몇 ° 를 저속으로 움직여 보고 제자리로 (사람이 지켜볼 때만)"""

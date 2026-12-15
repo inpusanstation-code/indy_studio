@@ -54,13 +54,14 @@ R_ROBOT_SDK = 4004         # ROBOT_SDK_ERROR
 R_INVALID_SEQ = 5001       # INVALID_SEQUENCE
 R_RECIPE = 5002            # RECIPE_NOT_FOUND
 R_PATH_NOT_READY = 5003    # PATH_NOT_READY
+R_SLIDE_END = 4101         # SLIDE_END_NOT_DETECTED: 슬라이드 끝 센서 미감지 (재시도 뒤에도)
 
 REASON_NAMES = {
     0: "NONE", 3001: "PLC_COMM_ERROR", 3002: "ROBOT_COMM_ERROR", 3004: "GATEWAY_ERROR",
     3005: "PATH_SCHEMA_ERROR", 3006: "PATH_OUT_OF_RANGE", 4001: "ROBOT_TIMEOUT",
     4002: "ROBOT_COLLISION", 4003: "ROBOT_SAFETY_ERROR", 4004: "ROBOT_SDK_ERROR",
     5001: "INVALID_SEQUENCE", 5002: "RECIPE_NOT_FOUND", 5003: "PATH_NOT_READY",
-}
+    4101: "SLIDE_END_NOT_DETECTED"}
 
 HEARTBEAT_S = 1.0
 _DEV_RE = re.compile(r"^([A-Z]+)([0-9A-F]+)$")
@@ -73,7 +74,7 @@ OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbe
 PACK_COLORS = {1: ("WHITE", "흰색"), 2: ("BLACK", "검정"), 3: ("BLUE", "파랑")}   # 제품 색 (파워팩·덮개)
 # 색마다 순서가 따로인 JOB. K2 표 연결이 비었거나 이 접두의 파일일 때만 색으로 고름 (201 이 JOB201_OLD_FULL 이면 그대로)
 COLOR_JOBS = {"200": ("JOB200_PACK_", "파워팩 사전조립"), "201": ("JOB201_TANK_INSERT_", "탱크 투입"),
-              "202": ("JOB202_COVER_", "덮개")}
+              "202": ("JOB202_COVER_", "덮개"), "203": ("JOB203_REWORK_", "재작업")}
 CHECK_REQUIRED = ("vsn_req", "vsn_cycle_id", "vsn_check_id", "vsn_attempt", "vsn_ack",
                   "vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                   "vsn_echo_attempt", "vsn_result")
@@ -81,6 +82,9 @@ CHECK_OPTIONAL = ("vsn_recovery_seq",)
 CHECK_OUT_BLOCK = ("vsn_ready", "vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id",
                    "vsn_echo_attempt", "vsn_result")
 CHECK_MODES = ("manual", "vision", "pass", "ng")
+# 도착 검사 CHECK_ID: ST1→ST2 인수 뒤 X100 자리에서 하는 검사 (PLC30 래더 D213=3, 12-15 15:52 FTP 읽음).
+# 이때는 ST2 부품을 아직 안 넣었으므로 ST1 조립 네모만 봐서 PASS(1) / 조립불량 NG(4). 그 밖의 CHECK_ID 는 전체 판정
+ARRIVAL_CHECK_IDS = (3,)
 RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR", 4: "ASM_NG"}   # 4 조립불량 NG (ST1 조립불량, 공정 밖 배출)
 
 
@@ -157,6 +161,7 @@ class _Channel:
         self.history: List[dict] = []
         self.chk = _Check()
         self.skip_job = False        # 이번 JOB 을 '했다치고' 처리 중 (로봇 실행 없음)
+        self.asm_ng_cycle = None     # 도착 검사에서 조립불량 NG(4)를 보낸 CYCLE_ID → 이 사이클 JOB 막음
         self.skip_at = 0.0
 
     def snapshot(self):
@@ -481,6 +486,10 @@ class K2JobGateway:
                 threading.Thread(target=self._vision_judge, args=(c, h.vis), daemon=True).start()
             if h.pending:
                 h.result = h.pending
+                if h.check_id in ARRIVAL_CHECK_IDS:     # 도착 검사 결과로 이 사이클 JOB 막기/풀기
+                    c.asm_ng_cycle = h.cycle_id if h.result == 4 else None
+                    if h.result == 4:
+                        self._clog(c, "BLOCK", f"도착 검사 조립불량 NG → CYCLE_ID {h.cycle_id} 의 JOB 201·202·203 은 로봇 작업 안 함")
                 self._post_check(c, k2, plc)
                 h.state, h.detail = "POSTED", ""
                 self._clog(c, "DONE", f"CHECK 결과 {RESULT_NAMES[h.result]} 게시 ({time.time() - h.started:.1f}s)")
@@ -507,7 +516,8 @@ class K2JobGateway:
     def _vision_judge(self, c, token):
         """카메라 판정 (별도 스레드). PASS·NG·조립불량 NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
         h = c.chk
-        r = self.m.vision.judge(f"CHECK {h.check_id}")
+        arrival = h.check_id in ARRIVAL_CHECK_IDS
+        r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
@@ -577,12 +587,18 @@ class K2JobGateway:
         c.cycle_id = self._read_cycle(k2)
         c.job_code = self._plc(k2).read(k2.job_code) & 0xFFFF
         code = str(c.job_code)
+        c.slide_retried, c.pack_color = False, ""
         # Echo 는 요청을 받은 즉시 기록 (오류 응답도 어느 요청에 대한 것인지 PLC가 확인 가능)
         self._write_cycle(c, k2, c.cycle_id)
         self._w(c, k2.echo_job_code, c.job_code)
         self._log(c, "REQ", f"JOB {code} {K2_JOB_NAMES.get(code, '?')} / CYCLE_ID {c.cycle_id}")
         if code not in K2_STATION_JOBS.get(k2.station, []):
             return self._to_error(c, R_INVALID_SEQ, f"{k2.station} 에 없는 JOB_CODE {code}")
+        if (int(getattr(k2, "asm_ng_block", 1) or 0) and code != "200" and c.asm_ng_cycle is not None
+                and c.asm_ng_cycle == c.cycle_id):
+            # 했다치고(가짜 완료)도 하지 않음: 오류로 답해 PLC·MAIN 이 알게
+            return self._to_error(c, R_INVALID_SEQ, f"조립불량 NG(4) 판정 사이클 {c.cycle_id} - JOB {code} 로봇 작업 안 함 "
+                                                    "(도착 검사에서 조립불량. 래더가 이 제품은 건너뛰어야 함)")
         if self.skip.get(c.rid, False):
             c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, "했다치고 넘어가기 (로봇 실행 안 함)"
             c.skip_job, c.skip_at = True, time.time()
@@ -615,6 +631,39 @@ class K2JobGateway:
                "IndyProg_SEQ_ST2_JOB201_INSERT.py": "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py",
                "IndyProg_SEQ_JOB201_TANK_INSERT.py": "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py"}
     DEFAULT_PROGRAMS = {"200": "IndyProg_SEQ_JOB200_PACK_WHITE.py"}
+
+    def _slide_retry(self, c, err) -> bool:
+        """slide_end_mode=retry: JOB 201·203 이 슬라이드 끝 센서(파워팩 도착)를 못 받으면 한 번만 '사전조립+투입'(JOB203_REWORK_<색>) 다시"""
+        k2 = self.m.robots[c.rid].cfg.k2
+        if (str(getattr(k2, "slide_end_mode", "stop")) != "retry" or str(c.job_code) not in ("201", "203")
+                or "SLIDE_END ON 대기 타임아웃" not in err or getattr(c, "slide_retried", False)):
+            return False
+        c.slide_retried = True
+        en = {v[1]: v[0] for v in PACK_COLORS.values()}.get(getattr(c, "pack_color", ""), "WHITE")
+        fn = f"IndyProg_SEQ_JOB203_REWORK_{en}.py"
+        if not self._prog_exists(fn):
+            fn = self._renamed((k2.job_programs or {}).get("203", ""))
+        if not fn:
+            return False
+        self._slide_log(c, f"슬라이드 끝 센서 미감지 → 1회 다시 사전조립+투입 ({fn}): {err}")
+        ok, msg = self.m.run_program_file(c.rid, fn, False, source="k2")
+        if not ok:
+            self._slide_log(c, f"재시도 시작 실패: {msg}")
+            return False
+        c.detail = f"{fn} (슬라이드 센서 재시도)"
+        return True
+
+    def _slide_log(self, c, msg):
+        """화면 기록 + logs/slide_end.log 에 한 줄 (나중에 몇 번 있었는지 보려고)"""
+        self._log(c, "SLIDE", msg, err=True)
+        try:
+            from core import config as _cfg
+            d = getattr(_cfg, "LOG_DIR", "logs")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "slide_end.log"), "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{c.rid}\tJOB {c.job_code}\tCYCLE {c.cycle_id}\t{msg}\n")
+        except OSError:
+            pass
 
     def _pack_program(self, c, k2, prog):
         """JOB 200·202: PLC 색 번호(pack_color_word, 0 이면 Studio 기본 pack_color) → IndyProg_SEQ_<JOB 접두><색>.py"""
@@ -682,7 +731,14 @@ class K2JobGateway:
             self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
         elif not err:
             self._to_error(c, R_ROBOT_SAFETY, "프로그램이 외부에서 중단됨 (STOP/E-STOP/HOME)")
+        elif self._slide_retry(c, err):
+            return
         else:
+            if getattr(c, "slide_retried", False) and "SLIDE_END ON 대기 타임아웃" in err:
+                self._slide_log(c, f"재시도 뒤에도 슬라이드 끝 센서 미감지 → 멈춤 (MAIN 알림: REQ 켜진 채 READY·BUSY·DONE 0): {err}")
+                return self._to_error(c, R_SLIDE_END, f"슬라이드 끝 센서 2번 미감지 - {err}")
+            if "SLIDE_END ON 대기 타임아웃" in err:
+                self._slide_log(c, f"슬라이드 끝 센서 미감지 → 멈춤: {err}")
             self._to_error(c, _reason_from_run(err), err)
 
     # ------------------------------------------------------------ 상태 전환/출력

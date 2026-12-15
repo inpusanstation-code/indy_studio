@@ -234,6 +234,7 @@ class ProgramRunner:
         self.plc_read = plc_read
         self.feedback = feedback or (lambda rid, state: None)
         self.guide = None                 # 놓는 위치 카메라 보정: fn(robot, abort) → {"dx","dy","dth"} (manager 가 넣음)
+        self.di_policy = None             # fn(label, state) → None(보통 대기) 또는 초(센서 무시: 그만큼만 기다리고 통과) (manager 가 넣음)
         self._goff = {}
         self._abort = threading.Event()
         self._pause = threading.Event()   # 일시정지 (PLC 정지 버튼 등): 움직임은 감속 정지, 풀리면 같은 명령부터 이어감
@@ -405,8 +406,13 @@ class ProgramRunner:
         if t == "wait":
             return self._sleep(c["sec"])
         if t == "wait_di":
+            lab = c.get("label", "")
+            skip = self.di_policy(lab, c["state"]) if self.di_policy else None
+            if skip is not None:                            # 센서 무시 설정: 정해진 시간만 기다리고 계속
+                LOG.warn(r.rid, f"DI{c['addr']} {lab} 센서 무시 설정 → {skip:g}s 기다리고 계속 (지금 {'ON' if r.di(c['addr']) else 'OFF'})")
+                return self._sleep(skip)
             return self._wait_until(lambda: r.di(c["addr"]) == c["state"], c["timeout"],
-                                    f"DI{c['addr']} 대기 타임아웃")
+                                    f"DI{c['addr']}{' ' + lab if lab else ''} {'ON' if c['state'] else 'OFF'} 대기 타임아웃")
         if t == "plc_write":
             if not self.plc_write:
                 return False, "PLC 미연결"

@@ -130,6 +130,15 @@ def main():
     check("201 검정 파일 실행", any("JOB201_TANK_INSERT_BLACK" in h["msg"] for h in m.k2.ch[rid].history[-3:]))
     plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
     k.job_programs["201"] = old201
+    print("2e. JOB 203 재작업: 색 값 0 → 기본 흰색 JOB203_REWORK_WHITE")
+    src = pyfile.export_program("SEQ_JOB203_REWORK_WHITE", [{"type": "home"}], "Indy7", "", folder=config.PROGRAM_DIR)
+    shutil.move(src, os.path.join(config.PROGRAM_DIR, "IndyProg_SEQ_JOB203_REWORK_WHITE.py"))
+    k.job_programs["203"] = "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
+    plc.write("D1043", 0); plc.write(k.cycle_id, 80); plc.write(k.job_code, 203); plc.write(k.job_req, 1)
+    check("203 DONE", wait(lambda: rd(k.job_done) == 1, 30))
+    check("203 흰색 파일 실행", any("JOB203_REWORK_WHITE" in h["msg"] for h in m.k2.ch[rid].history[-3:]))
+    check("Echo (80,203)", rd(k.echo_cycle_id) == 80 and rd(k.echo_job_code) == 203)
+    plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
     hist = " | ".join(h["msg"] for h in m.k2_hist(rid)) if hasattr(m, "k2_hist") else ""
     k.pack_color_word = ""
     print("3. 이어서 JOB 201 (cycle 1234)")
