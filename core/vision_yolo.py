@@ -78,7 +78,15 @@ def boxed_image(img, meta):
             cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
             texts.append(((x0 + 3, max(18, y0 - 6)), f"{cls}:{i + 1}_{p['state']}", col))
         head = f"{meta.get('stamp', '')}  " + ("checked" if meta.get("reviewed") else "auto label (not checked)")
-    else:
+    else:                                     # 라벨 없음: 네모 자리만 회색 점선 느낌으로 (빈 사진처럼 보이지 않게)
+        for i, r in enumerate(rois):
+            try:
+                x, y, bw, bh = r["rect"]
+                x0, y0, x1, y1 = int(x * w), int(y * h), int((x + bw) * w), int((y + bh) * h)
+            except Exception:
+                continue
+            cv2.rectangle(out, (x0, y0), (x1, y1), (160, 160, 160), 2)
+            texts.append(((x0 + 3, max(18, y0 - 6)), f"{i + 1}_no_label", (160, 160, 160)))
         head = f"{meta.get('stamp', '')}  no label (not used for training)"
     texts.append(((6, 22), head, (255, 255, 255)))
     # 글자는 영어·숫자만 (이 PC 의 PIL 글꼴 그리기가 멈춰서 cv2 로). 클래스 이름 = 학습에 쓰는 이름 그대로 (부품 번호_상태)
@@ -140,7 +148,7 @@ class Dataset:
         for d in (self.img_dir, self.lbl_dir, self.meta_dir):
             os.makedirs(d, exist_ok=True)
         parts = [{"name": p["name"], "state": auto_state(p), "auto": auto_state(p), "dx": p.get("dx", 0), "dy": p.get("dy", 0)}
-                 for p in res.get("parts", [])]
+                 for p in (res.get("parts_all") or res.get("parts", []))]   # 도착 검사는 판정에 일부 네모만 쓰지만 라벨은 전부
         if len(parts) != len(cfg["rois"]):
             parts = []
         meta = {"stamp": stamp, "source": res.get("source", ""), "result": res.get("result"), "msg": res.get("msg", ""),

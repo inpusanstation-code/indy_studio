@@ -33,8 +33,31 @@ def gateway_state(url: str, timeout: float = 3.0) -> Tuple[Optional[dict], str]:
         return None, str(e)
 
 
+def _self_ip():
+    """이 PC(Studio PC)의 192.168.3.x 주소. 공유기 DHCP 로 IP 가 바뀔 수 있어(12/16 .42 → .240) 실행할 때 확인."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.3.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+SELF_IP = _self_ip()
+
+
 # ST3 Gateway 가 돌 수 있는 PC (앞쪽 우선). 12/14 Dan: .41 → .181 → .42(Studio PC 대기 Gateway)
-ST3_GATEWAYS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://192.168.3.42:8080"]
+ST3_GATEWAYS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % SELF_IP]
+try:  # 12/16 ST3 PC IP 가 DHCP 로 바뀜(.181 → .197): MAC 으로 지금 주소도 같이 봄
+    import sys as _sys, os as _os
+    _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "line_hmi"))
+    from st3_gw_ctl import resolve as _gw_resolve
+    ST3_GATEWAYS = list(dict.fromkeys([_gw_resolve(u) for u in ST3_GATEWAYS] + ST3_GATEWAYS))
+except Exception:  # noqa: BLE001
+    pass
 
 
 def _gw_urls(url: str):

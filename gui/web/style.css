@@ -339,3 +339,62 @@ html{color-scheme:dark}
 .lad-plc-out:empty { display: none; }
 .lad-ok { color: var(--ok, #4c4); } .lad-bad { color: var(--warn, #e66); }
 @media (max-width: 900px) { .lad-split { flex-direction: column; } .lad-view { flex-basis: auto !important; } .lad-gutter { display: none; } .lad-split .lad-panel { min-width: 0; } }
+
+/* 사진 보기 펼치기: 글자 링크 대신 큰 버튼처럼 (12/15 Dan: 누르기 힘듦) */
+#visGpBox > summary, #visSmpBox > summary, #visDsBox > summary {
+  cursor: pointer; display: block; margin: 8px 0 4px; padding: 10px 14px; font-size: 14px;
+  border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.04); }
+#visGpBox > summary:hover, #visSmpBox > summary:hover, #visDsBox > summary:hover { background: rgba(255,255,255,.09); border-color: var(--acc, #3fa7ff); }
+#visGpBox[open] > summary, #visSmpBox[open] > summary, #visDsBox[open] > summary { border-color: var(--acc, #3fa7ff); }
+#visDs figure.hl { outline: 3px solid var(--acc, #3fa7ff); }
+.vis-recent-wrap { margin: 8px 0 4px; }
+.vis-recent { display: flex; gap: 8px; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 4px; }
+.vis-recent figure { flex: 0 0 170px; }
+
+.vis-combo-wrap { margin: 8px 0 6px; }
+.vis-combo { border-collapse: collapse; margin-top: 4px; font-size: 13px; }
+.vis-combo th, .vis-combo td { border: 1px solid var(--line); padding: 6px 12px; text-align: center; min-width: 78px; }
+.vis-combo th { color: var(--dim); font-weight: 500; }
+.vis-combo td.cb-ok { color: var(--ok); cursor: pointer; font-weight: 600; }
+.vis-combo td.cb-ok:hover { background: rgba(255,255,255,.06); }
+.vis-combo td.cb-miss { color: var(--err); background: rgba(240,81,74,.10); font-weight: 600; }
+.vis-combo td.cb-miss .btn { margin-top: 4px; }
+
+.vis-fold { margin: 6px 0; }
+.vis-fold > summary { cursor: pointer; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.03); font-size: 13px; font-weight: 600; }
+.vis-fold > summary:hover { background: rgba(255,255,255,.08); }
+.vis-fold[open] > summary { margin-bottom: 6px; }
+#visRefMain figure { max-width: 220px; }
+
+.vis-refgrid { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 12px; align-items: start; margin: 6px 0; }
+.vis-refmain #visRefMain { overflow: visible; }
+.vis-refmain figure { max-width: 230px; margin: 4px 0 0; }
+.vis-refside > * { margin-top: 0; margin-bottom: 6px; }
+.vis-refside .vis-fold > summary { padding: 7px 12px; }
+.vis-refside #visRefs, .vis-refside .vis-combo { max-width: 100%; }
+.vis-refside .vis-combo th, .vis-refside .vis-combo td { min-width: 0; padding: 5px 8px; }
+
+.vg-strip { max-width: 100%; }
+.vg-strip figure img { width: 120px; }
+.vg-strip figure figcaption { font-size: 11px; }
+.vis-refs figure.new { border: 2px solid var(--ok); box-shadow: 0 0 0 2px rgba(63,185,80,.35); }
+.vis-refs figure.sel, .vis-ds figure.sel { outline: 3px solid var(--acc); outline-offset: -1px; background: rgba(88,166,255,.18); }
+.vis-ctx { position: fixed; z-index: 9999; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px; display: flex; flex-direction: column; min-width: 150px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+.vis-ctx[hidden] { display: none; }
+.vis-ctx button { background: none; border: 0; color: var(--text, #ddd); text-align: left; padding: 7px 10px; cursor: pointer; font-size: 13px; border-radius: 4px; }
+.vis-ctx button:hover { background: rgba(255,255,255,.08); }
+.vis-ctx button[data-c="del"] { color: var(--err); }
+
+.vis-refbox { margin: 8px 0 6px; }
+.vis-refgrid2 { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); max-height: 360px; }
+.vis-refgrid2 figure img { width: 100%; display: block; border-radius: 4px; }
+.vis-refgrid2 figcaption { font-size: 12px; line-height: 1.35; margin-top: 3px; }
+.vis-refgrid2 figure.using { border: 2px solid var(--acc); }
+.ref-using { background: var(--acc); color: #000; border-radius: 3px; padding: 0 5px; font-size: 11px; font-weight: 700; }
+.vis-ds figure.new { border: 2px solid var(--ok); box-shadow: 0 0 0 2px rgba(63,185,80,.35); }
+.vis-folds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; margin: 4px 0 6px; }
+.vis-folds .vis-fold { margin: 0; }
+.vis-folds .vis-fold[open] { grid-column: 1 / -1; }
+
+.vis-ctx .ctx-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+.vis-ctx .ctx-grid button { text-align: center; border: 1px solid var(--line); font-size: 12px; padding: 6px 4px; }

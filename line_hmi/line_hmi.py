@@ -10,6 +10,7 @@
 설정: line_hmi.json (역 주소·포트)
 """
 import json
+import re
 import os
 import sys
 import threading
@@ -20,7 +21,24 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = json.load(open(os.environ.get("LINE_HMI_CFG") or os.path.join(HERE, "line_hmi.json"), encoding="utf-8"))
+
+
+def _self_ip():
+    """이 PC(Studio PC)의 192.168.3.x 주소. 공유기 DHCP 로 IP 가 바뀔 수 있어(12/16 .42 → .240) 실행할 때 확인."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.3.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+SELF_IP = _self_ip()
+CFG = json.loads(open(os.environ.get("LINE_HMI_CFG") or os.path.join(HERE, "line_hmi.json"), encoding="utf-8").read()
+                 .replace("http://SELF:", "http://%s:" % SELF_IP))  # SELF = 이 PC (IP 바뀌어도 자동)
 STATIC = os.path.join(HERE, "static")
 sys.path.insert(0, HERE)
 from st1_plc import St1Plc  # noqa: E402
@@ -168,7 +186,7 @@ def _holding(j):
                 or (j.get("robot") or {}).get("connected"))
 
 
-ST3_FOLLOW = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ST3 패널</title>
+ST3_FOLLOW_SRC = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ST3 패널</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:sans-serif}iframe{border:0;width:100%;height:100%;display:block}
 #tag{z-index:5;position:fixed;left:384px;top:46px;font-size:11px;color:rgba(220,232,240,.38);padding:2px 6px;cursor:pointer;white-space:nowrap}
@@ -186,7 +204,7 @@ ST3_FOLLOW = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><tit
 <div><button class="bt pk" data-p="auto">자동 (.41→.181→.42)</button>
 <button class="bt pk" data-p="http://192.168.3.41:8080">.41</button>
 <button class="bt pk" data-p="http://192.168.3.181:8080">.181</button>
-<button class="bt pk" data-p="http://192.168.3.42:8080">.42</button>
+<button class="bt pk" data-p="http://SELF:8080">Studio PC</button>
 <button class="bt" style="background:#5f7581" id="cl">닫기</button></div>
 <div id="msg"></div><div class="sub">.41·.181은 여기서 켜고 끌 수 없습니다. 고르면 화면이 그쪽을 보고 .42는 내려갑니다.</div></div>
 <script>
@@ -237,7 +255,7 @@ $("cl").onclick = function(){ pn.style.display = "none"; };
 var ASK = {"auto":"자동으로 바꿀까요?\n.41 → .181 → .42 순서로, PLC·로봇을 잡고 있는 Gateway를 따라갑니다. .42는 .41·.181이 20초 넘게 없을 때만 켜집니다.",
   "http://192.168.3.41:8080":".41 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .41은 여기서 켤 수 없으니, .41에서 Gateway가 돌고 있어야 합니다.",
   "http://192.168.3.181:8080":".181 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .181은 여기서 켤 수 없으니, .181에서 Gateway가 돌고 있어야 합니다.",
-  "http://192.168.3.42:8080":".42(Studio PC) Gateway로 바꿀까요?\n.41·.181이 장비를 잡고 있으면 켜지지 않습니다. 켜지면 PLC40·50과 로봇 3을 .42가 맡습니다."};
+  "http://SELF:8080":"Studio PC(대기) Gateway로 바꿀까요?\n.41·.181이 장비를 잡고 있으면 켜지지 않습니다. 켜지면 PLC40·50과 로봇 3을 .42가 맡습니다."};
 Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){
   b.onclick = function(){
     var m = b.getAttribute("data-p");
@@ -249,6 +267,7 @@ Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){
 poll(); setInterval(poll, 3000); setInterval(function(){ if (pn.style.display == "block") show(); }, 5000);
 if (location.search.indexOf("open=1") >= 0) tag.onclick();
 </script></body></html>'''
+ST3_FOLLOW = ST3_FOLLOW_SRC.replace("http://SELF:", "http://%s:" % SELF_IP)
 
 _SCN_URLS = {}
 
@@ -369,7 +388,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, "ai_helper.py 없음".encode("utf-8"), "text/plain; charset=utf-8")
             host = self.headers.get("Host") or ""
             if host and not host.startswith(("127.", "localhost")):
-                src = src.replace('HMI = "http://192.168.3.42:8100"', 'HMI = "http://%s"' % host.replace('"', ""), 1)
+                src = re.sub(r'HMI = "http://[\d.]+:8100"', lambda m: 'HMI = "http://%s"' % host.replace('"', ""), src, count=1)
             data = src.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/x-python; charset=utf-8")
@@ -560,6 +579,19 @@ def _watch_parent(pid):
     os._exit(0)
 
 
+def _push_studio_ip_loop():
+    """Studio PC IP 가 바뀌면(공유기 DHCP) .36·.43 에 적힌 Studio 주소를 새 IP로 (tools/studio_ip/push_studio_ip.py). 10분마다 확인."""
+    import subprocess
+    script = r"D:\HSJ\Project\tools\studio_ip\push_studio_ip.py"
+    while os.path.exists(script):
+        try:
+            subprocess.run([sys.executable, script], capture_output=True, timeout=120,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(600)
+
+
 def main():
     host = CFG.get("host", "127.0.0.1")
     port = int(CFG.get("port", 8100))
@@ -570,6 +602,7 @@ def main():
     if "--parent-pid" in sys.argv:
         pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
         threading.Thread(target=_watch_parent, args=(pid,), daemon=True).start()
+    threading.Thread(target=_push_studio_ip_loop, daemon=True).start()
     global ST1
     ST1 = St1Plc(CFG.get("st1_plc"))
     global RUN, WEB

@@ -91,6 +91,23 @@ function buildHeader() {
     toast("HOME 진행 중…"); act("home", S.rid);
   };
   $("#btnUpdate").onclick = studioUpdate;
+  $("#btnRestart").onclick = async () => {
+    const st = await call("studio_stale");
+    const n = (st.files || []).length;
+    if (!confirm(`Studio를 끄고 다시 켭니다 (10초쯤).${n ? `\n켠 뒤 바뀐 코드 ${n}개가 적용됩니다.` : ""}\n로봇은 움직이지 않습니다. 계속할까요?`)) return;
+    const r = await call("studio_restart", false);
+    if (r.ok) toast("다시 켜는 중… 창이 닫혔다가 다시 열립니다");
+    else toast(r.msg || "다시 켜지 못함", "err");
+  };
+  const stale = async () => {                     // 켠 뒤 코드가 바뀌면 버튼을 주황으로 (다시 켜야 적용)
+    const st = await call("studio_stale"), b = $("#btnRestart");
+    if (!b || !st || !st.ok) return;
+    const n = (st.files || []).length;
+    b.style.background = n ? "var(--warn)" : ""; b.style.color = n ? "#000" : "";
+    b.textContent = n ? `⟳ 다시 켜기 (새 코드 ${n})` : "⟳ 다시 켜기";
+    b.title = n ? `켠 뒤 바뀐 파일: ${st.files.join(", ")} - 다시 켜야 적용` : "Studio 끄고 다시 켜기 (로봇이 움직이거나 JOB 중이면 안 됨)";
+  };
+  stale(); setInterval(stale, 15000);
   $("#rbRecover").onclick = () => act("recover", S.rid);
   $("#rbStop").onclick = () => act("stop", S.rid);
 }
@@ -347,7 +364,7 @@ const KEYMAP = { Numpad8: [0, 1], Numpad2: [0, -1], Numpad6: [1, 1], Numpad4: [1
 //   8/2 X · 4/6 Y · 9/3 Z · 7/1 U · / * V · + - W · CapsLock 미세
 //   Enter 저장 (조그 탭: 티칭 포인트 / 프로젝트 탭: 선택한 교시점에 교시 → 다음 점 선택)
 //   Numpad0 · Home 긴급 HOME · S 흡착 ON/OFF · A BLOW · G 그리퍼 열기/닫기
-const PAD_TABS = ["jog", "proj"];
+const PAD_TABS = ["jog", "proj", "vision"];   // 비전 탭: 카메라 보며 패드 조그 (12/16 Dan)
 const PAD = { vac: false, grip: false };
 function jogKey(e) {
   if (!PAD_TABS.includes(S.tab) || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
@@ -968,7 +985,7 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
   ["job_code", "JOB 번호", "값", "200 파워팩 사전조립 / 201 탱크 투입 / 202 덮개 → 아래 ⑤ 표의 프로그램 실행"],
   ["job_reset", "오류 리셋", "신호 0/1", "오류 해제 신호. 비우면 PLC 가 REQ 를 0 으로 내리면 해제"],
   ["pack_color_word", "제품 색", "값", "JOB 200·201·202 때 읽음: 1 흰색 / 2 검정 / 3 파랑 → 순서 JOB200_PACK_색 / JOB201_TANK_INSERT_색 / JOB202_COVER_색. 비우거나 0 이면 아래 '기본 색'"],
-  ["pack_color", "제품 기본 색", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200·201·202 가 쓰는 색"],
+  ["pack_color", "제품 색 (Studio에서 고름)", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200 이 이 색으로 쌓음. 201·202·203 은 마지막 200 이 쌓은 색을 따라감 (중간에 바꿔도 포켓의 팩과 안 섞임)"],
   ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["ignore", "센서 무시하고 계속"]],
     "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
   ["asm_ng_block", "조립불량 제품 로봇 막기", [[1, "켬 (도착 검사 4 → 그 사이클 JOB 201·202·203 안 함)"], [0, "끔"]],
@@ -1472,6 +1489,7 @@ function buildProj() {
     if (!confirm(`${PJ.seq.rid} 에서 '${PJ.seq.orig}' 를 실행합니다 (사전검증 후). 주변을 확인하세요.`)) return;
     act("seq_run", PJ.seq.rid, PJ.seq.orig);
   };
+  $("#seqRunTop").onclick = () => $("#seqRun").onclick();   // 순서 고르는 칸 옆 [실행] = 아래 [실행]과 같은 동작
 }
 // 순서 편집 되돌리기: 단계 추가·삭제·이동·복제·⇄·칸 수정 직전 상태를 순서 이름별로 쌓음 (저장해도 남음 → 지우고 저장한 것도 되살림)
 function seqUndoBox(q) { PJ.seqUndo = PJ.seqUndo || {}; const k = (q && (q.orig || q.name)) || "_new"; return PJ.seqUndo[k] = PJ.seqUndo[k] || { undo: [], redo: [] }; }
@@ -1719,7 +1737,7 @@ function renderSeq() {
   const q = PJ.seq;
   if (document.activeElement !== $("#apMm")) $("#apMm").value = PJ.d.approach_mm ?? 30;
   $("#seqName").value = q ? q.name : ""; $("#seqRid").value = q ? q.rid : S.rid; $("#seqDesc").value = q ? q.desc : "";
-  ["seqSave", "seqOpen", "seqRun", "seqDel"].forEach(id => $("#" + id).disabled = !q || (id !== "seqSave" && !q.orig));
+  ["seqSave", "seqOpen", "seqRun", "seqRunTop", "seqDel"].forEach(id => $("#" + id).disabled = !q || (id !== "seqSave" && !q.orig));
   if (!q) { $("#seqTbl").innerHTML = "<tr><td class='dim'>순서를 고르거나 [새 순서]를 누르세요.</td></tr>"; return; }
   const pts = ((PJ.d.points || {})[q.rid] || []).map(x => x.name), sigs = Object.keys(PJ.d.io_names || {});
   const opt = (arr, v) => `<option value=""></option>` + arr.map(a => `<option ${a === v ? "selected" : ""}>${esc(a)}</option>`).join("") + (v && !arr.includes(v) ? `<option selected>${esc(v)}</option>` : "");
@@ -1794,6 +1812,7 @@ function padKey(e) {
   if (e.ctrlKey || e.altKey || e.metaKey) return false;
   if (e.code === "Numpad0" || e.code === "Home") { $("#rbHome").click(); return true; }
   if (e.code === "Enter" || e.code === "NumpadEnter") {
+    if (S.tab === "vision") return false;        // 비전 탭에서는 교시 안 함 (조그만)
     if (S.tab === "jog") captureTp(); else padTeach();
     return true;
   }

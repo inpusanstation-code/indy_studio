@@ -51,8 +51,29 @@ ST3_CMDS = ("start", "reset", "estop", "product", "inspect", "inspect_mode", "ma
             "robot_safe_confirm", "manual")
 STATIONS = ("st1", "st2", "st3")
 
+
+def _self_ip():
+    """이 PC(Studio PC)의 192.168.3.x 주소. 공유기 DHCP 로 IP 가 바뀔 수 있어(12/16 .42 → .240) 실행할 때 확인."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.3.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+SELF_IP = _self_ip()
+
 DEFAULT_URLS = {"st1": "http://127.0.0.1:8100", "st2": "http://192.168.3.36:8102", "st3": "http://192.168.3.41:8080"}
-ST3_ALTS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://192.168.3.42:8080"]   # ST3 Gateway 가 있을 수 있는 PC (앞쪽 우선). 안 읽히면 다음 주소로
+ST3_ALTS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % SELF_IP]   # ST3 Gateway 가 있을 수 있는 PC (앞쪽 우선). 안 읽히면 다음 주소로
+try:  # 12/16 ST3 PC IP 가 DHCP 로 바뀔 수 있음(.181 → .197): MAC 으로 찾은 지금 주소를 앞에 둠
+    from st3_gw_ctl import resolve as _gw_resolve
+    ST3_ALTS = list(dict.fromkeys([_gw_resolve(u) for u in ST3_ALTS] + ST3_ALTS))
+except Exception:  # noqa: BLE001
+    pass
 FAKE_URLS = {"st1": "http://127.0.0.1:18100", "st2": "http://127.0.0.1:18102", "st3": "http://127.0.0.1:18080"}
 
 

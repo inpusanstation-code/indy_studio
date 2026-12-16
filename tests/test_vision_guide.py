@@ -124,17 +124,17 @@ def main():
     v.cfg = {**cfg, "guide_max_mm": 5.0}
     try:
         g.run(v, r)
-        check("상한 넘으면 멈춤", False)
+        check("상한 넘어도 멈추지 않고 상한까지 옮겨 넣음", True)
     except g.GuideError as e:
-        check("상한 넘으면 멈춤", "상한" in str(e), str(e))
+        check("상한 넘어도 멈추지 않고 상한까지 옮겨 넣음", False, str(e))
     check("상한 넘으면 상한 밖으로는 안 움직임", math.hypot(r.p[0] - r.p0[0], r.p[1] - r.p0[1]) <= 5.0 + 1e-6, r.p)
     v.cfg = cfg
     SKEW.update(x=0.0, y=0.0, a=25.0)                 # 찾는 각도 범위(20°) 밖
     try:
-        g.run(v, r)
-        check("많이 돌아가 못 찾으면 멈춤", False)
+        rr = g.run(v, r)
+        check("못 찾아도 멈추지 않고 그대로 넣음", rr.get("dx", 9) == 0 and rr.get("dy", 9) == 0, rr)
     except g.GuideError as e:
-        check("많이 돌아가 못 찾으면 멈춤", True)
+        check("못 찾아도 멈추지 않고 그대로 넣음", False, str(e))
     SKEW.update(x=0.0, y=0.0, a=0.0)
     v.cfg = {**cfg, "guide_cal": None}
     try:
@@ -202,6 +202,82 @@ def main():
     run.guide = None
     ok, msg = run._exec({"type": "vision_guide", "point": "TANK_INSERT"})
     check("작업 자리 카메라 없으면 실패", not ok)
+
+    # 12/16 넣으며 다시 재기: 35·20 mm 에서 다시 재고 고침, 한도 넘으면 멈춤
+    import json as _j
+    cal = {"J": [[-5.35, 0.0], [-0.075, 4.425]], "Jr": [0.625, 0.45], "kth": 0.9375, "px_per_mm": 4.87, "h": -1.0, "rot": True}
+
+    class SV:
+        cfg = dict(g.DEFAULTS, guide_cal=None, guide_meas_mm=50, guide_settle_s=0)
+        low = {35: 7.0, 20: -2.4}
+        fix = True
+
+        def href_heights(self, k):
+            return [35, 20]
+
+        def href_z(self, k):
+            return {50: 50.0, 35: 35.0, 20: 20.0}
+
+        def guide_measure(self, settle=0, at_h=None, key=None):
+            if at_h is None:
+                return {"ok": True, "ex": 0, "ey": 0, "eth": 0, "ref": "정답 사진", "ref_key": "main", "tone_diff": 1, "tank_diff": 1}
+            self.seen = getattr(self, "seen", {})
+            k = int(at_h)
+            self.seen[k] = self.seen.get(k, 0) + 1
+            ex = self.low[k] if self.seen[k] == 1 else (0.0 if self.fix else self.low[k])   # 고친 뒤 다시 재면 맞음 (fix=False 면 그대로 어긋남)
+            return {"ok": True, "ex": ex, "ey": 0, "eth": 0}
+
+    class SR:
+        def __init__(s):
+            s.moves = []
+
+        def movel(s, p, vel=None, acc=None, abort=None):
+            s.moves.append(list(p))
+            return True, ""
+
+    sv = SV()
+    sv.cfg["guide_cal"] = cal
+    ho, fs = g.height_ok, g.FIRST_SETTLE_S
+    g.height_ok, g.FIRST_SETTLE_S = (lambda c: True), 0
+    try:
+        sr = SR()
+        steps = [(35, [0, 0, 35, 180, 0, 180]), (20, [0, 0, 20, 180, 0, 180])]
+        try:
+            res = g.run(sv, sr, None, None, start=[0, 0, 50, 180, 0, 180], steps=steps)
+        except Exception as e:
+            res = {"err": str(e)}
+        check("넣으며 35·20 mm 로 내려가며 잼", [round(m[2]) for m in sr.moves][-1] == 20 and any(round(m[2]) == 35 for m in sr.moves), sr.moves)
+        check("35 mm 에서 고친 양이 결과에 들어감", abs(abs(res.get("dx", 0)) - 1.31) < 0.2, res)
+        sv2 = SV()
+        sv2.cfg = sv.cfg
+        sv2.low, sv2.fix = {35: 7.0, 20: 0.0}, False
+        try:
+            g.run(sv2, SR(), None, None, start=[0, 0, 50, 180, 0, 180], steps=steps)
+            stopped = ""
+        except g.GuideError as e:
+            stopped = str(e)
+        check("1 mm 남짓 남고 옮겨도 그대로면 멈추지 않고 넣음", stopped == "", stopped)
+        sv.seen = {}
+        sv.low = {35: 30.0, 20: 0.0}
+        sr3 = SR()
+        try:
+            g.run(sv, sr3, None, None, start=[0, 0, 50, 180, 0, 180], steps=steps)
+            stopped = ""
+        except g.GuideError as e:
+            stopped = str(e)
+        zs3 = [round(m[2]) for m in sr3.moves]
+        check("내려가며 3 mm 넘게 어긋나면 위로 올라가 다시 맞추고 넣음", stopped == "" and 50 in zs3[1:] and zs3[-1] == 20, (stopped, zs3))
+        sv.seen = {}
+        sv.low = {35: 200.0, 20: 0.0}
+        sr5 = SR()
+        try:
+            r5 = g.run(sv, sr5, None, None, start=[0, 0, 50, 180, 0, 180], steps=steps)
+            stopped = ""
+        except g.GuideError as e:
+            r5, stopped = {}, str(e)
+        check("15 mm 넘게(잘못 읽음) 나오면 따라가지 않고 다시 재서 넣음", stopped == "" and max(abs(m[0]) for m in sr5.moves) < 15, (stopped, r5))
+    finally:
+        g.height_ok, g.FIRST_SETTLE_S = ho, fs
 
     print(f"\n결과: {PASS} 통과 / {FAIL} 실패")
     sys.exit(1 if FAIL else 0)

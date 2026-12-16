@@ -142,7 +142,19 @@ class RobotManager:
         v = getattr(self, "vision2", None)
         if v is None:
             raise RuntimeError("놓는 위치 보정: 작업 자리 카메라가 없습니다")
-        return v.guide_run(robot, abort, self.guide_meas_pose(robot.rid, point))
+        return v.guide_run(robot, abort, self.guide_meas_pose(robot.rid, point), self.guide_step_poses(robot.rid, point))
+
+    def guide_step_poses(self, rid, point):
+        """넣으며 다시 잴 낮은 높이 자세들 [(높이 mm, 자세)] - 재는 높이보다 낮은 것만"""
+        v = getattr(self, "vision2", None)
+        h = float((v.cfg if v else {}).get("guide_meas_mm") or 0)
+        if not h or not point:
+            return []
+        from core.project import point_dir
+        from core.vision_guide import STEP_HEIGHTS
+        from program.palletizing import approach_of
+        pt = self.projects.context(rid)["PT"][point]
+        return [(hh, [round(x, 3) for x in approach_of(list(pt["task"]), hh, point_dir(pt))]) for hh in STEP_HEIGHTS if hh < h - 1]
 
     # ------------------------------------------------------------ 설정 반영
     def apply_robot_config(self, rid: str, d: dict) -> Tuple[bool, str]:

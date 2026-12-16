@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.request
@@ -20,10 +21,26 @@ MODE_FILE = STANDBY_DIR / "standby_mode.json"
 STATE_FILE = STANDBY_DIR / "standby_state.json"
 PICK_FILE = STANDBY_DIR / "st3_select.json"      # {"pick": "auto" | base url} 화면에서 고른 Gateway
 PYTHON = r"C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe"
+
+
+def _self_ip():
+    """이 PC(Studio PC)의 192.168.3.x 주소. 공유기 DHCP 로 IP 가 바뀔 수 있어(12/16 .42 → .240) 실행할 때 확인."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.3.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+SELF_IP = _self_ip()
 GATEWAYS = [("http://192.168.3.41:8080", ".41 (ST3 작업 PC)"),
             ("http://192.168.3.181:8080", ".181 (ST3 PC)"),
-            ("http://192.168.3.42:8080", ".42 (Studio PC 대기)")]
-LOCAL = "http://192.168.3.42:8080"
+            ("http://%s:8080" % SELF_IP, "Studio PC 대기 (.%s)" % SELF_IP.rsplit(".", 1)[-1])]
+LOCAL = "http://%s:8080" % SELF_IP
 REQ_KEYS = {"req_assemble": "조립", "req_load": "적재", "req_inspect": "검사", "req_sort_pass": "합격 분류",
             "req_sort_ng": "불량 분류", "req_mark": "마킹", "req_elev_receive": "엘리베이터 수취", "req_elev_home": "엘리베이터 원위치"}
 
@@ -83,7 +100,10 @@ def _read(path):
 def status():
     gws = []
     for base, label in GATEWAYS:
-        j = _state(base)
+        now = resolve(base)
+        j = _state(now)
+        if now != base:
+            label = "%s → 지금 .%s" % (label, now.split(":")[1].rsplit(".", 1)[-1])
         gws.append({"base": base, "label": label, "answer": j is not None, "holding": _holding(j),
                     "plc": bool(j and (j.get("main") or {}).get("ok")),
                     "robot": bool(j and (j.get("robot") or {}).get("connected")),
@@ -102,11 +122,11 @@ def set_mode(mode):
         why = busy_reason(_state(LOCAL))
         if why and _holding(_state(LOCAL)):
             # auto 로 바꿔도 .41·.181 이 살아 있으면 .42 가 꺼질 수 있음
-            others = [b for b, _ in GATEWAYS[:2] if _holding(_state(b))]
+            others = [b for b, _ in GATEWAYS[:2] if _holding(_state(resolve(b)))]
             if mode == "off" or others:
                 return False, ".42 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
     if mode == "now":
-        others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(b))]
+        others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(resolve(b)))]
         if others:
             return False, others[0] + " Gateway가 PLC·로봇을 잡고 있어 .42를 켜지 않습니다"
     MODE_FILE.write_text(json.dumps({"mode": mode, "t": time.strftime("%H:%M:%S")}), encoding="utf-8")
@@ -123,10 +143,40 @@ def get_pick():
     return p if p == "auto" or p in [b for b, _ in GATEWAYS] else "auto"
 
 
+# 12/16: 공유기 DHCP 로 ST3 PC IP 도 바뀜(.181 → .197). 원래 주소 → 그 PC 랜카드 MAC, ARP 표에서 지금 IP 를 찾아 씀.
+GW_MAC = {"http://192.168.3.41:8080": "94-c6-91-5f-ce-4c", "http://192.168.3.181:8080": "94-c6-91-5f-bd-68"}
+_ARP = {"t": 0.0, "map": {}}
+
+
+def _arp_map():
+    import subprocess
+    import time as _t
+    if _t.time() - _ARP["t"] > 20:
+        m = {}
+        try:
+            out = subprocess.run(["arp", "-a"], capture_output=True, timeout=5,
+                                 creationflags=0x08000000 if os.name == "nt" else 0).stdout.decode("cp949", "replace")
+            for line in out.splitlines():
+                p = line.split()
+                if len(p) >= 2 and p[0].count(".") == 3 and "-" in p[1]:
+                    m[p[1].lower()] = p[0]
+        except Exception:  # noqa: BLE001
+            pass
+        _ARP.update(t=_t.time(), map=m)
+    return _ARP["map"]
+
+
+def resolve(base):
+    """원래 주소(.41/.181) 를 그 PC 의 지금 IP 주소로. 모르면 그대로."""
+    mac = GW_MAC.get(base)
+    ip = mac and _arp_map().get(mac)
+    return "http://%s:8080" % ip if ip else base
+
+
 def bases_for(pick=None):
-    """화면·통합 HMI·시나리오가 볼 주소 목록"""
+    """화면·통합 HMI·시나리오가 볼 주소 목록 (IP 가 바뀐 PC 는 지금 주소로)"""
     pick = pick or get_pick()
-    return [b for b, _ in GATEWAYS] if pick == "auto" else [pick]
+    return [resolve(b) for b, _ in GATEWAYS] if pick == "auto" else [resolve(pick)]
 
 
 def set_pick(pick):
@@ -141,7 +191,7 @@ def set_pick(pick):
         if why:
             return False, ".42 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
     if pick == LOCAL:
-        others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(b))]
+        others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(resolve(b)))]
         if others:
             return False, others[0] + " Gateway가 장비를 잡고 있어 .42를 켤 수 없습니다 (그 PC에서 먼저 끄세요)"
         ok, msg = set_mode("now")

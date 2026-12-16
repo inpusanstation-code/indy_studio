@@ -22,7 +22,7 @@ class EventLog:
             item = {"id": self._seq, "t": time.strftime("%H:%M:%S"), "level": level,
                     "src": src, "msg": str(msg)}
             self._buf.append(item)
-        line = f"{datetime.now().isoformat(timespec='seconds')} [{level}] [{src}] {msg}"
+        line = f"{datetime.now().isoformat(timespec='milliseconds')} [{level}] [{src}] {msg}"
         print(line)
         try:
             fn = os.path.join(LOG_DIR, datetime.now().strftime("%Y%m%d") + ".log")

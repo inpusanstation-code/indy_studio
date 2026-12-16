@@ -51,11 +51,14 @@ YOLO_BASES = ["yolo26n.pt", "yolo11n.pt", "yolov8n.pt"]          # 판정 사진
 DEFAULTS = {"index": 0, "cam_name": "", "width": 1280, "height": 720, "autostart": False, "settle_s": 0.5,
             "still_s": 0.5, "still_timeout_s": 3.0, "still_pct": 1.0,      # 제품이 멈췄는지 확인 (timeout 0 = 끔)
             "pixel_diff": 40, "max_diff_pct": 25.0, "max_shift_px": 15, "search_px": 40, "min_match": 0.7,
+            # 도착 검사(ST1 조립만)에서 ST1 조립 네모가 정상 기준과 이만큼은 맞아야 PASS (2026-12-16: 검정 빈 팔레트가 0.72,
+            # 정상 차체는 가장 낮은 것이 0.82 → 그 사이). 0 이면 끔
             "adj_dark": 1.0, "adj_bright": 0, "adj_contrast": 1.0,        # 화면 보정 (볼 때만. 저장·판정은 원본)
             "method": "opencv", "yolo_base": "yolo26n.pt",     # 판정 방식: opencv 규칙 / yolo (모델 없으면 opencv)
             "align": True, "align_max_px": 80,                 # 카메라 흔들림 자동 보정, 이보다 많이 움직이면 판정 불가
             "anchor": "", "anchor_px": 150,                    # 기준 부품(탱크) 이름: 넓게 찾고 다른 부품은 거기에 붙여 찾음
             "align_rects": [],               # 흔들림 보정 기준 영역(컨베이어 프레임·레일). 비우면 부품 네모 주변 뺀 배경 전체
+            "arrival_min": 0.78,
             "zoom": [0.0, 0.0, 1.0, 1.0],    # 확대해서 볼 곳 (전체 화면에 대한 비율). 부품 네모는 이 안에서의 비율
             "rois": [], **vision_guide.DEFAULTS}         # guide_*: 놓는 위치 보정 (작업 자리 카메라)
 _RANGE = {"index": (0, 9), "settle_s": (0, 5), "still_s": (0.2, 5), "still_timeout_s": (0, 30), "still_pct": (0.1, 50),
@@ -560,6 +563,77 @@ def check_asm_negatives(r, refs, negs, cur, cfg):
     return {**r, "result": ASM_NG, "parts": parts, "msg": " / ".join(f"{p['name']}: {p['why']}" for p in bad)}
 
 
+COMBO_COLORS = ("white", "black", "blue")
+COMBO_KO = {"white": "흰", "black": "검정", "blue": "파랑", "?": "?"}
+
+
+def classify_color(bgr, ref_level=0.0) -> str:
+    """평균 색(B,G,R) → white / black / blue / ?. ref_level = 둘레(탱크)가 흰색일 때 그 밝기 (흰 탱크 위 검정 팩은 둘레 빛이 섞여 회색으로 나옴)"""
+    b, g, r = [float(x) for x in bgr]
+    m = (b + g + r) / 3.0
+    if b - r > 35 and b - g > 10 and m < 200:
+        return "blue"
+    if m < max(40.0, 0.55 * ref_level):
+        return "black"
+    if max(b, g, r) - min(b, g, r) < 45:
+        return "white"
+    return "?"
+
+
+_NAME_PACK = (("흰팩", "white"), ("검정팩", "black"), ("파랑팩", "blue"), ("파란팩", "blue"))
+_NAME_TANK = (("흰탱크", "white"), ("검정탱크", "black"), ("파랑탱크", "blue"), ("파란탱크", "blue"))
+
+
+def combo_from_name(name):
+    """파일 이름에 '검정팩흰탱크'처럼 적힌 색 조합. 없으면 None"""
+    p = next((c for k, c in _NAME_PACK if k in name), None)
+    t = next((c for k, c in _NAME_TANK if k in name), None)
+    return (p, t) if p and t else None
+
+
+def ref_colors(img, pack_box, tank_box):
+    """정답 사진 한 장의 (파워팩 색, 탱크 색). tank_box 에서 pack_box 를 뺀 곳 = 탱크"""
+    h, w = img.shape[:2]
+    mk = np.zeros((h, w), bool)
+    tank = "?"
+    lvl = 0.0
+    if tank_box:
+        x0, y0, x1, y1 = [int(v) for v in tank_box]
+        mk[y0:y1, x0:x1] = True
+        if pack_box:
+            x0, y0, x1, y1 = [int(v) for v in pack_box]
+            mk[y0:y1, x0:x1] = False
+        if mk.any():
+            tc = img[mk].reshape(-1, 3).mean(0)
+            tank = "blue" if (tc[0] - tc[2] > 35 and tc[0] - tc[1] > 10) else "black" if tc.mean() < 90 else "white"
+            lvl = float(tc.mean()) if tank == "white" else 0.0
+    pack = "?"
+    if pack_box:
+        x0, y0, x1, y1 = [int(v) for v in pack_box]
+        # 가운데 절반만 봄: 네모 가장자리에 탱크 색이 섞이면 흰 팩이 파랗게, 검정 팩이 파랗게 읽힘 (12/16 파란 탱크)
+        cx0, cy0, cx1, cy1 = (3 * x0 + x1) // 4, (3 * y0 + y1) // 4, (x0 + 3 * x1) // 4, (y0 + 3 * y1) // 4
+        pc = img[cy0:max(cy1, cy0 + 1), cx0:max(cx1, cx0 + 1)].reshape(-1, 3).mean(0)
+        pack = classify_color(pc, lvl)
+    return pack, tank
+
+
+def color_diffs(f, ref, part_box, hole_box):
+    """(부품 네모 안 평균 색 거리, 홈 네모에서 부품 네모를 뺀 곳 평균 색 거리) BGR. 같은 색 0~25, 흰/검정·파랑/검정 100 넘음"""
+    def mean_part(im):
+        x0, y0, x1, y1 = [int(v) for v in part_box]
+        return im[y0:y1, x0:x1].reshape(-1, 3).mean(0)
+
+    def mean_ring(im):
+        mk = np.zeros(im.shape[:2], bool)
+        x0, y0, x1, y1 = [int(v) for v in hole_box]
+        mk[y0:y1, x0:x1] = True
+        x0, y0, x1, y1 = [int(v) for v in part_box]
+        mk[y0:y1, x0:x1] = False
+        return im[mk].mean(0) if mk.any() else np.zeros(3)
+    d = lambda a, b: round(float(np.linalg.norm(a.astype(float) - b.astype(float))), 1)
+    return d(mean_part(f), mean_part(ref)), d(mean_ring(f), mean_ring(ref))
+
+
 def only_asm(r, cfg) -> dict:
     """도착 검사(ST1→ST2 인수, ST2 부품은 아직 안 넣음): ST1 조립 네모만 봄. 틀리면 조립불량 NG, 아니면 PASS.
     ST2 부품(파워팩 등) 빠짐은 이때 당연하므로 무시. 판정 불가(3)는 그대로"""
@@ -569,8 +643,15 @@ def only_asm(r, cfg) -> dict:
     if not asm:
         return {**r, "result": UNDECIDED, "parts": [],
                 "msg": "도착 검사인데 'ST1 조립' 네모가 없습니다 - 비전 탭 부품 표에서 ST1 조립 부위에 체크하세요"}
-    parts = [p for p in r.get("parts", []) if p["name"] in asm]
+    allp = r.get("parts", [])                 # 학습 사진 라벨용: 모든 네모 결과는 따로 남김 (판정은 ST1 조립만)
+    parts = [dict(p) for p in allp if p["name"] in asm]
+    lim = float(cfg.get("arrival_min", 0) or 0)
+    for p in parts:                           # 빈 팔레트(특히 검정)가 낮은 점수로 '정상'에 걸치는 것 막기
+        sc = p.get("asm_ok", p.get("score"))
+        if p["ok"] and lim > 0 and sc is not None and float(sc) < lim:
+            p.update(ok=False, why=f"정상 기준과 덜 맞음 ({float(sc):.2f} < {lim:.2f}, 빈 팔레트·조립불량 의심)")
     bad = [p for p in parts if not p["ok"]]
+    r = {**r, "parts_all": allp}
     if bad:
         return {**r, "result": ASM_NG, "parts": parts,
                 "msg": "도착 검사(ST1 조립만): " + " / ".join(f"{p['name']}: {p['why']}" for p in bad)}
@@ -920,6 +1001,104 @@ def _stamp():
     return datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
 
 
+# ---------------------------------------------------------------- 검사 기록 (2026-12-16 MAIN 4차 지시: 원본 사진·판정 표시본·시각, 재전송도 같은 ID)
+CHECK_TYPES = {3: "ST1 차체 선검사(도착)", 1: "팩 검사"}
+
+
+def _now_ms():
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+class CheckRecords:
+    """PLC CHECK 요청 1건 = 기록 1건. vision_data/checks/YYYYMMDD/<검사 ID>/ 에
+    meta.json(제품·검사종류·시도번호·요청/판정/게시/ACK 시각·결과) + shotN_original.jpg(카메라 원본) + shotN_annotated.jpg(판정 표시본).
+    같은 (CYCLE_ID, CHECK_ID, ATTEMPT) 요청이 다시 오면(재전송) 같은 검사 ID 를 쓰고 사진은 shot2, shot3 … 으로 더함.
+    CYCLE_ID 0 은 제품을 가를 수 없어 요청마다 새 ID. 하루 목록은 checks/index_YYYYMMDD.jsonl (바뀔 때마다 한 줄)"""
+
+    def __init__(self, root):
+        self.root = os.path.join(root, "checks")
+        self._lock = threading.Lock()
+
+    def _dir(self, rec):
+        return os.path.join(self.root, rec["day"], rec["id"])
+
+    def open(self, station="ST2", rid="", cycle_id=0, check_id=0, attempt=0, recovery=0, mode="") -> dict:
+        now = datetime.now()
+        day = now.strftime("%Y%m%d")
+        base = f"{station}-{day}-C{int(cycle_id)}-K{int(check_id)}-A{int(attempt)}"
+        rid_ = base if int(cycle_id) else f"{base}-{now.strftime('%H%M%S%f')[:-3]}"
+        with self._lock:
+            d = os.path.join(self.root, day, rid_)
+            rec = None
+            if os.path.exists(os.path.join(d, "meta.json")):
+                try:
+                    with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
+                        rec = json.load(f)
+                except (OSError, ValueError):
+                    rec = None
+            if rec is None:
+                rec = {"id": rid_, "day": day, "station": station, "robot": rid, "cycle_id": int(cycle_id),
+                       "check_id": int(check_id), "check_type": CHECK_TYPES.get(int(check_id), f"CHECK {check_id}"),
+                       "attempt": int(attempt), "recovery": int(recovery), "mode": mode, "requests": []}
+            rec["requests"].append({"req_ts": _now_ms()})
+            rec["retransmit"] = len(rec["requests"]) - 1
+            self._save(rec, "req")
+        return rec
+
+    def add_shot(self, rec, original, annotated, r):
+        with self._lock:
+            d = self._dir(rec)
+            n = sum(1 for q in rec["requests"] if q.get("shot")) + 1
+            cur = rec["requests"][-1]
+            files = {}
+            if original is not None:
+                files["original"] = f"shot{n}_original.jpg"
+                _write_img(os.path.join(d, files["original"]), original)
+            if annotated is not None:
+                files["annotated"] = f"shot{n}_annotated.jpg"
+                _write_img(os.path.join(d, files["annotated"]), annotated)
+            cur.update(shot=n, judged_ts=_now_ms(), vision_result=r.get("result"), vision_text=r.get("text"),
+                       vision_msg=r.get("msg", ""), parts=[{"name": p.get("name"), "ok": p.get("ok")} for p in r.get("parts", [])],
+                       **files)
+            self._save(rec, "judged")
+
+    def mark(self, rec, what, **kw):
+        with self._lock:
+            cur = rec["requests"][-1]
+            cur[what + "_ts"] = _now_ms()
+            cur.update(kw)
+            if "result" in kw:
+                rec["result"], rec["result_name"] = kw["result"], kw.get("result_name", "")
+            self._save(rec, what)
+
+    def _save(self, rec, what):
+        d = self._dir(rec)
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, "meta.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=1)
+        safe_replace(tmp, os.path.join(d, "meta.json"))
+        cur = rec["requests"][-1]
+        line = {"ts": _now_ms(), "what": what, "id": rec["id"], "cycle_id": rec["cycle_id"], "check_id": rec["check_id"],
+                "check_type": rec["check_type"], "attempt": rec["attempt"], "retransmit": rec.get("retransmit", 0),
+                "result": cur.get("result", cur.get("vision_result")), "msg": cur.get("vision_msg", "")}
+        with open(os.path.join(self.root, f"index_{rec['day']}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    def list(self, day=None, limit=200):
+        day = day or datetime.now().strftime("%Y%m%d")
+        d = os.path.join(self.root, day)
+        out = []
+        if os.path.isdir(d):
+            for n in sorted(os.listdir(d))[-limit:]:
+                try:
+                    with open(os.path.join(d, n, "meta.json"), encoding="utf-8") as f:
+                        out.append(json.load(f))
+                except (OSError, ValueError):
+                    pass
+        return out
+
+
 def _recycle(paths):
     """Windows 휴지통으로 보냄 (되살릴 수 있게). 휴지통이 없는 환경이면 지우지 않고 오류"""
     if os.name != "nt":
@@ -966,6 +1145,7 @@ class Vision:
         self.guide_last = None
         threading.Thread(target=self.data.boxed_sync, daemon=True).start()     # 박스 그린 사본 (dataset_boxed) 채우기
         self.model = vision_yolo.Model(self.dir)
+        self.checks = CheckRecords(self.dir)
         self.trainer = vision_yolo.Trainer(self.dir)
         self.last = None
         self.ref = None
@@ -1024,6 +1204,68 @@ class Vision:
                     items.append(("prev:" + n, f"이전 기준 (~{t})", x))
         return items
 
+    def ref_combos(self) -> dict:
+        """색 조합(파워팩 × 탱크)마다 정답 사진이 몇 장 있나. 사진 색은 네모 안 평균 색으로 자동 판별"""
+        cfg = self.cfg
+        work = bool(cfg.get("guide_part") and cfg.get("guide_hole"))
+        marks = self._combo_marks()
+        items = []
+        for k, label, x in self._ref_items(False):
+            h, w = x.shape[:2]
+            R = self._rois_full_px(w, h)
+            if work:
+                pk, tk = R.get(cfg["guide_part"]), R.get(cfg["guide_hole"])
+            else:                                   # 검사 카메라: 탱크 = 기준(탱크) 네모, 파워팩 = 그 밖의 첫 네모
+                an = cfg.get("anchor") or (cfg["rois"][0]["name"] if cfg["rois"] else "")
+                tk = R.get(an)
+                pk = next((R[r["name"]] for r in cfg["rois"] if r["name"] != an), None)
+            if k == "main":
+                p = os.path.join(self.dir, "reference.png")
+                t = time.strftime("%Y%m%d_%H%M%S", time.localtime(os.path.getmtime(p))) if os.path.exists(p) else ""
+            else:
+                t = k[len("추가기준_"):len("추가기준_") + 15] if k.startswith("추가기준_") else ""
+            src = "auto"
+            fixed = marks.get(self._combo_key(k)) or combo_from_name(k)
+            if fixed:                                   # 사람이 정한 색 (우클릭 [색 고치기]) 또는 파일 이름
+                pack, tank = fixed[0], fixed[1]
+                src = "set"
+            else:
+                try:
+                    pack, tank = ref_colors(x, pk, tk)
+                except Exception:
+                    pack, tank = "?", "?"
+            h3 = False
+            if work:
+                try:
+                    h3 = bool(self.href_z(k))
+                except Exception:
+                    h3 = False
+            items.append({"id": k, "label": label, "pack": pack, "tank": tank, "stamp": t, "src": src, "h3": h3})
+        grid = [{"pack": p, "tank": t, "ids": [i["id"] for i in items if i["pack"] == p and i["tank"] == t]}
+                for t in COMBO_COLORS for p in COMBO_COLORS]
+        unknown = [i for i in items if i["pack"] == "?" or i["tank"] == "?"]
+        asm = []                                   # 조립불량 NG 사진 (samples/asm_ng): ST1 조립 부위라 탱크 색별로
+        if not work:
+            d = os.path.join(self.dir, "samples", "asm_ng")
+            for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                if not n.endswith(".png"):
+                    continue
+                x = _read_img(os.path.join(d, n))
+                if x is None:
+                    continue
+                h, w = x.shape[:2]
+                R = self._rois_full_px(w, h)
+                an = cfg.get("anchor") or (cfg["rois"][0]["name"] if cfg["rois"] else "")
+                pk = next((R[r["name"]] for r in cfg["rois"] if r["name"] != an), None)
+                try:
+                    pack, tank = ref_colors(x, pk, R.get(an))
+                except Exception:
+                    pack, tank = "?", "?"
+                asm.append({"id": f"asm_ng/{n}", "pack": pack, "tank": tank})
+        asm_grid = [{"tank": t, "ids": [a["id"] for a in asm if a["tank"] == t]} for t in COMBO_COLORS]
+        return {"kind": "work" if work else "insp", "items": items, "grid": grid, "unknown": unknown,
+                "asm": asm, "asm_grid": asm_grid, "colors": list(COMBO_COLORS), "ko": COMBO_KO}
+
     def ref_prev_to_alt(self, rid):
         """이전 기준 사진을 '다른 색' 기준으로 추가 (지금 기준은 그대로)"""
         n = rid[5:] if rid.startswith("prev:") else ""
@@ -1046,6 +1288,43 @@ class Vision:
         safe_replace(os.path.join(self.alt_dir, rid), os.path.join(self.dir, f"reference_이전_{_stamp()}.png"))
         self._load_alts()
         return len(self.alts)
+
+    def _combo_key(self, rid):
+        """색 표시 열쇠: 다른 색 사진은 파일 이름, 지금 기준 사진은 그 파일 시각 (바뀌면 다시 자동)"""
+        if rid == "main":
+            p = os.path.join(self.dir, "reference.png")
+            return "main@%d" % int(os.path.getmtime(p)) if os.path.exists(p) else "main"
+        return rid
+
+    def _combo_marks(self) -> dict:
+        try:
+            with open(os.path.join(self.dir, "ref_colors.json"), encoding="utf-8") as fp:
+                return json.load(fp)
+        except (OSError, ValueError):
+            return {}
+
+    def ref_set_combo(self, ids, pack, tank):
+        """정답 사진 색 조합을 사람이 정함 (자동 판별이 틀릴 때). ref_colors.json 에 적음"""
+        if pack not in COMBO_COLORS or tank not in COMBO_COLORS:
+            raise ValueError("색이 이상합니다")
+        m = self._combo_marks()
+        for rid in ids:
+            if rid != "main" and rid not in self.alt_names:
+                continue
+            m[self._combo_key(rid)] = [pack, tank]
+        p = os.path.join(self.dir, "ref_colors.json")
+        with open(p + ".tmp", "w", encoding="utf-8") as fp:
+            json.dump(m, fp, ensure_ascii=False, indent=1)
+        safe_replace(p + ".tmp", p)
+
+    def ref_prev_remove(self, rid):
+        """이전 기준 사진 빼기 → reference_뺀것 폴더로 옮김 (지우지 않음)"""
+        n = rid[5:] if rid.startswith("prev:") else ""
+        if not n or n not in self._prev_names():
+            raise ValueError("그 이전 기준 사진이 없습니다")
+        d = os.path.join(self.dir, "reference_뺀것")
+        os.makedirs(d, exist_ok=True)
+        safe_replace(os.path.join(self.dir, n), os.path.join(d, n))
 
     def ref_restore(self, rid):
         """이전 기준 사진을 다시 기준으로. 지금 기준은 이전 기준으로 남김. 네모는 그대로"""
@@ -1130,8 +1409,74 @@ class Vision:
     def _rois_full_px(self, w, h):
         return {r["name"]: _px(_roi_full(r["rect"], self.cfg), w, h) for r in self.cfg["rois"]}
 
-    def guide_measure(self, settle=0.0) -> dict:
-        """한 장 찍어 부품이 홈에서 얼마나 밀렸나·돌아갔나 (로봇은 안 움직임)"""
+    # ---- 높이별 정답 사진 (넣으면서 다시 재기): ref_h/<사진 이름>@<높이>.png
+    def _href_name(self, key):
+        if key == "main":
+            return "main_%d" % int(os.path.getmtime(self.ref_path)) if os.path.exists(self.ref_path) else None
+        if not key:
+            return None
+        return key[:-4] if key.endswith(".png") else key
+
+    def href_path(self, key, h):
+        n = self._href_name(key)
+        return os.path.join(self.dir, "ref_h", f"{n}@{int(round(float(h)))}.png") if n else None
+
+    def href_heights(self, key) -> list:
+        """이 정답 사진에 딸린 낮은 높이 사진들 (mm, 높은 것부터)"""
+        n, d = self._href_name(key), os.path.join(self.dir, "ref_h")
+        if not n or not os.path.isdir(d):
+            return []
+        out = []
+        for f in os.listdir(d):
+            if f.startswith(n + "@") and f.endswith(".png"):
+                try:
+                    out.append(int(f[len(n) + 1:-4]))
+                except ValueError:
+                    pass
+        return sorted(out, reverse=True)
+
+    def href_z(self, key) -> dict:
+        """정답 사진을 찍을 때 로봇 툴 높이(절대 Z, mm) {높이: Z}. 놓는 점 Z 를 다시 교시해도 사진 찍은 높이 그대로 가려고"""
+        n = self._href_name(key)
+        p = os.path.join(self.dir, "ref_h", f"{n}.json") if n else None
+        try:
+            with open(p, encoding="utf-8") as fp:
+                return {int(k): float(v) for k, v in (json.load(fp).get("z") or {}).items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def save_href_z(self, key, zs: dict, pose=None):
+        n = self._href_name(key)
+        if not n:
+            raise ValueError("정답 사진 이름을 모릅니다")
+        d = os.path.join(self.dir, "ref_h")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{n}.json"), "w", encoding="utf-8") as fp:
+            json.dump({"z": {str(int(round(k))): round(float(v), 3) for k, v in zs.items()}, "inserted": pose,
+                       "at": datetime.now().isoformat(timespec="seconds")}, fp, ensure_ascii=False)
+
+    def save_href(self, key, h, frame):
+        p = self.href_path(key, h)
+        if not p:
+            raise ValueError("정답 사진 이름을 모릅니다")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        _write_img(p, frame)
+
+    def ref_key(self, label):
+        """보정 결과의 ref 이름('정답 사진' / '다른 색 N') → 파일 열쇠 ('main' / 추가기준_….png)"""
+        if label == "정답 사진":
+            return "main"
+        if isinstance(label, str) and label.startswith("다른 색 "):
+            try:
+                i = int(label.split()[-1]) - 1
+            except ValueError:
+                return None
+            return self.alt_names[i] if 0 <= i < len(self.alt_names) else None
+        return None
+
+    def guide_measure(self, settle=0.0, at_h=None, key=None) -> dict:
+        """한 장 찍어 부품이 홈에서 얼마나 밀렸나·돌아갔나 (로봇은 안 움직임).
+        at_h·key: 넣으며 내려가는 중 - 그 정답 사진(key)을 at_h mm 높이에서 찍은 사진과만 비교"""
         self._need_cv()
         cfg = self.cfg
         if not self.cam.running:
@@ -1147,7 +1492,14 @@ class Vision:
             rois = self._rois_full_px(w, h)
             refs = ([("정답 사진", self.ref)] if self.ref is not None else []) + \
                 [(f"다른 색 {i}", x) for i, x in enumerate(self.alts, 1)]
-            m, best = {"ok": False, "why": "작업 자리 카메라 정답 사진이 없습니다 (부품을 든 채 홈 위에서 찍으세요)"}, -1.0
+            if at_h is not None:
+                hp = self.href_path(key, at_h)
+                hx = _read_img(hp) if hp and os.path.exists(hp) else None
+                if hx is None and abs(float(at_h) - float(cfg.get("guide_meas_mm") or 0)) < 0.5:   # 재는 높이 = 그 정답 사진 자체
+                    hx = self.ref if key == "main" else (self.alts[self.alt_names.index(key)] if key in self.alt_names else None)
+                refs = [(f"{key}@{int(round(float(at_h)))}", hx)] if hx is not None else []
+            m, best = {"ok": False, "why": "작업 자리 카메라 정답 사진이 없습니다 (부품을 든 채 홈 위에서 찍으세요)" if at_h is None
+                       else f"{at_h:g} mm 높이 정답 사진이 없습니다"}, -1.0
             al, back = None, None
             if cfg.get("align") and self.ref is not None and f.shape == self.ref.shape:
                 # 카메라가 움직여도: 컨베이어(그려 둔 보정 기준, 없으면 배경)로 지금 화면을 정답 사진 찍을 때 자리로 옮긴 뒤 잼
@@ -1172,6 +1524,36 @@ class Vision:
                                 q = Ti @ np.array([x, y, 1.0])
                                 return float(q[0] / q[2]), float(q[1] / q[2])
                         f = f2
+            # 12/16 11:54: 파란 팩이 흑백으로는 검정 팩 사진과 더 잘 맞아 그 사진이 뽑히고 '색이 다름'으로 멈췄음
+            # → 먼저 색이 같은 정답 사진(파워팩·탱크 색 차이 둘 다 TONE_DIFF_MAX 이하)만 골라 그 안에서 가장 잘 맞는 것. 없으면 전부
+            combo_same = None
+            try:
+                tol = float(vision_guide.TONE_DIFF_MAX) if at_h is None else -1.0
+                same = [(n, x) for n, x in refs if x is not None and x.shape == f.shape
+                        and max(color_diffs(f, x, rois[cfg["guide_part"]], rois[cfg["guide_hole"]])) <= tol]
+                # 12/16 14:49: 검정 팩+흰 탱크 정답 사진(12/15)이 탱크 밝기 차이 97 로 걸러져, 파란 팩 사진이 뽑히고 멈췄음
+                # → 색 숫자가 멀어도 색 이름(흰·검정·파랑)이 같은 조합이면 같은 색으로 봄
+                if at_h is None:
+                    fc = tuple(ref_colors(f, rois[cfg["guide_part"]], rois[cfg["guide_hole"]]))
+                    cmb = {i["id"]: (i["pack"], i["tank"]) for i in self.ref_combos().get("items", [])}
+                    named = [(n, x) for n, x in refs if x is not None and x.shape == f.shape and cmb.get(self.ref_key(n)) == fc]
+                    # 12/16 재생 검사: 어두울 때 검정 팩이 파란 팩 사진과 색 숫자로 70 안에 들어 파랑 사진이 뽑힘
+                    # → 색 이름(흰·검정·파랑)까지 같은 사진이 있으면 그것만. 없으면 숫자로 가까운 것, 그것도 없으면 이름 같은 것
+                    if named and "?" not in fc:
+                        nn = [y for y in same if y in named] or named
+                        if not [y for y in same if y in named]:
+                            combo_same = f"{fc[0]}/{fc[1]}"
+                        same = nn
+                if same:
+                    refs = same
+                # 12/16 12:16: 같은 색 사진이 여럿이면 예전 사진(50 mm 한 장)이 0.001 차이로 뽑혀 내려가며 다시 재기가 안 됐음
+                # → 낮은 높이 사진까지 있는(새로 잡은) 정답 사진이 있으면 그것만 (같은 색 안에서만. 다른 색 새 사진으로 넘어가지 않게)
+                if at_h is None and same:
+                    newer = [(n, x) for n, x in refs if self.href_heights(self.ref_key(n))]
+                    if newer:
+                        refs = newer
+            except Exception:
+                pass
             for name, ref in refs:                     # 색마다 정답 사진 → 가장 잘 맞는 것으로
                 try:
                     r = vision_guide.find(ref, f, rois, cfg["guide_part"], cfg["guide_hole"], cfg)
@@ -1180,6 +1562,10 @@ class Vision:
                 sc = min((r.get("part") or {}).get("score", 0), (r.get("hole") or {}).get("score", 0)) + (1.0 if r.get("ok") else 0.0)
                 if sc > best:
                     best, m = sc, dict(r, ref=name)
+                    try:                               # 색 차이: 부품 네모 안(파워팩), 홈 네모에서 부품 네모 뺀 곳(탱크). 크면 이 색 조합 정답 사진이 없는 것
+                        m["tone_diff"], m["tank_diff"] = color_diffs(f, ref, rois[cfg["guide_part"]], rois[cfg["guide_hole"]])
+                    except Exception:
+                        pass
             for k in ("part", "hole"):                 # 화면에 그릴 네모 (전체 화면 비율, 실시간 화면 자리)
                 b = m.get(k)
                 if b:
@@ -1187,6 +1573,9 @@ class Vision:
                     b["box"] = [cx / w, cy / h, b["w"] / w, b["h"] / h, b["ang"] - ((al or {}).get("deg", 0) if back else 0)]
             if al is not None:
                 m["align"] = {k: al[k] for k in ("ok", "dx", "dy", "deg", "move", "why", "base", "kinds") if k in al}
+            m["ref_key"] = key if at_h is not None else self.ref_key(m.get("ref"))
+            if combo_same and m.get("ok"):
+                m["combo_same"] = combo_same
         d = vision_guide.correction(m, cfg.get("guide_cal"), cfg.get("guide_rot_on", True))
         if d:
             m.update(dx_mm=round(d[0], 2), dy_mm=round(d[1], 2), dth_deg=round(d[2], 2))
@@ -1245,8 +1634,9 @@ class Vision:
             rect = next(r["rect"] for r in cfg["rois"] if r["name"] == cfg["guide_part"])
         new = [dict(r, rect=rect) if r["name"] == cfg["guide_part"] else r for r in cfg["rois"]]
         self.save({"rois": new, "guide_ref_mm": float(cfg.get("guide_meas_mm") or 0), "guide_ref_taught": bool(taught)}, restart=False)
-        for a in list(self.alt_names):                       # 다른 높이에서 찍은 다른 색 사진은 이제 안 맞음
-            self.alt_remove(a)
+        if not same_h:                                       # 다른 높이에서 찍은 다른 색 사진은 이제 안 맞음
+            for a in list(self.alt_names):                   # (같은 높이면 다른 색 정답 사진은 그대로 둠: 12/15 19:50 넣은 자리 정답 잡기가 다른 색 3장을 치웠음)
+                self.alt_remove(a)
         self._put_reference(f)
         LOG.info("VISION", ("넣은 자리에서 들어 올려" if taught else "자동 설정:") + f" 정답 사진 새로 잡음 (부품 찾음 일치 {sc:.2f}, 크기 x{s:.2f})")
         return {"score": round(sc, 2), "scale": round(s, 2), "rect": rect}
@@ -1256,6 +1646,22 @@ class Vision:
         d = os.path.join(self.dir, "guide_photos_boxed")
         names = sorted((x for x in os.listdir(d) if x.endswith(".jpg")), reverse=True) if os.path.isdir(d) else []
         return [{"id": x, "stamp": x[:-4], "ok": "_못찾음" not in x} for x in names[:n]]
+
+    def guide_photo_remove(self, names) -> int:
+        """재기·보정 사진 빼기 → guide_photos_뺀것 으로 옮김 (박스 사본과 원본 같이, 지우지 않음)"""
+        n = 0
+        for name in names:
+            name = os.path.basename(str(name))
+            if not name.endswith(".jpg"):
+                continue
+            for sub_ in ("guide_photos_boxed", "guide_photos"):
+                p = os.path.join(self.dir, sub_, name)
+                if os.path.exists(p):
+                    d = os.path.join(self.dir, "guide_photos_뺀것", sub_)
+                    os.makedirs(d, exist_ok=True)
+                    safe_replace(p, os.path.join(d, name))
+                    n += sub_ == "guide_photos_boxed"
+        return n
 
     def guide_photo_img(self, name, width) -> str:
         name = os.path.basename(str(name))
@@ -1300,8 +1706,8 @@ class Vision:
             LOG.warn("VISION", f"보정 사진 저장 실패: {e}")
             return ""
 
-    def guide_run(self, robot, abort=None, start=None) -> dict:
-        r = vision_guide.run(self, robot, abort, log=lambda s: LOG.info(robot.rid, s), start=start)
+    def guide_run(self, robot, abort=None, start=None, steps=None) -> dict:
+        r = vision_guide.run(self, robot, abort, log=lambda s: LOG.info(robot.rid, s), start=start, steps=steps)
         LOG.info(robot.rid, f"놓는 위치 보정 끝: X {r['dx']:+.2f} Y {r['dy']:+.2f} mm, {r['dth']:+.2f}° ({r['tries']}번 옮김)")
         return r
 
@@ -1501,7 +1907,7 @@ class Vision:
         _write_img(self.ref_path, f)
         self.ref = f
 
-    def judge(self, source="화면", asm_only=False) -> dict:
+    def judge(self, source="화면", asm_only=False, record=None) -> dict:
         """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'.
         asm_only: 도착 검사 - ST1 조립 네모만 보고 PASS / 조립불량 NG"""
         with self._jlock:
@@ -1517,6 +1923,7 @@ class Vision:
                 if cfg["still_timeout_s"] > 0 and ref is not None and cfg["rois"]:
                     still, sec, pct = self.cam.wait_still(cfg)
                 f = self.cam.fresh(3, 6.0)
+                f_raw = f
                 if still is False and f is not None:
                     r = {"result": UNDECIDED, "parts": [], "moving": True,
                          "msg": f"제품이 {cfg['still_timeout_s']:g}초 안에 멈추지 않았습니다 (마지막 변화 {pct:.1f}%)"}
@@ -1540,6 +1947,14 @@ class Vision:
                     self._save_result(f, r)
                 except Exception as e:
                     LOG.warn("VISION", f"판정 사진 저장 실패: {e}")
+            if record is not None:                  # PLC CHECK 기록: 원본·표시본·시각 (사진이 없어도 판정 시각·결과는 남김)
+                try:
+                    raw = locals().get("f_raw")
+                    ann = annotate(correct(crop(f, self.cfg), self.cfg), self.icfg, r) if f is not None else None
+                    self.checks.add_shot(record, raw, ann, r)
+                    r["check_record"] = record["id"]
+                except Exception as e:
+                    LOG.warn("VISION", f"검사 기록 사진 저장 실패: {e}")
             self.last = r
             LOG.info("VISION", f"판정({source}) {r['text']}: {r['msg']}")
             return r

@@ -30,6 +30,7 @@ JOB_DONE 은 JOB 하나의 완료다. ST 공정 완료(ST_DONE / B안 OBSERVED)�
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -54,11 +55,12 @@ R_ROBOT_SDK = 4004         # ROBOT_SDK_ERROR
 R_INVALID_SEQ = 5001       # INVALID_SEQUENCE
 R_RECIPE = 5002            # RECIPE_NOT_FOUND
 R_PATH_NOT_READY = 5003    # PATH_NOT_READY
+R_DUPLICATE = 3011         # DUPLICATE_REQUEST: 이미 완료한 JOB 과 같은 요청
 R_SLIDE_END = 4101         # SLIDE_END_NOT_DETECTED: 슬라이드 끝 센서 미감지 (재시도 뒤에도)
 
 REASON_NAMES = {
     0: "NONE", 3001: "PLC_COMM_ERROR", 3002: "ROBOT_COMM_ERROR", 3004: "GATEWAY_ERROR",
-    3005: "PATH_SCHEMA_ERROR", 3006: "PATH_OUT_OF_RANGE", 4001: "ROBOT_TIMEOUT",
+    3005: "PATH_SCHEMA_ERROR", 3011: "DUPLICATE_REQUEST", 3006: "PATH_OUT_OF_RANGE", 4001: "ROBOT_TIMEOUT",
     4002: "ROBOT_COLLISION", 4003: "ROBOT_SAFETY_ERROR", 4004: "ROBOT_SDK_ERROR",
     5001: "INVALID_SEQUENCE", 5002: "RECIPE_NOT_FOUND", 5003: "PATH_NOT_READY",
     4101: "SLIDE_END_NOT_DETECTED"}
@@ -66,6 +68,8 @@ REASON_NAMES = {
 HEARTBEAT_S = 1.0
 _DEV_RE = re.compile(r"^([A-Z]+)([0-9A-F]+)$")
 _HEX_DEVICES = ("X", "Y", "B", "W", "SB", "SW", "DX", "DY")
+# 공정 로그(logs/events)에 ms 시각으로 남길 출력 신호 (MAIN 과 시각 대조용, 2026-12-16)
+TIMELINE_OUT = ("job_ready", "job_busy", "job_done", "job_error", "vsn_ready", "vsn_done", "vsn_result")
 BIT_OUT = ("job_ready", "job_busy", "job_done", "job_error", "robot_clear", "heartbeat")
 WORD_OUT = ("job_reason_code", "echo_job_code")
 REQUIRED = ("job_req", "cycle_id", "job_code", "job_ready", "job_busy",
@@ -163,6 +167,7 @@ class _Channel:
         self.skip_job = False        # 이번 JOB 을 '했다치고' 처리 중 (로봇 실행 없음)
         self.asm_ng_cycle = None     # 도착 검사에서 조립불량 NG(4)를 보낸 CYCLE_ID → 이 사이클 JOB 막음
         self.skip_at = 0.0
+        self.last_done = None        # 마지막으로 실제 완료한 (CYCLE_ID, JOB_CODE). 같은 요청이 또 오면 로봇 다시 안 움직임
 
     def snapshot(self):
         return {"state": self.state, "reason": self.reason,
@@ -185,7 +190,7 @@ class _Check:
 
     def reset(self):
         self.state = "OFF"           # OFF | IDLE | JUDGING | POSTED | ACKED | WAIT_REQ_OFF
-        self.prev_req = None
+        self.prev_req = self.prev_ack = None
         self.req = self.ack = 0
         self.cycle_id = self.check_id = self.attempt = self.recovery = 0
         self.result = 0
@@ -193,6 +198,7 @@ class _Check:
         self.started = 0.0
         self.detail = ""
         self.vis = None              # 이번 검사의 카메라 판정 표식. 검사마다 새 객체라 늦게 온 옛 결과는 버려짐
+        self.rec = None              # 이번 검사 기록 (core.vision.CheckRecords): 검사 ID·사진·시각
 
     def snapshot(self):
         return {"state": self.state, "req": self.req, "ack": self.ack, "cycle_id": self.cycle_id,
@@ -211,6 +217,11 @@ class K2JobGateway:
         self._hb_t = 0.0
         self._plc_was = False
         self.skip: Dict[str, bool] = {}   # 했다치고 넘어가기 (앱 켜 있는 동안만, 저장 안 함)
+        for rid, c in self.ch.items():
+            c.last_done = self._done_get(rid)
+        import queue
+        self._evq = queue.Queue()
+        self._evt = None
 
     def set_skip(self, rid, on: bool) -> tuple:
         if rid not in self.ch:
@@ -354,7 +365,13 @@ class K2JobGateway:
         first = c.prev_req is None
         req_rise = (c.prev_req == 0 and c.req == 1)
         reset_rise = (c.prev_reset == 0 and c.reset == 1)
+        req_fall = (c.prev_req == 1 and c.req == 0)
         c.prev_req, c.prev_reset = c.req, c.reset
+        if req_rise:
+            self._ev(c, "JOB_REQ_ON", "PLC JOB_REQ=1",
+                     {"cycle_id_plc": self._read_cycle(k2), "job_code_plc": plc.read(k2.job_code) & 0xFFFF})
+        elif req_fall:
+            self._ev(c, "JOB_REQ_OFF", "PLC JOB_REQ=0")
 
         if first and c.req == 1 and c.state == "IDLE":
             # 앱 시작/재연결 때 이미 켜져 있던 요청: 바로 실행하지 않음.
@@ -445,7 +462,11 @@ class K2JobGateway:
         h.ack = 1 if plc.read(k2.vsn_ack) else 0
         first = h.prev_req is None
         rise = h.prev_req == 0 and h.req == 1
-        h.prev_req = h.req
+        if h.prev_req is not None and h.prev_req != h.req:
+            self._ev(c, "VSN_REQ_ON" if h.req else "VSN_REQ_OFF", f"PLC VSN_REQ={h.req}")
+        if getattr(h, "prev_ack", None) is not None and h.prev_ack != h.ack:
+            self._ev(c, "VSN_ACK_ON" if h.ack else "VSN_ACK_OFF", f"PLC VSN_ACK={h.ack}")
+        h.prev_req, h.prev_ack = h.req, h.ack
         if h.state == "OFF":
             h.state = "IDLE"
         if first and h.req == 1:
@@ -467,15 +488,20 @@ class K2JobGateway:
                 h.vis = None
                 h.detail = {"manual": "화면에서 PASS/NG 선택", "vision": "카메라 판정 중"}.get(
                     k2.check_mode, f"시험용 자동 {k2.check_mode.upper()}")
-                self._w(c, k2.vsn_ready, 0)
+                if c.last_done is not None:          # 검사가 끼면 다음 단계 → 같은 JOB 다시 요청(재작업 등)은 새 작업
+                    self._done_set(c, None)
+                self._w(c, k2.vsn_ready, 0)               # READY=0 먼저 (기록 파일 쓰는 동안 PLC 가 READY=1 을 보지 않게)
+                h.rec = self._check_rec_open(c, k2)
                 self._clog(c, "REQ", f"CHECK {h.check_id} / CYCLE_ID {h.cycle_id} / ATTEMPT {h.attempt}"
-                                     f"{' / RECOVERY ' + str(h.recovery) if h.recovery else ''}")
+                                     f"{' / RECOVERY ' + str(h.recovery) if h.recovery else ''}"
+                                     f"{' / 검사 ID ' + h.rec['id'] if h.rec else ''}")
             else:
                 self._w(c, k2.vsn_ready, 1 if h.req == 0 and h.ack == 0 else 0)
             return
         if h.state == "JUDGING":
             if h.req == 0:
                 self._clog(c, "ABORT", "결과 게시 전에 VSN_REQ 가 내려감 (PLC 리셋) → 검사 취소", err=True)
+                self._check_rec_mark(h, "aborted")
                 return self._check_idle(c, k2)
             if k2.check_mode == "pass":
                 h.pending = 1
@@ -491,12 +517,14 @@ class K2JobGateway:
                     if h.result == 4:
                         self._clog(c, "BLOCK", f"도착 검사 조립불량 NG → CYCLE_ID {h.cycle_id} 의 JOB 201·202·203 은 로봇 작업 안 함")
                 self._post_check(c, k2, plc)
+                self._check_rec_mark(h, "posted", result=h.result, result_name=RESULT_NAMES[h.result], detail=h.detail)
                 h.state, h.detail = "POSTED", ""
                 self._clog(c, "DONE", f"CHECK 결과 {RESULT_NAMES[h.result]} 게시 ({time.time() - h.started:.1f}s)")
             return
         if h.state == "POSTED":
             if h.ack == 1:
                 self._w(c, k2.vsn_done, 0)
+                self._check_rec_mark(h, "acked")
                 h.state = "ACKED"
                 self._clog(c, "ACK", "PLC 가 결과 받음 (ACK=1) → DONE=0")
             elif h.req == 0:          # ACK 없이 REQ 만 내려감 = PLC 리셋
@@ -517,7 +545,10 @@ class K2JobGateway:
         """카메라 판정 (별도 스레드). PASS·NG·조립불량 NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
         h = c.chk
         arrival = h.check_id in ARRIVAL_CHECK_IDS
-        r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
+        try:
+            r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival, record=h.rec)
+        except TypeError:                                  # record 를 모르는 판정기 (시험용 가짜 등)
+            r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
@@ -543,16 +574,18 @@ class K2JobGateway:
             contiguous = False
         if contiguous and hasattr(plc, "write_block") and plc.write_block(devs[0], vals):
             c.out.update(dict(zip(devs, vals)))
+            self._ev(c, "K2_OUT", f"CHECK 결과 일괄 쓰기 DONE=1 RESULT={h.result}",
+                     {"signal": "vsn_done+result", "dev": devs[0], "vals": vals})
             return
         for d, v in list(zip(devs, vals))[2:] + [(devs[0], 0), (devs[1], 1)]:   # Echo·RESULT 먼저, DONE 나중
             self._w(c, d, v)
 
     def _check_idle(self, c, k2):
         h = c.chk
+        h.state, h.pending, h.detail, h.vis = "IDLE", 0, "", None   # 먼저 IDLE: READY=1 을 본 뒤엔 화면 결과 버튼이 늘 거부되게
         for key in ("vsn_done", "vsn_echo_cycle_id", "vsn_echo_check_id", "vsn_echo_attempt", "vsn_result"):
             self._w(c, getattr(k2, key), 0)
         self._w(c, k2.vsn_ready, 1)
-        h.state, h.pending, h.detail, h.vis = "IDLE", 0, "", None
 
     def _clog(self, c, ev, msg, err=False):
         self._log(c, "CHECK " + ev, "CHECK: " + msg, err=err)
@@ -594,8 +627,16 @@ class K2JobGateway:
         self._log(c, "REQ", f"JOB {code} {K2_JOB_NAMES.get(code, '?')} / CYCLE_ID {c.cycle_id}")
         if code not in K2_STATION_JOBS.get(k2.station, []):
             return self._to_error(c, R_INVALID_SEQ, f"{k2.station} 에 없는 JOB_CODE {code}")
+        dup = str(getattr(k2, "dup_job_mode", "done") or "done")
+        if dup != "run" and c.cycle_id and c.last_done == (c.cycle_id, c.job_code):
+            if dup == "error":
+                return self._to_error(c, R_DUPLICATE, f"이미 완료한 JOB {code} / CYCLE_ID {c.cycle_id} 요청이 다시 옴 - 로봇 다시 안 움직임")
+            c.state, c.reason, c.detail = "DONE", R_NONE, "이미 완료한 JOB (다시 실행 안 함)"
+            self._log(c, "DUP", f"이미 완료한 JOB {code} / CYCLE_ID {c.cycle_id} 요청이 다시 옴 → 로봇 다시 안 움직이고 앞 완료를 DONE 으로 다시 알림")
+            return
         if (int(getattr(k2, "asm_ng_block", 1) or 0) and code != "200" and c.asm_ng_cycle is not None
-                and c.asm_ng_cycle == c.cycle_id):
+                and (c.asm_ng_cycle == c.cycle_id or 0 in (c.asm_ng_cycle, c.cycle_id))):
+            # CYCLE_ID 0(래더가 아직 번호를 안 줌)이면 번호로 못 가르므로, 다음 도착 검사 전까지 막음
             # 했다치고(가짜 완료)도 하지 않음: 오류로 답해 PLC·MAIN 이 알게
             return self._to_error(c, R_INVALID_SEQ, f"조립불량 NG(4) 판정 사이클 {c.cycle_id} - JOB {code} 로봇 작업 안 함 "
                                                     "(도착 검사에서 조립불량. 래더가 이 제품은 건너뛰어야 함)")
@@ -667,15 +708,24 @@ class K2JobGateway:
 
     def _pack_program(self, c, k2, prog):
         """JOB 200·202: PLC 색 번호(pack_color_word, 0 이면 Studio 기본 pack_color) → IndyProg_SEQ_<JOB 접두><색>.py"""
-        pre, what = COLOR_JOBS[str(c.job_code)]
+        code = str(c.job_code)
+        pre, what = COLOR_JOBS[code]
         src, v = "Studio 기본", int(getattr(k2, "pack_color", 1) or 1)
         word = str(getattr(k2, "pack_color_word", "") or "").strip()
+        w = 0
         if word:
             w = self._plc(k2).read(word) & 0xFFFF
             if w:
                 src, v = f"PLC {word}", w
+        if not w and code != "200":
+            # PLC 색이 없을 때: 포켓에 쌓아 둔 파워팩은 JOB 200 때 고른 색 → 201·202·203 도 그 색 (도중에 기본 색을 바꿔도 안 섞이게)
+            lv = self._latch_get(c.rid)
+            if lv:
+                src, v = "사전조립 때 색", lv
         if v not in PACK_COLORS:
             return "", f"색 번호 {v} ({src}) 잘못됨 - 1 흰색 / 2 검정 / 3 파랑"
+        if code == "200":
+            self._latch_set(c.rid, v)
         en, ko = PACK_COLORS[v]
         fn = f"IndyProg_SEQ_{pre}{en}.py"
         c.pack_color = ko
@@ -685,6 +735,33 @@ class K2JobGateway:
         if prog and v == 1:
             return prog, ""
         return "", f"{what} {ko} 순서 파일 없음: {fn}"
+
+    def _latch_path(self):
+        from core import config as _cfg
+        return os.path.join(getattr(_cfg, "LOG_DIR", "logs"), "pack_color_latch.json")
+
+    def _latch_get(self, rid) -> int:
+        """마지막 JOB 200 이 쌓은 색 (Studio 를 다시 켜도 남게 파일에)"""
+        try:
+            with open(self._latch_path(), encoding="utf-8") as f:
+                return int((json.load(f) or {}).get(rid, 0) or 0)
+        except (OSError, ValueError, TypeError):
+            return 0
+
+    def _latch_set(self, rid, v):
+        p = self._latch_path()
+        try:
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    d = json.load(f) or {}
+            except (OSError, ValueError):
+                d = {}
+            d[rid] = int(v)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+        except OSError:
+            pass
 
     def _prog_exists(self, fn) -> bool:
         try:
@@ -728,6 +805,7 @@ class K2JobGateway:
         err = st.get("error", "")
         if not err and st.get("msg") == "완료":
             c.state = "DONE"
+            self._done_set(c, (c.cycle_id, c.job_code))
             self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
         elif not err:
             self._to_error(c, R_ROBOT_SAFETY, "프로그램이 외부에서 중단됨 (STOP/E-STOP/HOME)")
@@ -786,8 +864,82 @@ class K2JobGateway:
         val = int(val)
         if not force and c.out.get(dev) == val:
             return
-        if self._plc(self.m.robots[c.rid].cfg.k2).write(dev, val):
+        k2 = self.m.robots[c.rid].cfg.k2
+        if self._plc(k2).write(dev, val):
             c.out[dev] = val
+            sig = next((s for s in TIMELINE_OUT if getattr(k2, s, "") == dev), "")
+            if sig:
+                self._ev(c, "K2_OUT", f"{sig.upper()}={val}", {"signal": sig, "dev": dev, "val": val})
+
+    # ------------------------------------------------------------ ms 시각 기록·완료 기억·검사 기록
+    def _ev(self, c, name, msg, detail=None):
+        """공정 로그(logs/events/YYYYMMDD.jsonl)에 ms 시각으로 한 줄. MAIN 기록과 시각 대조용.
+        시각은 지금 찍고, 파일 쓰기는 따로 도는 스레드가 함 (핸드셰이크 루프를 늦추지 않게)"""
+        if getattr(self.m, "plog", None) is None:
+            return
+        from core.process_log import _now_iso
+        self._evq.put((_now_iso(), c.rid, name, f"{c.rid} {msg}", detail, (c.cycle_id, c.job_code)))
+        if self._evt is None or not self._evt.is_alive():
+            self._evt = threading.Thread(target=self._ev_loop, daemon=True, name="k2-timeline")
+            self._evt.start()
+
+    def _ev_loop(self):
+        while True:
+            ts, rid, name, msg, detail, cj = self._evq.get()
+            try:
+                self.m.plog.emit("INFO", "k2", "robot", 0, name, msg, rid=rid, detail=detail, ts=ts, cycle_job=cj)
+            except Exception:
+                pass
+
+    def _done_path(self):
+        from core import config as _cfg
+        return os.path.join(getattr(_cfg, "LOG_DIR", "logs"), "k2_last_done.json")
+
+    def _done_get(self, rid):
+        try:
+            with open(self._done_path(), encoding="utf-8") as f:
+                v = (json.load(f) or {}).get(rid)
+            return (int(v[0]), int(v[1])) if v else None
+        except (OSError, ValueError, TypeError, IndexError):
+            return None
+
+    def _done_set(self, c, key):
+        """마지막 실제 완료 (CYCLE_ID, JOB_CODE). Studio 를 다시 켜도 같은 요청을 새 작업으로 안 보게 파일에도"""
+        c.last_done = key
+        p = self._done_path()
+        try:
+            try:
+                with open(p, encoding="utf-8") as f:
+                    d = json.load(f) or {}
+            except (OSError, ValueError):
+                d = {}
+            d[c.rid] = list(key) if key else None
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+        except OSError:
+            pass
+
+    def _check_rec_open(self, c, k2):
+        h = c.chk
+        recs = getattr(getattr(self.m, "vision", None), "checks", None)
+        if recs is None:
+            return None
+        try:
+            return recs.open(station=k2.station, rid=c.rid, cycle_id=h.cycle_id, check_id=h.check_id,
+                             attempt=h.attempt, recovery=h.recovery, mode=k2.check_mode)
+        except Exception as e:
+            LOG.warn("K2", f"{c.rid} 검사 기록 만들기 실패: {e}")
+            return None
+
+    def _check_rec_mark(self, h, what, **kw):
+        recs = getattr(getattr(self.m, "vision", None), "checks", None)
+        if recs is None or not h.rec:
+            return
+        try:
+            recs.mark(h.rec, what, **kw)
+        except Exception as e:
+            LOG.warn("K2", f"검사 기록 쓰기 실패: {e}")
 
     def _plc(self, k2):
         """이 채널이 핸드셰이크하는 PLC (빈칸 = 기본 PLC)"""

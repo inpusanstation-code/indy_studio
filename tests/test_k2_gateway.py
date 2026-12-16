@@ -112,7 +112,7 @@ def main():
 
     print("4. 프로그램 미연결 JOB → 5002")
     k.job_programs["202"] = ""
-    plc.write(k.job_code, 202); plc.write(k.job_req, 1)
+    plc.write(k.cycle_id, 1235); plc.write(k.job_code, 202); plc.write(k.job_req, 1)   # 1234·202 는 이미 완료 → 다른 제품으로
     check("REASON=5002", wait(lambda: rd(k.job_reason_code) == 5002))
     plc.write(k.job_req, 0); time.sleep(0.1); plc.write(k.job_reset, 1)
     wait(lambda: rd(k.job_ready) == 1); plc.write(k.job_reset, 0)

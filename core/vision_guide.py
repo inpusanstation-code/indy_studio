@@ -23,7 +23,7 @@ except Exception:                                   # pragma: no cover
 from .sim_indy import _mm, rot_to_uvw, uvw_to_rot
 
 DEFAULTS = {"guide_part": "", "guide_hole": "", "guide_search_px": 120, "guide_rot_deg": 20.0,
-            "guide_max_mm": 10.0, "guide_max_deg": 15.0, "guide_tol_mm": 0.5, "guide_tol_deg": 0.5,
+            "guide_max_mm": 15.0, "guide_max_deg": 15.0, "guide_tol_mm": 0.5, "guide_tol_deg": 0.5,
             "guide_iters": 3, "guide_vel": 10, "guide_settle_s": 1.0, "guide_min_score": 0.7,
             "guide_cal_mm": 4.0, "guide_cal_deg": 4.0, "guide_cal": None, "guide_rot_on": True,
             "guide_meas_mm": 0.0, "guide_ref_mm": -1.0, "guide_down_vel": 40,
@@ -223,6 +223,15 @@ class GuideError(Exception):
 
 
 INSERT_VEL = 30.0          # 보정 뒤 홈에 넣는 마지막 직선 속도 상한 % (자동 설정과 같음)
+STEP_HEIGHTS = (35.0, 20.0)   # 넣으며 다시 재는 높이 (mm, 놓는 점에서 툴 방향). 이 아래는 부품이 홈을 가려 카메라로 못 봄
+RETRY_TOP = 2          # 내려가다 크게 어긋나거나 못 찾으면 위로 올라가 처음부터 다시 (이만큼)
+STEP_TRIES = 4         # 한 높이에서 재고 고치기
+STUCK_MM = 0.2         # 옮겼는데 차이가 이만큼도 안 바뀌면 팩이 홈에 걸린 것
+FAR_MM = 15.0          # 한 번에 이만큼 넘게 어긋나면 잘못 찾은 것 → 멈춤
+STEP_MAX_MM = 3.0             # 내려가며 한 번에 고칠 수 있는 양. 넘으면 멈춤 (부품이 흡착에서 밀렸거나 잘못 찾음)
+STEP_VEL = 10
+STEP_OK_MM = 1.0       # 35·20 mm 에서 이만큼 안이면 그대로 넣음 (팩이 홈 벽에 닿아 더 안 움직일 때)                 # 내려가며 재는 사이 속도 %
+TONE_DIFF_MAX = 70.0      # 파워팩(부품 네모)·탱크(홈 네모 둘레) 평균 색이 정답 사진과 이만큼 넘게 다르면 다른 색 (같은 색 0~25, 흰/검정·파랑/검정 100 넘음)
 FIRST_SETTLE_S = 1.2       # 첫 재기 전 기다림: 빠르게 와서 바로 재면 흡착 컵에서 부품이 아직 흔들림 (자동 설정은 1.5초 기다림)
 
 
@@ -232,7 +241,7 @@ def height_ok(cfg) -> bool:
     return abs((0.0 if ref < 0 else ref) - float(cfg.get("guide_meas_mm") or 0)) < 0.5
 
 
-def run(vision, robot, abort=None, log=None, start=None) -> dict:
+def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
     """지금 자세(진입 지점)에서 재고 → 조금 옮기고 → 다시 재기 (최대 guide_iters 번).
     반환 {"dx","dy","dth","tries"} = 진입 지점에서 옮긴 양 (이후 이 점으로 가는 직선 이동에 같이 적용).
     못 찾거나 상한을 넘으면 GuideError (프로그램 정지)"""
@@ -253,27 +262,169 @@ def run(vision, robot, abort=None, log=None, start=None) -> dict:
     if not p0:
         raise GuideError("놓는 위치 보정: 로봇 현재 위치를 못 읽음")
     tot = [0.0, 0.0, 0.0]
+    m = {}
+
+    def done(tries):
+        """재는 높이에서 맞춘 뒤: 낮은 높이 사진이 있으면 조금씩 내려가며 다시 재고 고침 (12/16 Dan: 넣으면서 계속 추적)"""
+        res = lambda: {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": tries}
+        key = m.get("ref_key")
+        ok_v = bool(steps and key and hasattr(vision, "href_heights") and hasattr(vision, "href_z"))
+        have = vision.href_heights(key) if ok_v else []
+        zs = vision.href_z(key) if ok_v else {}
+        if not steps:
+            return res()
+        if not have or not zs:
+            if log:
+                log("놓는 위치 보정: 이 정답 사진은 낮은 높이 사진(찍은 높이 기록)이 없어 내려가며 다시 재지 않음 - [넣은 자리에서 정답 잡기]로 다시 찍으면 생김")
+            return res()
+        # 12/16 12:24: 놓는 점 Z 를 4.3 mm 높게 다시 교시한 뒤라 '35·20 mm' 자세가 사진 찍은 높이와 달라 가짜 차이(Y +1.8, +2.7 mm)를 따라감
+        # → 사진을 찍은 그 높이(절대 Z)로 가서 잼. 재는 높이(50 mm)도 사진 높이와 다르면 먼저 그 높이로 가서 다시 맞춤
+        mh_ = float(cfg.get("guide_meas_mm") or 0)
+        plan = []
+        if int(round(mh_)) in zs and p0 and abs(p0[2] - zs[int(round(mh_))]) > 0.5:
+            plan.append((mh_, zs[int(round(mh_))], list(p0)))
+        plan += [(hh, zs[int(round(hh))], list(pose)) for hh, pose in steps if int(round(hh)) in have and int(round(hh)) in zs]
+        tol_s = max(float(cfg["guide_tol_mm"]), 0.5)
+        # 12/16 Dan: "어긋나면 에러내고 멈추지 말고 알아서 맞춰 넣어라"
+        #  - 작게 남으면: 고치기를 되풀이, 옮겨도 화면이 안 바뀌면(팩이 홈 벽에 닿음) 그대로 넣음, 몇 번 고친 뒤 남아도 넣음
+        #  - 크게 어긋나면(STEP_MAX_MM 넘음): 맨 위(첫 높이)로 다시 올라가 처음부터 다시 맞추며 내려감 (RETRY_TOP 번)
+        #  - 멈추는 건: 다시 해도 부품·홈을 못 찾음, 한 번에 FAR_MM 넘게(잘못 찾음) 어긋남, 로봇 이동 실패, 보정 상한
+        lost = 0
+        for top in range(RETRY_TOP + 1):
+            again = False
+            for hh, z, pose in plan:
+                tgt = list(pose)
+                tgt[2] = z
+                prev = None
+                for k in range(STEP_TRIES):
+                    if abort is not None and abort.is_set():
+                        raise GuideError("중단됨")
+                    ok, msg = robot.movel(shifted(tgt, *tot), vel=STEP_VEL, acc=STEP_VEL, abort=abort)
+                    if not ok:
+                        raise GuideError(f"놓는 위치 보정: {hh:g} mm 로 못 감: {msg}")
+                    mh = vision.guide_measure(settle=cfg["guide_settle_s"], at_h=hh, key=key)
+                    if not mh.get("ok"):
+                        lost += 1
+                        if lost > RETRY_TOP:          # 12/16 Dan: 멈추지 말 것 → 지금까지 맞춘 대로 넣음
+                            if log:
+                                log(f"놓는 위치 보정 {hh:g} mm: 다시 해도 {mh.get('why', '못 잼')} → 지금까지 맞춘 대로 넣음")
+                            return res()
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: {mh.get('why', '못 잼')} → 위로 올라가 처음부터 다시")
+                        again = True
+                        break
+                    dh = correction(mh, cal, False)
+                    mmh = math.hypot(dh[0], dh[1])
+                    if log:
+                        log(f"놓는 위치 보정 {hh:g} mm (Z {z:.1f}){' 확인' if k else ''}: 화면 차이 {mh['ex']:+.1f}, {mh['ey']:+.1f}px → X {dh[0]:+.2f} Y {dh[1]:+.2f} mm")
+                    low = hh < mh_ - 1
+                    # 12/16 17:36: 20 mm 에서 0.98 mm 남았는데 1.0 안이라 안 고치고 넣어 홈에 안 들어감
+                    # → 높이마다 0.5 mm 안으로 고침. 팩이 홈 벽에 걸려 안 움직이면(아래 '옮겨도 그대로') 그때 그대로 넣음
+                    if mmh <= tol_s:
+                        break
+                    if mmh > FAR_MM:                  # 잘못 찾은 것 → 따라가지 않고 위로 올라가 다시
+                        again = True
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: {mmh:.1f} mm 로 잘못 읽음 → 따라가지 않고 위로 올라가 다시")
+                        break
+                    if low and mmh > STEP_MAX_MM:
+                        again = True
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: {mmh:.1f} mm 어긋남 → 위로 올라가 처음부터 다시 맞춤")
+                        nt = [tot[0] + dh[0], tot[1] + dh[1], tot[2]]
+                        if math.hypot(nt[0], nt[1]) <= cfg["guide_max_mm"]:
+                            tot[:] = nt
+                        break
+                    if prev is not None and math.hypot(dh[0] - prev[0], dh[1] - prev[1]) < STUCK_MM and mmh <= STEP_MAX_MM:
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: 옮겨도 그대로 ({mmh:.2f} mm) - 팩이 홈에 걸린 것으로 보고 그대로 넣음")
+                        break
+                    if k == STEP_TRIES - 1:
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: {mmh:.2f} mm 남았지만 그대로 내려감")
+                        break
+                    nt = [tot[0] + dh[0], tot[1] + dh[1], tot[2]]
+                    if math.hypot(nt[0], nt[1]) > cfg["guide_max_mm"]:
+                        if log:
+                            log(f"놓는 위치 보정 {hh:g} mm: 더 옮기면 상한({cfg['guide_max_mm']:g} mm)을 넘어 지금 자리로 내려감")
+                        break
+                    tot[:] = nt
+                    prev = dh
+                if again:
+                    break
+            if not again:
+                return res()
+            if top == RETRY_TOP:
+                if log:
+                    log(f"놓는 위치 보정: {RETRY_TOP}번 다시 올라가 맞춰도 내려가며 어긋남 → 지금까지 맞춘 대로 넣음")
+                return res()
+            ok, msg = robot.movel(shifted(list(p0), *tot), vel=STEP_VEL, acc=STEP_VEL, abort=abort)   # 재는 높이로 되돌아감
+            if not ok:
+                raise GuideError(f"놓는 위치 보정: 위로 못 올라감: {msg}")
+        return res()
+
+    rot_off, prev_th = False, None
     for i in range(int(cfg["guide_iters"]) + 1):
         if i == 0 and not height_ok(cfg):
             raise GuideError(f"놓는 위치 보정: 재는 높이({cfg['guide_meas_mm']:g} mm)가 정답 사진을 잡은 높이와 다릅니다 → [자동 설정]을 한 번 하세요")
         if abort is not None and abort.is_set():
             raise GuideError("중단됨")
         m = vision.guide_measure(settle=max(cfg["guide_settle_s"], FIRST_SETTLE_S) if i == 0 else cfg["guide_settle_s"])
+        for _ in range(2):                           # 12/16 Dan: 멈추지 말 것 → 못 찾으면 조금 기다렸다 다시 잼
+            if m.get("ok"):
+                break
+            if abort is not None and abort.is_set():
+                raise GuideError("중단됨")
+            m = vision.guide_measure(settle=max(cfg["guide_settle_s"], 0.5))
         if not m.get("ok"):
-            raise GuideError(f"놓는 위치 보정: {m.get('why', '못 잼')}")
+            if log:
+                log(f"놓는 위치 보정: 세 번 재도 {m.get('why', '못 잼')} → 지금까지 맞춘 대로 넣음 (X {tot[0]:+.2f} Y {tot[1]:+.2f} mm)")
+            return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": i}
+        if i == 0 and not m.get("combo_same") and max(float(m.get("tone_diff") or 0), float(m.get("tank_diff") or 0)) > TONE_DIFF_MAX and log:
+            log(f"놓는 위치 보정: 이 색 조합과 색이 가까운 정답 사진이 없어 가장 비슷한 사진으로 맞춤 (색 차이 파워팩 {float(m.get('tone_diff') or 0):.0f}, 탱크 {float(m.get('tank_diff') or 0):.0f})")
         d = correction(m, cal, cfg.get("guide_rot_on", True))
+        # 12/16 15:06 검정 팩+검정 탱크: 회전을 -4.5 → -4.5 → +1.0 → +4.2° 로 읽으며 왔다 갔다, 위치도 같이 흔들려 멈춤
+        # → 한 번 돌린 뒤에도 회전이 크게 남거나 부호가 바뀌면 회전 읽기를 믿지 않고 그 뒤로는 위치만 고침
+        if i >= 1 and not rot_off and abs(d[2]) > float(cfg["guide_tol_deg"]) and (prev_th is None or abs(d[2]) >= abs(prev_th) * 0.5 or d[2] * prev_th < 0):
+            rot_off = True
+            if log:
+                log(f"놓는 위치 보정: 회전 읽기가 흔들림({m.get('eth', 0):+.1f}°) → 회전은 그만 고치고 위치만 맞춤")
+        if rot_off:
+            d = (d[0], d[1], 0.0)
+        prev_th = d[2] if not rot_off else prev_th
         mm = math.hypot(d[0], d[1])
         if log:
             log(f"놓는 위치 보정 {i + 1}: 화면 차이 {m['ex']:+.1f}, {m['ey']:+.1f}px {m['eth']:+.1f}° → "
                 f"X {d[0]:+.2f} Y {d[1]:+.2f} mm, {d[2]:+.2f}°")
-        if mm <= cfg["guide_tol_mm"] and abs(d[2]) <= cfg["guide_tol_deg"]:
-            return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": i}
+        rt = cfg["guide_tol_deg"]
+        if i >= 1:                                   # 한 번 옮긴 뒤 남은 작은 회전은 쫓지 않음: 흰·검정 같은 색끼리는 각도 읽기가 ±2° 흔들려
+            rt = max(rt, float(cfg.get("guide_verify_deg", 0) or 0))    # 돌릴수록 왔다 갔다 함 (12/15 18:55 위치 0.4 mm 맞고 회전만 +4.8→+1.2→-1.8→-2.0)
+            if abs(d[2]) <= rt:
+                d = (d[0], d[1], 0.0)
+        if mm <= cfg["guide_tol_mm"] and abs(d[2]) <= rt:
+            if log and i >= 1 and abs(m.get("eth", 0)) > cfg["guide_tol_deg"]:
+                log(f"놓는 위치 보정: 위치는 맞음, 남은 회전 {m.get('eth', 0):+.1f}° 는 {rt:g}° 안이라 그대로 넣음")
+            return done(i)
         if i == int(cfg["guide_iters"]):
-            raise GuideError(f"놓는 위치 보정: {i}번 옮겨도 안 맞음 (남은 차이 {mm:.1f} mm, {d[2]:+.1f}°)")
+            if True:                                 # 12/16 Dan: 멈추지 말 것 → 남은 만큼(상한 안) 옮기고 내려가며 다시 잼
+                nt = [tot[0] + d[0], tot[1] + d[1], tot[2]]
+                if math.hypot(nt[0], nt[1]) <= cfg["guide_max_mm"]:
+                    tot = nt
+                    ok, msg = robot.movel(shifted(p0, *tot), vel=cfg["guide_vel"], acc=cfg["guide_vel"], abort=abort)
+                    if not ok:
+                        raise GuideError(f"놓는 위치 보정 이동 실패: {msg}")
+                if log:
+                    log(f"놓는 위치 보정: {i}번 옮겨도 {mm:.1f} mm 남아 한 번 더 옮기고 그대로 진행")
+                return done(i + 1)
         nt = [tot[0] + d[0], tot[1] + d[1], tot[2] + d[2]]
-        if math.hypot(nt[0], nt[1]) > cfg["guide_max_mm"] or abs(nt[2]) > cfg["guide_max_deg"]:
-            raise GuideError(f"놓는 위치 보정: 보정량이 상한을 넘음 (X {nt[0]:+.1f} Y {nt[1]:+.1f} mm, {nt[2]:+.1f}° · "
-                             f"상한 {cfg['guide_max_mm']:g} mm / {cfg['guide_max_deg']:g}°) - 부품이 흡착 컵에서 많이 틀어졌거나 탱크 위치를 확인하세요")
+        lim, ld = float(cfg["guide_max_mm"]), float(cfg["guide_max_deg"])
+        r_ = math.hypot(nt[0], nt[1])
+        if r_ > lim or abs(nt[2]) > ld:              # 12/16 Dan: 멈추지 말 것 → 상한까지만 옮기고 계속
+            if r_ > lim:
+                nt[0], nt[1] = nt[0] * lim / r_, nt[1] * lim / r_
+            nt[2] = max(-ld, min(ld, nt[2]))
+            if log:
+                log(f"놓는 위치 보정: 보정량이 상한({lim:g} mm / {ld:g}°)을 넘어 상한까지만 옮김 (X {nt[0]:+.1f} Y {nt[1]:+.1f} mm)")
         tot = nt
         ok, msg = robot.movel(shifted(p0, *tot), vel=cfg["guide_vel"], acc=cfg["guide_vel"], abort=abort)
         if not ok:
@@ -282,7 +433,7 @@ def run(vision, robot, abort=None, log=None, start=None) -> dict:
         if i == 0 and vm > 0 and mm <= vm and abs(d[2]) <= vd:      # 작은 보정은 캘리브레이션을 믿고 다시 재지 않음 (시간 줄임)
             if log:
                 log(f"놓는 위치 보정: 보정량이 작아 다시 재지 않고 넣음 ({mm:.1f} mm ≤ {vm:g}, {d[2]:+.1f}° ≤ {vd:g})")
-            return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": 1}
+            return done(1)
     raise GuideError("놓는 위치 보정: 끝나지 않음")
 
 

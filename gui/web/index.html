@@ -14,6 +14,7 @@
   <div class="pill" id="alarmPill" title="공정 로그 탭에서 자세히" style="cursor:pointer">알람 0</div>
   <div class="pill" id="projPill" title="사용 중인 프로젝트 프로필 (프로젝트 탭)">프로젝트</div>
   <div class="spacer"></div>
+  <button class="btn" id="btnRestart" title="Studio 끄고 다시 켜기 (로봇이 움직이거나 JOB 중이면 안 됨). 코드가 바뀌어 다시 켜야 하면 주황 표시">⟳ 다시 켜기</button>
   <button class="btn" id="btnUpdate" title="GitHub에서 Studio 최신본 확인·받기 (이 PC 설정·프로젝트·래더 작업본은 그대로)">업데이트</button>
   <button class="btn home-all" id="btnHomeAll" title="연결된 모든 로봇: 정지 → DO 전체 OFF → HOME">전체 HOME</button>
   <button class="btn estop" id="btnEstop" title="모든 로봇 감속 정지 · 단축키 Esc (하드웨어 비상정지를 대체하지 않음)">■ 전체 정지 (Esc)</button>
@@ -124,6 +125,7 @@
         <div id="seqWrap">
           <div class="row wrap">
             <select id="seqSel" style="min-width:180px"></select>
+            <button class="btn run" id="seqRunTop" title="고른 순서를 바로 실행 (아래 [실행]과 같음: 확인 창 → 사전검증 후 실행, 저장된 파일 기준)">▶ 실행</button>
             <button class="btn" id="seqNew">새 순서</button>
             <label>이름 <input id="seqName" style="width:160px" placeholder="예 ST2_JOB201"></label>
             <label>로봇 <select id="seqRid"><option>R1</option><option>R2</option><option>R3</option></select></label>
@@ -390,15 +392,24 @@
             <span class="small mono" id="visInfo"></span>
           </div>
           <div class="vis-stage"><img id="visImg" alt="" draggable="false"><canvas id="visCv"></canvas><div id="visMsg" class="vis-msg">카메라가 꺼져 있습니다</div></div>
-          <div class="vis-refs-wrap"><b class="small">기준 사진들</b> <span class="small dim">누르면 크게 · 이전 기준은 크게 본 뒤 다시 기준으로 쓸 수 있음</span><div id="visRefs" class="vis-refs"></div></div>
-          <div id="visBig" class="vis-modal" hidden><div class="vis-modal-box"><div class="row"><b id="visBigT"></b><div class="spacer"></div><button class="btn" id="visBigX">닫기</button></div><div id="visBigTools" class="row wrap small"></div><img id="visBigImg" alt=""></div></div>
+          <div class="small dim" id="visPadHint" style="margin:2px 0 4px">패드 조그 (베이스 기준 · CapsLock 미세): 8/2 X · 4/6 Y · 9/3 Z · 7/1 U · / * V · + − W · S 흡착 · A BLOW · 0 긴급 HOME · Esc 전체 정지 — 글자 칸에 커서가 있으면 안 움직임</div>
+          <div class="vis-recent-wrap"><b class="small">최근 판정 사진</b> <span class="small dim">[시험 판정]·검사 때 찍힌 사진, 새것이 왼쪽 · 판정하면 바로 붙음 · 누르면 크게 보고 라벨 고침</span><div id="visRecent" class="vis-ds vis-recent"></div></div>
+          <div class="vis-refbox">
+            <div class="row"><b>정답(기준) 사진</b> <span class="small dim" id="visRefN"></span><div class="spacer"></div><span class="small dim">누르면 크게 · Ctrl/Shift+클릭으로 여러 장 고른 뒤 우클릭 → 빼기</span></div>
+            <div id="visRefMain" class="vis-ds vis-refgrid2"></div>
+          </div>
+          <div class="vis-folds">
+            <details class="vis-fold" id="visRefMore"><summary>이전 기준 사진 <span class="dim" id="visRefMoreN"></span></summary><div id="visRefs" class="vis-ds vis-refgrid2"></div></details>
+            <details class="vis-fold" id="visComboBox"><summary>색 조합별 정답 사진 <span class="small" id="visComboSub"></span></summary><div id="visCombo"></div></details>
+          </div>
           <div class="row wrap"><b class="small">사진 저장</b>
             <button class="btn" data-cap="normal">정상</button><button class="btn" data-cap="ng">NG</button><button class="btn" data-cap="asm_ng" title="ST1 조립불량 제품 사진">조립불량NG</button><button class="btn" data-cap="undecidable">판정불가</button>
             <span class="small dim" id="visCounts"></span><div class="spacer"></div><button class="btn" id="visClearSamples">저장된 사진 전부 지우기</button><button class="btn" id="visFolder">사진 폴더 열기</button></div>
+          <div id="visBig" class="vis-modal" hidden><div class="vis-modal-box"><div class="row"><b id="visBigT"></b><div class="spacer"></div><button class="btn" id="visBigX">닫기</button></div><div id="visBigTools" class="row wrap small"></div><img id="visBigImg" alt=""></div></div>
           <details class="small" id="visGpBox" hidden><summary><b>재기·보정 사진 보기</b> <span class="dim">(재기·자동 설정·JOB 보정 때 찍은 사진, 부품(하늘색)·홈(노랑) 박스와 잰 값이 그려져 있음)</span></summary>
             <div class="row"><span class="small dim" id="visGpN"></span><div class="spacer"></div><button class="btn small" id="visGpRe">새로 읽기</button><button class="btn small" id="visGpFolder">폴더 열기</button></div>
             <div id="visGp" class="vis-ds"></div></details>
-          <details class="small" id="visSmpBox"><summary>저장한 사진 보기 · 하나씩 빼기 <span class="dim">(정상/NG/판정불가 버튼으로 찍은 사진, 학습 사진에도 같이 들어감)</span></summary>
+          <details class="small" id="visSmpBox"><summary>저장한 사진 보기 · 하나씩 빼기 <span class="dim">(위 정상/NG/판정불가 버튼으로 찍은 사진만. [시험 판정]·검사 사진은 'AI 학습' 탭 [모은 사진 보기]에)</span></summary>
             <div id="visSmp" class="vis-ds"></div></details>
         </div>
         <div>

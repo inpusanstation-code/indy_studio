@@ -540,29 +540,58 @@ class Api:
             raise ValueError(f"로봇이 {name} 에서 너무 멉니다 (X {d[0]:+.1f} Y {d[1]:+.1f} Z {d[2]:+.1f} mm) - "
                              f"부품을 홈에 제대로 넣은 자리(15 mm 안)에서 누르세요")
         h = float(v.cfg.get("guide_meas_mm") or 0) or 100.0
-        up = [round(x, 3) for x in approach_of(list(cur), h, point_dir(pt))]
         vel = int(v.cfg.get("guide_vel", 10))
-        ok, msg = m.run_program(rid, "넣은 자리에서 정답 잡기", [normalize(
-            {"type": "movel", "tpos": up, "vel": vel, "acc": vel, "label": f"넣은 자리에서 {h:g} mm 들어 올림"})], False)
-        if not ok:
-            raise ValueError(f"들어 올리기 시작 못 함: {msg}")
-        t0 = time.time()
-        time.sleep(0.5)
-        while m.runners[rid].running or r.owner:
-            if time.time() - t0 > 60:
-                raise ValueError("들어 올리기가 너무 오래 안 끝남")
-            time.sleep(0.2)
-        err = (getattr(m.runners[rid], "state", None) or {}).get("error") or ""
-        if err:
-            raise ValueError(f"들어 올리기 실패: {err}")
-        time.sleep(1.0)
+        from core.vision_guide import STEP_HEIGHTS
+
+        def lift(hh):
+            up = [round(x, 3) for x in approach_of(list(cur), hh, point_dir(pt))]
+            ok, msg = m.run_program(rid, "넣은 자리에서 정답 잡기", [normalize(
+                {"type": "movel", "tpos": up, "vel": vel, "acc": vel, "label": f"넣은 자리에서 {hh:g} mm 들어 올림"})], False)
+            if not ok:
+                raise ValueError(f"들어 올리기 시작 못 함: {msg}")
+            t0 = time.time()
+            time.sleep(0.5)
+            while m.runners[rid].running or r.owner:
+                if time.time() - t0 > 60:
+                    raise ValueError("들어 올리기가 너무 오래 안 끝남")
+                time.sleep(0.2)
+            err = (getattr(m.runners[rid], "state", None) or {}).get("error") or ""
+            if err:
+                raise ValueError(f"들어 올리기 실패: {err}")
+            time.sleep(1.0)
+
+        lows, zs = {}, {}                          # 넣으며 다시 잴 낮은 높이에서도 한 장씩 (12/16 Dan: 넣으면서 계속 추적) + 그때 툴 Z
+        for hh in sorted(x for x in STEP_HEIGHTS if x < h - 1):
+            lift(hh)
+            lows[hh] = v._grab(5)
+            p = r.current_p()
+            if p:
+                zs[hh] = p[2]
+        lift(h)
+        p = r.current_p()
+        if p:
+            zs[h] = p[2]
+        n_alt0 = list(v.alt_names)
         g0 = v.guide_measure(settle=0.0) if v.ref is not None else {}
-        if v.ref is not None and (g0.get("part") or {}).get("score", 0) < 0.85:
+        same = (g0.get("ref") == "정답 사진" and (g0.get("part") or {}).get("score", 0) >= 0.85
+                and max(float(g0.get("tone_diff") or 0), float(g0.get("tank_diff") or 0)) <= 70)
+        if v.ref is not None and not same:
+            # (12/15 19:50: 다른 색 사진과 맞은 것을 '같은 색'으로 보고 정답 사진을 바꾸며 다른 색들을 치웠음 → 기본 정답 사진과 같은 색일 때만 바꿈)
             # 지금 정답 사진과 잘 안 맞음 = 대개 다른 색 → 정답 사진은 그대로 두고 '다른 색' 정답 사진으로 추가 (네모 그대로)
             n_alt = v.add_alt_reference()
-            LOG.info(rid, f"넣은 자리에서 {h:g} mm 들어 올려 '다른 색' 정답 사진 추가 (모두 {n_alt}장)")
+            new = [a for a in v.alt_names if a not in n_alt0]
+            for hh, fr in lows.items():
+                if new:
+                    v.save_href(new[-1], hh, fr)
+            if new and zs:
+                v.save_href_z(new[-1], zs, [round(x, 3) for x in cur])
+            LOG.info(rid, f"넣은 자리에서 {h:g} mm 들어 올려 '다른 색' 정답 사진 추가 (모두 {n_alt}장" + (f", {'·'.join(f'{x:g}' for x in lows)} mm 사진 같이" if lows and new else "") + ")")
             return {"ok": True, "msg": f"색이 달라 '다른 색' 정답 사진으로 추가했습니다 (모두 {n_alt}장) · 네모와 기존 정답 사진은 그대로", **v.state()}
         info = v.guide_auto_reference(taught=True, same_h=True)
+        for hh, fr in lows.items():
+            v.save_href("main", hh, fr)
+        if zs:
+            v.save_href_z("main", zs, [round(x, 3) for x in cur])
         g = v.guide_measure(settle=0.3)
         LOG.info(rid, f"넣은 자리({[round(x, 1) for x in cur[:3]]})에서 {h:g} mm 들어 올려 정답 사진 잡음 · 다시 재기 "
                       + (f"{g['ex']:+.1f}, {g['ey']:+.1f}px" if g.get("ok") else g.get("why", "")))
@@ -801,6 +830,10 @@ class Api:
         return {"ok": True, "refs": self._vis.ref_list()}
 
     @_safe
+    def vision_ref_combos(self):
+        return {"ok": True, **self._vis.ref_combos(), "cam": "work" if self._vis is self._m.vision2 else "main"}
+
+    @_safe
     def vision_ref_prev_to_alt(self, rid):
         n = self._vis.ref_prev_to_alt(rid)
         return {"ok": True, "msg": f"다른 색 기준으로 추가 (기준 모두 {n + 1}장)", **self._vis.state()}
@@ -809,6 +842,30 @@ class Api:
     def vision_alt_remove(self, rid):
         n = self._vis.alt_remove(rid)
         return {"ok": True, "msg": f"빼서 '이전 기준'으로 옮김 (기준 모두 {n + 1}장)", **self._vis.state()}
+
+    @_safe
+    def vision_ref_set_combo(self, ids, pack, tank):
+        self._vis.ref_set_combo(ids, pack, tank)
+        return {"ok": True, "msg": "색 조합을 고쳤습니다"}
+
+    @_safe
+    def vision_refs_remove(self, ids):
+        a = p = 0
+        for rid in ids or []:
+            if rid == "main":
+                continue
+            if str(rid).startswith("prev:"):
+                self._vis.ref_prev_remove(rid); p += 1
+            else:
+                self._vis.alt_remove(rid); a += 1
+        msg = []
+        if a:
+            msg.append(f"다른 색 {a}장 → '이전 기준'으로 옮김")
+        if p:
+            msg.append(f"이전 기준 {p}장 → reference_뺀것 폴더로 옮김")
+        if "main" in (ids or []):
+            msg.append("지금 쓰는 기준 사진은 빼지 않음 (다른 사진으로 바꾼 뒤 빼세요)")
+        return {"ok": True, "msg": " · ".join(msg) or "뺀 사진 없음", **self._vis.state()}
 
     @_safe
     def vision_ref_restore(self, rid):
@@ -856,6 +913,11 @@ class Api:
     def vision_guide_photos(self):
         v = self._m.vision2
         return {"ok": True, "items": v.guide_photo_list() if v else []}
+
+    @_safe
+    def vision_guide_photo_remove(self, names):
+        n = self._m.vision2.guide_photo_remove(names)
+        return {"ok": True, "msg": f"{n}장을 뺐습니다 (지우지 않고 vision_work\\guide_photos_뺀것 으로 옮김)"}
 
     @_safe
     def vision_guide_photo_img(self, name, big=False):
@@ -1707,6 +1769,79 @@ class Api:
             import webbrowser
             webbrowser.open(r["url"])
         return r
+
+    # ================================================================ Studio 다시 켜기 (12/16 Dan)
+    _CODE_DIRS = ("core", "gui", "gui/web", "plc", ".")
+    _CODE_EXT = (".py", ".js", ".html", ".css")
+
+    def _code_mtimes(self):
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = {}
+        for d in self._CODE_DIRS:
+            p = os.path.join(base, d)
+            try:
+                names = os.listdir(p)
+            except OSError:
+                continue
+            for n in names:
+                if n.endswith(self._CODE_EXT) and ".bak" not in n:
+                    try:
+                        out[os.path.join(d, n)] = os.path.getmtime(os.path.join(p, n))
+                    except OSError:
+                        pass
+        return out
+
+    @_safe
+    def studio_stale(self):
+        """켠 뒤 바뀐 코드 파일 (다시 켜야 적용)"""
+        if not hasattr(self, "_mt0"):
+            self._mt0 = self._code_mtimes()
+            return {"ok": True, "files": []}
+        now = self._code_mtimes()
+        ch = sorted(k.replace("\\", "/").lstrip("./") for k, t in now.items() if self._mt0.get(k) != t)
+        return {"ok": True, "files": ch}
+
+    @_safe
+    def studio_restart(self, force=False):
+        """Studio 다시 켜기: 로봇이 움직이거나 JOB 중이면 거절 → 정상 종료(PLC·로봇 소켓 닫음) → 같은 방법으로 다시 켬"""
+        import sys
+        import subprocess
+        why = self._m.busy_reason()
+        if why and not force:
+            return {"ok": False, "msg": f"{why} - 멈춘 뒤 다시 켜세요"}
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        exe = sys.executable
+        if os.name == "nt" and os.path.basename(exe).lower() == "python.exe":
+            w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+            if os.path.exists(w) and not os.environ.get("STUDIO_CONSOLE"):
+                exe = w
+        args = [a for a in sys.argv[1:]]
+        # 이 프로세스가 완전히 끝난 뒤(PLC 포트가 풀린 뒤) 새로 켜는 작은 도우미
+        helper = ("import ctypes,subprocess,sys,time\n"
+                  "pid=int(sys.argv[1]); k=ctypes.windll.kernel32\n"
+                  "h=k.OpenProcess(0x00100000,False,pid)\n"
+                  "if h: k.WaitForSingleObject(h,30000); k.CloseHandle(h)\n"
+                  "time.sleep(1.0)\n"
+                  "subprocess.Popen([sys.argv[2],'main.py']+sys.argv[3:])\n")
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([exe, "-c", helper, str(os.getpid()), exe] + args, cwd=base, creationflags=flags, close_fds=True)
+        LOG.info("APP", "Studio 다시 켜기: 끄는 중 → 곧 다시 켜짐")
+
+        def bye():
+            time.sleep(0.5)
+            w = getattr(self, "_window", None)
+            if w is not None:
+                try:
+                    w.destroy()                    # webview.start 가 끝나고 main 의 finally 에서 정상 종료
+                    return
+                except Exception:
+                    pass
+            try:
+                self._m.shutdown()
+            finally:
+                os._exit(0)
+        threading.Thread(target=bye, daemon=True, name="studio-restart").start()
+        return {"ok": True}
 
     # ================================================================ GitHub 업데이트
     @_safe

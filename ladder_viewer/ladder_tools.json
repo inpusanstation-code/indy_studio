@@ -1,19 +1,19 @@
 {
- "template": "D:\\HSJ\\Project\\ST2_gxw\\ST2_PLCRead_1211_1558.gxw",
+ "template": "D:\\HSJ\\Project\\ST2_gxw\\ST2_PLCRead_1216_0937.gxw",
  "base_verified": {
-  "file": "ST2_PLCRead_1211_1558.gxw",
-  "snapshot": "D:\\HSJ\\Project\\ST2_gxw\\plc_read\\20261211_155813",
-  "at": "2026-12-11 15:58:13",
+  "file": "ST2_PLCRead_1216_0937.gxw",
+  "snapshot": "D:\\HSJ\\Project\\ST2_gxw\\plc_read\\20261216_093726",
+  "at": "2026-12-16 09:37:27",
   "programs": {
    "DUMMY": 172,
    "GW": 56,
    "MAIN": 10,
    "ST2": 264,
-   "ST2_ALM": 74,
-   "ST2_GW": 49,
-   "ST2_HS": 114,
-   "ST2_OUT": 122,
-   "ST2_SEQ": 135,
+   "ST2_ALM": 109,
+   "ST2_GW": 50,
+   "ST2_HS": 165,
+   "ST2_OUT": 131,
+   "ST2_SEQ": 325,
    "ST2_SOLO": 172
   },
   "param": "same"

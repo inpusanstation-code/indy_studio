@@ -8,7 +8,7 @@
   "stations": [
     {"key": "st1", "name": "ST1 차체 조립", "url": "/st1/", "state": "http://192.168.3.11:8077/state", "w": 1024, "h": 768, "overview": true},
     {"key": "st2", "name": "ST2 파워팩 조립", "url": "http://192.168.3.36:8102/", "state": "http://192.168.3.36:8102/api/st2/values", "w": 1024, "h": 768, "overview": true},
-    {"key": "st3", "name": "ST3 최종 검사", "bases": ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://192.168.3.42:8080"], "url_path": "/panel", "state_path": "/api/state", "note": "ST3 Gateway: .41(우선) → .181 → .42(Studio PC 대기 Gateway, ST3_Gateway_대기\\standby.py): 앞쪽 우선, 안 읽히면 다음 주소로 자동 전환 (패널·요약·시나리오 모두)", "url": "http://192.168.3.181:8080/panel", "state": "http://192.168.3.181:8080/api/state", "w": 1024, "h": 768, "overview": true},
+    {"key": "st3", "name": "ST3 최종 검사", "bases": ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://SELF:8080"], "url_path": "/panel", "state_path": "/api/state", "note": "ST3 Gateway: .41(우선) → .181 → .42(Studio PC 대기 Gateway, ST3_Gateway_대기\\standby.py): 앞쪽 우선, 안 읽히면 다음 주소로 자동 전환 (패널·요약·시나리오 모두)", "url": "http://192.168.3.181:8080/panel", "state": "http://192.168.3.181:8080/api/state", "w": 1024, "h": 768, "overview": true},
     {"key": "st1mon", "name": "ST1 모니터", "url": "http://192.168.3.11:8077/", "state": "", "w": 1280, "h": 800, "overview": false},
     {"key": "main", "name": "MAIN 통신 모니터", "url": "", "state": "", "w": 1280, "h": 800, "overview": false}
   ]

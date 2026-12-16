@@ -147,6 +147,7 @@
         "pack_color": 1,
         "slide_end_mode": "stop",
         "asm_ng_block": 1,
+        "dup_job_mode": "done",
         "slide_ignore_wait_s": 1.5,
         "job_pause": "",
         "job_programs": {
@@ -345,11 +346,12 @@
         "pack_color": 1,
         "slide_end_mode": "stop",
         "asm_ng_block": 1,
+        "dup_job_mode": "done",
         "slide_ignore_wait_s": 1.5,
         "job_pause": "M3003",
         "job_programs": {
           "200": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
-          "201": "IndyProg_SEQ_JOB201_OLD_FULL.py",
+          "201": "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py",
           "202": "IndyProg_SEQ_JOB202_COVER_WHITE.py",
           "203": "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
         },
@@ -525,6 +527,7 @@
         "pack_color": 1,
         "slide_end_mode": "stop",
         "asm_ng_block": 1,
+        "dup_job_mode": "done",
         "slide_ignore_wait_s": 1.5,
         "job_pause": "",
         "job_programs": {

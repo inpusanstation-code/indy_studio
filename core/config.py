@@ -191,6 +191,12 @@ class K2JobConfig:
     # 도착 검사(CHECK_ID 3)에서 조립불량 NG(4)를 보낸 사이클(CYCLE_ID)에는 JOB 201·202·203 을 실행하지 않고 오류로 답함 (2026-12-15 Dan:
     # "조립불량으로 4를 보내면 indy 가 작동하면 안 된다"). 1 = 켬(기본), 0 = 끔. JOB 200(사전조립, 사이클 없음)은 막지 않음
     asm_ng_block: int = 1
+    # 이미 완료(DONE)한 JOB 과 같은 요청(CYCLE_ID·JOB_CODE 같고, 그 사이에 CHECK 요청 없음)이 다시 오면 (2026-12-16 MAIN 지시 'JOB 1회 처리'):
+    #   done  = 로봇은 다시 안 움직이고 앞 완료를 DONE 으로 다시 알림 (MAIN 이 DONE 을 놓쳐 다시 요청한 경우)
+    #   error = 로봇 안 움직이고 오류 3011 DUPLICATE_REQUEST
+    #   run   = 예전처럼 다시 실행 (막지 않음)
+    # CYCLE_ID 0(래더가 번호를 안 준 요청, JOB 200 사전조립 등)은 가를 수 없어 늘 실행
+    dup_job_mode: str = "done"
     slide_ignore_wait_s: float = 1.5
     job_pause: str = ""          # bit, 선택: ON 동안 JOB 일시정지(로봇 감속 정지), OFF 되면 같은 명령부터 이어감 (ST2: HMI 정지 M3003)
     # JOB_CODE → programs/ 안의 프로그램 파일

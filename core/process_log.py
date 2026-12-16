@@ -154,16 +154,18 @@ class ProcessLog:
 
     # ------------------------------------------------------------ 이벤트
     def emit(self, level, source, event_type, code, name, msg, rid=None, reason=0, detail=None,
-             device="", clear=False, snapshot=None) -> dict:
+             device="", clear=False, snapshot=None, ts=None, cycle_job=None) -> dict:
         level = level if level in LEVELS else "INFO"
         with self._lock:
             self.seq += 1
-            ev = {"seq": self.seq, "event_id": str(uuid.uuid4()), "ts": _now_iso(),
+            ev = {"seq": self.seq, "event_id": str(uuid.uuid4()), "ts": ts or _now_iso(),
                   "station": self.cfg.station, "source": source, "event_type": event_type,
                   "level": level, "code": int(code or 0), "reason": int(reason or 0), "name": name,
                   "msg": str(msg), "rid": rid or "", "device": device or rid or source}
             ch = self.m.k2.ch.get(rid) if rid and hasattr(self.m, "k2") else None
-            if ch is not None:
+            if cycle_job is not None:          # 부른 쪽이 그때 값을 넘김 (나중에 쓰는 기록이라 지금 값과 다를 수 있음)
+                ev["cycle_id"], ev["job_code"] = cycle_job
+            elif ch is not None:
                 ev["cycle_id"], ev["job_code"] = ch.cycle_id, ch.job_code
             if self.step is not None:
                 ev["step"] = self.step

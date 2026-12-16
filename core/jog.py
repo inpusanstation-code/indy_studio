@@ -202,7 +202,24 @@ class JogController:
                 r.owner = None
                 em = str(e)
                 if "Invalid Mode" in em or "CANCELLED" in em:
-                    LOG.warn(r.rid, "텔레옵 해제됨 - 다시 누르면 재개")
+                    # 12/16: 프로그램이 끝난 직후 첫 조그가 컨트롤러에서 거절되는 일이 잦음 (하루 100번+) → 누른 채면 알아서 다시 시작 (3번까지)
+                    retry = getattr(self, "_retry", (0, 0.0))
+                    n = retry[0] + 1 if now - retry[1] < 3.0 else 1
+                    self._retry = (n, now)
+                    try:
+                        op = r.op_state()
+                    except Exception:
+                        op = -1
+                    if n <= 3:
+                        try:
+                            r.indy.stop_teleop()
+                        except Exception:
+                            pass
+                        if n == 1:
+                            LOG.info(r.rid, f"조그: 컨트롤러가 텔레옵을 거절 (op={op}) → 다시 시작")
+                        time.sleep(0.3)
+                        continue                              # 누르고 있는 축은 그대로 → 다음 바퀴에서 텔레옵 다시 시작
+                    LOG.warn(r.rid, f"텔레옵 해제됨 (3번 다시 시작해도 거절, op={op}: {em[:80]}) - 로봇 상태(정지·충돌·다른 프로그램)를 확인하세요")
                 else:
                     LOG.error(r.rid, f"조그 오류: {e}")
                 self.stop()

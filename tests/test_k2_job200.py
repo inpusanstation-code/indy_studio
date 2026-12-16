@@ -141,6 +141,24 @@ def main():
     plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
     hist = " | ".join(h["msg"] for h in m.k2_hist(rid)) if hasattr(m, "k2_hist") else ""
     k.pack_color_word = ""
+    print("2f. PLC 색 없음: Studio 색 검정으로 200 → 색을 흰색으로 바꿔도 201 은 포켓 팩 색(검정)")
+    k.pack_color = 2
+    plc.write(k.cycle_id, 0); plc.write(k.job_code, 200); plc.write(k.job_req, 1)
+    check("200 Studio 검정 DONE", wait(lambda: rd(k.job_done) == 1, 30))
+    check("200 검정 파일 실행", any("JOB200_PACK_BLACK" in h["msg"] for h in m.k2.ch[rid].history[-3:]))
+    plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
+    k.pack_color = 1
+    k.job_programs["201"] = "IndyProg_SEQ_JOB201_TANK_INSERT_WHITE.py"
+    plc.write(k.cycle_id, 81); plc.write(k.job_code, 201); plc.write(k.job_req, 1)
+    check("201 DONE", wait(lambda: rd(k.job_done) == 1, 30))
+    check("201 사전조립 색(검정) 따라감", any("JOB201_TANK_INSERT_BLACK" in h["msg"] and "사전조립 때 색" in h["msg"]
+                                         for h in m.k2.ch[rid].history[-3:]))
+    plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
+    plc.write(k.cycle_id, 0); plc.write(k.job_code, 200); plc.write(k.job_req, 1)
+    check("다음 200 은 새 색(흰색)", wait(lambda: rd(k.job_done) == 1, 30)
+          and any("JOB200_PACK_WHITE" in h["msg"] for h in m.k2.ch[rid].history[-3:]))
+    plc.write(k.job_req, 0); wait(lambda: rd(k.job_ready) == 1)
+    k.job_programs["201"] = old201
     print("3. 이어서 JOB 201 (cycle 1234)")
     plc.write(k.cycle_id, 1234); plc.write(k.job_code, 201); plc.write(k.job_req, 1)
     check("201 DONE", wait(lambda: rd(k.job_done) == 1, 30))
