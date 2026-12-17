@@ -188,7 +188,11 @@ class K2JobConfig:
     #        201·203 은 탱크 색(PLC 색 워드 → 도착 검사 카메라 → 기본 색) 지그에 팩 있으면 투입, 없으면 그 색 조립 → 투입
     jig_mode: str = "off"
     jig_full_word: str = ""      # word 0/1 (→PLC): 1 = 빈 지그 없음 → PLC 가 JOB 200 을 안 보냄. ST2 D1049
-    jig_state_word: str = ""     # word (→PLC), 선택: bit0~2 팩 있음(흰·검·파), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1050
+    jig_clear_bit: str = ""      # bit (PLC→, 선택): 0→1 이면 지그 상태 전부 빔·탱크 색 잊음 (라인 초기화). ST2 M3105,D7000 (초기화·시작)
+    jig_state_word: str = ""     # word (→PLC), 선택: bit0~2 팩 있음(흰·검·파), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1051 (D1050 은 래더가 오류 상세 코드로 읽음)
+    # ST2 색별 지그 기본값을 한 번 넣었는지 (2026-12-17 Dan: 켬·D1049·D1050 을 적용해 두되 화면에서 계속 바꿀 수 있게).
+    #   0 = 아직 → 읽을 때 한 번만 켬·D1049·D1050 으로 채우고 1 로 바꿈. 그 뒤로는 화면에서 바꾼 값을 그대로 둠
+    jig_rev: int = 0
     # 슬라이드 끝 센서(신호 이름 SLIDE_END, R2 DI3)가 안 잡힐 때 (2026-12-15 Dan):
     #   stop   = 지금처럼 정해진 시간 기다리고 없으면 멈춤 (JOB 오류)
     #   retry  = JOB 201·203 에서 한 번 더 '사전조립+투입'(JOB203_REWORK_<색>), 그래도 없으면 멈춤 + MAIN 알림 + 로그
@@ -243,14 +247,17 @@ class K2JobConfig:
 # 재시도 없음: NG 면 PLC 가 HOLD. 팀 주소 확정 시 옮긴다.
 K2_ST2_ADDR = dict(
     job_req="D1040", cycle_id="D1041", cycle_id_words=1, job_code="D1042", job_reset="",
-    job_ready="D1044", job_busy="D1045", job_done="D1046", job_error="",
-    job_reason_code="", echo_cycle_id="D1047", echo_job_code="D1048",
+    job_ready="D1044", job_busy="D1045", job_done="D1046", job_error="D1078",
+    job_reason_code="D1050", echo_cycle_id="D1047", echo_job_code="D1048",
     robot_clear="", heartbeat="", echo_clear_on_idle=True, job_pause="M3003",
     check_enabled=True, vsn_req="D1060", vsn_cycle_id="D1061", vsn_recovery_seq="D1062",
     vsn_check_id="D1063", vsn_attempt="D1064", vsn_ack="D1065",
     vsn_ready="D1069", vsn_done="D1070", vsn_echo_cycle_id="D1071", vsn_echo_check_id="D1072",
     vsn_echo_attempt="D1073", vsn_result="D1074", check_mode="manual",
-    jig_full_word="D1049", jig_state_word="D1050")
+    jig_full_word="D1049", jig_state_word="D1051", jig_clear_bit="M3105,D7000")
+
+# ST2 JOB 제한시간 ms (2026-12-17): 200·202 90 s, 201·203 115 s (201 은 조립+투입 약 97 s). PLC 는 120 s.
+ST2_JOB_TIMEOUTS_MS = {"200": 90000, "201": 115000, "202": 90000, "203": 115000}
 
 # (백업) MAIN/ST1 표준 배치 안 (K2-Smart-Factory stations/st1/docs/PLC10_임시매핑표.md). 래더 담당과 협의 후 옮길 때 사용.
 #   PLC → 앱 D7080 JOB_REQ, D7081 CYCLE_ID, D7082 JOB_CODE, D7083 JOB_RESET
@@ -268,7 +275,7 @@ def default_k2(rid: str) -> K2JobConfig:
         return K2JobConfig()
     jobs = K2_STATION_JOBS[st]
     if st == "ST2":
-        return K2JobConfig(enabled=False, station=st, **K2_ST2_ADDR,
+        return K2JobConfig(enabled=False, station=st, **K2_ST2_ADDR, jig_rev=5,   # 새 설정은 지그 끔 그대로 (시험들이 예전 방식 기준)
                            job_programs={c: "" for c in jobs}, job_timeouts_ms={c: 0 for c in jobs})
     b = int(st[-1]) * 100        # ST1=100, ST3=300  (M/D 구획 시작, 임시 후보)
     return K2JobConfig(
@@ -435,6 +442,36 @@ def _robot_from_dict(d: dict) -> RobotConfig:
         k2 = K2JobConfig(**_filter(K2JobConfig, k2raw))
         if "job_pause" not in k2raw and k2.station == "ST2":   # 2026-12-10 추가 항목: 예전 settings.json 은 ST2 기본값(M3003)
             k2.job_pause = K2_ST2_ADDR["job_pause"]
+        if k2.station == "ST2" and int(k2raw.get("jig_rev", 0) or 0) < 1:
+            # 2026-12-17 한 번만: 색별 지그 3개 켬 + 지그 full D1049 · 지그 상태 D1050 (이미 넣은 주소는 그대로).
+            # 예전 Studio 가 저장하면서 이 칸을 지워도 다음에 켤 때 다시 채워짐. 이후 화면에서 끄거나 비운 값은 유지(jig_rev=1)
+            k2.jig_mode = "on"
+            k2.jig_full_word = k2.jig_full_word or K2_ST2_ADDR["jig_full_word"]
+            k2.jig_state_word = k2.jig_state_word or K2_ST2_ADDR["jig_state_word"]
+            k2.jig_rev = 1
+        if k2.station == "ST2" and int(getattr(k2, "jig_rev", 0) or 0) < 2 and k2.job_req == K2_ST2_ADDR["job_req"]:
+            # 2026-12-17 17:05 한 번만 (Dan): 래더 ST2_GW 가 D1050 을 오류 상세 코드(알람 10000+D1050)로 읽음
+            # → 오류 코드 D1050, 지그 상태 D1051 로 옮기고, 오류 D1078. 이미 다른 주소를 넣었으면 그대로
+            if k2.jig_state_word in ("", "D1050"):
+                k2.jig_state_word = K2_ST2_ADDR["jig_state_word"]
+            k2.job_reason_code = k2.job_reason_code or K2_ST2_ADDR["job_reason_code"]
+            k2.job_error = k2.job_error or K2_ST2_ADDR["job_error"]
+            k2.jig_rev = 2
+        if k2.station == "ST2" and int(getattr(k2, "jig_rev", 0) or 0) < 3 and k2.job_req == K2_ST2_ADDR["job_req"]:
+            # 2026-12-17 18:42 한 번만: JOB 제한시간 (PLC D222 120 s 보다 먼저 Studio 가 4001 ROBOT_TIMEOUT 으로 답하게).
+            # 비어 있거나 0 인 것만 채움, 이후 화면에서 바꾼 값은 그대로
+            t = dict(k2.job_timeouts_ms or {})
+            for code, ms in ST2_JOB_TIMEOUTS_MS.items():
+                if not int(t.get(code, 0) or 0):
+                    t[code] = ms
+            k2.job_timeouts_ms = t
+            k2.jig_rev = 3
+        if k2.station == "ST2" and int(getattr(k2, "jig_rev", 0) or 0) < 5 and k2.job_req == K2_ST2_ADDR["job_req"]:
+            # 2026-12-17 19:00 한 번만 (Dan): 라인 초기화(M3105)하면 지그 상태도 처음부터. 비어 있을 때만 채움
+            # 19:05 Dan: MAIN 통합 시작(D7000 0→1)에도 → "M3105,D7000"
+            if k2.jig_clear_bit in ("", "M3105"):
+                k2.jig_clear_bit = K2_ST2_ADDR["jig_clear_bit"]
+            k2.jig_rev = 5
         k2.job_programs = {str(k): str(v or "") for k, v in (k2.job_programs or {}).items()}
         k2.job_timeouts_ms = {str(k): int(v or 0) for k, v in (k2.job_timeouts_ms or {}).items()}
         rc.k2 = k2

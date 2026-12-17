@@ -398,3 +398,22 @@ html{color-scheme:dark}
 
 .vis-ctx .ctx-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
 .vis-ctx .ctx-grid button { text-align: center; border: 1px solid var(--line); font-size: 12px; padding: 6px 4px; }
+
+/* PLC 탭 정리 (12/17): 큰 묶음 ①~⑤ 접기 · 설명은 접힌 '도움말'로 · 운전 방식 칸은 넓게 */
+.plcsec { margin-bottom: 12px; }
+details.plcsec > summary { cursor: pointer; list-style: none; }
+details.plcsec > summary::-webkit-details-marker { display: none; }
+details.plcsec > summary h3 { margin: 2px 0; }
+details.plcsec > summary h3::before { content: "▸ "; color: var(--dim); }
+details.plcsec[open] > summary h3::before { content: "▾ "; }
+details.plcsec:not([open]) { padding-top: 8px; padding-bottom: 8px; }
+.plcsec h3 small { font-weight: 400; }
+.plc-btnbar { padding: 6px 0 2px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.plchelp { margin: 6px 0; }
+.plchelp > summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+.plchelp > summary::before { content: "ⓘ "; }
+.plchelp .note { margin: 4px 0 4px 16px; }
+.k2hist-box { max-height: 340px; overflow: auto; }
+.k2opts .k2f { grid-template-columns: 170px minmax(220px, 340px) 1fr; padding: 5px 0; }
+.k2addr .k2f .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k2sub { background: var(--panel); margin-top: 10px; }

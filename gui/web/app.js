@@ -65,7 +65,7 @@ async function init() {
     (r.have_mc ? "" : "⚠ pymcprotocol 패키지 없음 → PLC 기능 비활성 (pip install pymcprotocol)<br>") +
     `프로그램 폴더: ${esc(r.program_dir)}`;
   buildNav(); buildRidSeg(); buildConn(); buildJog(); buildProg(); buildPallet();
-  buildIO(); buildSafety(); buildPlc(); buildK2(); buildProj(); buildProcLog(); buildVision(); buildLadder(); buildHeader();
+  buildIO(); buildSafety(); buildPlc(); buildK2(); keepDetails($("#tab-plc")); buildProj(); buildProcLog(); buildVision(); buildLadder(); buildHeader();
   await refreshFiles();
   await pjLoad();
   refreshOverlaps();
@@ -962,15 +962,15 @@ const K2_F = [["enabled", "K2 핸드셰이크 사용", "bool"], ["station", "스
 // ST2 = 래더 담당 'ST2 로컬 임시 주소' (2026-12-04), 전부 D 워드 0/1. core/config.py K2_ST2_ADDR 과 같게 유지
 // (백업: MAIN/ST1 표준 배치 D7080~/D7090~ 는 core/config.py K2_ST2_ADDR_ST1STD)
 const K2_ST2_ADDR = { job_req: "D1040", cycle_id: "D1041", cycle_id_words: 1, job_code: "D1042", job_reset: "",
-  job_ready: "D1044", job_busy: "D1045", job_done: "D1046", job_error: "",
-  job_reason_code: "", echo_cycle_id: "D1047", echo_job_code: "D1048", robot_clear: "", heartbeat: "", echo_clear_on_idle: true,
+  job_ready: "D1044", job_busy: "D1045", job_done: "D1046", job_error: "D1078",
+  job_reason_code: "D1050", echo_cycle_id: "D1047", echo_job_code: "D1048", robot_clear: "", heartbeat: "", echo_clear_on_idle: true,
   check_enabled: true, check_mode: "manual", vsn_req: "D1060", vsn_cycle_id: "D1061", vsn_recovery_seq: "D1062",
   vsn_check_id: "D1063", vsn_attempt: "D1064", vsn_ack: "D1065", vsn_ready: "D1069", vsn_done: "D1070",
   vsn_echo_cycle_id: "D1071", vsn_echo_check_id: "D1072", vsn_echo_attempt: "D1073", vsn_result: "D1074",
-  jig_full_word: "D1049", jig_state_word: "D1050" };
+  jig_full_word: "D1049", jig_state_word: "D1051", jig_clear_bit: "M3105,D7000" };
 function k2Default(rid) {
   const st = { R1: "ST1", R2: "ST2", R3: "ST3" }[rid], b = Number(st[2]) * 100, jobs = K2_JOBS[st];
-  if (st === "ST2") return { enabled: false, station: st, ...K2_ST2_ADDR, home_tol_deg: 2.0,
+  if (st === "ST2") return { enabled: false, station: st, ...K2_ST2_ADDR, jig_mode: "on", jig_rev: 5, home_tol_deg: 2.0,
     job_programs: Object.fromEntries(jobs.map(c => [c, ""])), job_timeouts_ms: Object.fromEntries(jobs.map(c => [c, 0])) };
   return { enabled: false, station: st, job_req: `M${b + 40}`, job_reset: `M${b + 41}`, cycle_id: `D${b}`, job_code: `D${b + 2}`,
     cycle_id_words: 1, job_ready: `M${b + 50}`, job_busy: `M${b + 51}`, job_done: `M${b + 52}`, job_error: `M${b + 53}`,
@@ -988,12 +988,15 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
   ["pack_color_word", "제품 색", "값", "JOB 200·201·202 때 읽음: 1 흰색 / 2 검정 / 3 파랑 → 순서 JOB200_PACK_색 / JOB201_TANK_INSERT_색 / JOB202_COVER_색. 비우거나 0 이면 아래 '기본 색'"],
   ["jig_mode", "색별 지그 3개", [["off", "끔 (예전: 200 은 Studio 색으로 조립, 201 은 그 팩 투입)"], ["on", "켬 (지그 3개 상태 기억, 지그 full 을 PLC 에 줌)"]],
     "켬: 200 = 빈 지그 하나(흰→검→파 순)에 조립. 201·203 = 탱크 색(PLC 색 값 → 도착 검사 카메라 → 아래 기본 색) 지그에 팩 있으면 바로 투입, 없으면 그 색 먼저 조립하고 투입. 지그 상태는 아래 실시간 칸에서 고침"],
+  ["jig_clear_bit", "지그 처음부터 (라인 초기화)", "신호 0/1", "0→1 이면 지그 세 개 전부 '빔', 기억한 탱크 색도 지움. 여러 개는 쉼표. ST2 = M3105,D7000 (초기화, MAIN 통합 시작·단독 시작). 비우면 안 씀"],
   ["pack_color", "제품 색 (Studio에서 고름)", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200 이 이 색으로 쌓음. 201·202·203 은 마지막 200 이 쌓은 색을 따라감 (중간에 바꿔도 포켓의 팩과 안 섞임)"],
   ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["ignore", "센서 무시하고 계속"]],
     "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
   ["asm_ng_block", "조립불량 제품 로봇 막기", [[1, "켬 (도착 검사 4 → 그 사이클 JOB 201·202·203 안 함)"], [0, "끔"]],
     "도착 검사(CHECK 3)에서 조립불량 NG(4)를 보낸 제품(같은 CYCLE_ID)에 JOB 이 오면 로봇을 움직이지 않고 오류로 답함. JOB 200 사전조립은 그대로"],
   ["slide_ignore_wait_s", "센서 무시 때 기다릴 초", "값", "센서 무시일 때 슬라이드에 놓은 뒤 이만큼 기다리고 집으러 감 (기본 1.5)"]];
+// ② JOB 신호 표에 섞여 있던 운전 방식 선택 칸 (주소가 아님) → 화면에서 따로 묶음. 저장 키는 그대로
+const K2_JOB_OPT_KEYS = ["jig_mode", "pack_color", "slide_end_mode", "asm_ng_block", "slide_ignore_wait_s"];
 const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 수 있음"],
   ["job_busy", "실행 중", "신호 0/1", "1 = 로봇 동작 중"],
   ["job_done", "완료", "신호 0/1", "1 = JOB 끝남. PLC 가 REQ 를 내리면 0"],
@@ -1002,7 +1005,7 @@ const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 
   ["echo_cycle_id", "사이클 번호 Echo", "값", "받은 사이클 번호를 그대로 돌려줌 (요청 받자마자)"],
   ["echo_job_code", "JOB 번호 Echo", "값", "받은 JOB 번호를 그대로 돌려줌"],
   ["jig_full_word", "지그 full", "신호 0/1", "색별 지그 켬일 때: 1 = 빈 지그 없음 (PLC 가 JOB 200 을 안 보냄). ST2 D1049"],
-  ["jig_state_word", "지그 상태", "값", "bit0~2 팩 있음(흰·검정·파랑), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1050"]];
+  ["jig_state_word", "지그 상태", "값", "bit0~2 팩 있음(흰·검정·파랑), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1051 (D1050 은 래더 오류 코드)"]];
 const K2_OPT = [["robot_clear", "로봇 비켜남", "신호 0/1", "1 = 프로그램 없이 HOME 자세로 정지 (팔레트 이동 허가용)"],
   ["heartbeat", "생존 신호", "신호 0/1", "1초마다 0/1 반전 (앱이 살아 있음)"]];
 const K2_IN_CHK = [["vsn_req", "검사 요청", "신호 0/1", "PLC 가 1로 올리면 Camera 1 판정 요청"],
@@ -1017,6 +1020,14 @@ const K2_OUT_CHK = [["vsn_ready", "검사 준비됨", "신호 0/1", "1 = 검사 
   ["vsn_echo_check_id", "검사 번호 Echo", "값", "받은 값 그대로"],
   ["vsn_echo_attempt", "시도 횟수 Echo", "값", "받은 값 그대로"],
   ["vsn_result", "검사 결과", "값", "1 PASS / 2 NG / 3 ERROR"]];
+// 접기 상태 기억: <details data-keep="이름"> 은 열고 닫은 상태를 이 PC 브라우저에 저장해 다시 그려도·다시 켜도 그대로
+function keepDetails(root) {
+  $$("details[data-keep]", root).forEach(d => {
+    const key = "studio.open." + d.dataset.keep, v = localStorage.getItem(key);
+    if (v !== null) d.open = v === "1";
+    if (!d._keep) { d._keep = 1; d.addEventListener("toggle", () => localStorage.setItem(key, d.open ? "1" : "0")); }
+  });
+}
 function k2Field([key, name, kind, hint], k) {
   const v = k[key] ?? "";
   const ctl = Array.isArray(kind)
@@ -1034,25 +1045,34 @@ function k2FormHtml(k) {
   const chk = (key, lab, tip) => `<label class="chk" title="${esc(tip)}"><input type="checkbox" data-s="${key}" data-t="bool" ${k[key] ? "checked" : ""}> ${lab}</label>`;
   const plcs = plcNames(), plcOpts = plcs.map(n => [n, n]);
   if (k.plc && !plcs.map(x => x.toUpperCase()).includes(String(k.plc).toUpperCase())) plcOpts.push([k.plc, k.plc]);
-  return `<details class="k2grp" open><summary>① 기본 <small>이 로봇이 PLC 와 K2 핸드셰이크로 JOB 을 주고받을지</small></summary>
+  // 주소 묶음 제목에 '몇 칸 쓰는 중'을 보여 줌 (접어 둬도 설정이 들어 있는지 알 수 있게)
+  const used = fs => { const a = fs.filter(([, , kind]) => !Array.isArray(kind)); return `${a.filter(([key]) => String(k[key] ?? "").trim()).length}/${a.length}칸 사용`; };
+  const isOpt = ([key]) => K2_JOB_OPT_KEYS.includes(key);
+  const inAddr = K2_IN_JOB.filter(f => !isOpt(f)), opts = K2_IN_JOB.filter(isOpt);
+  return `<details class="k2grp" data-keep="k2.basic" open><summary>기본 <small>이 로봇이 PLC 와 K2 핸드셰이크로 JOB 을 주고받을지</small></summary>
       <div class="k2row">${chk("enabled", "<b>K2 핸드셰이크 사용</b>", "켜면 PLC 요청을 감시해서 JOB 실행")}
         <label title="공정 스테이션 (JOB 번호 목록이 바뀜)">스테이션 ${sel("station", [["ST1", "ST1"], ["ST2", "ST2"], ["ST3", "ST3"]])}</label>
         <label title="핸드셰이크를 주고받을 PLC (PLC 목록에서 추가)">핸드셰이크 PLC ${sel("plc", plcOpts)}</label></div></details>
-    <details class="k2grp" open><summary>② JOB 신호 <small>요청 → Echo·준비 0 → 실행 중 → 완료 → PLC 가 요청 0 → 완료 0 → 준비 1</small></summary>
-      ${k2Cols(K2_IN_JOB, K2_OUT_JOB, k)}</details>
-    <details class="k2grp"><summary>③ 선택 신호 · 옵션 <small>래더에 없으면 비워 둠</small></summary>
+    <details class="k2grp" data-keep="k2.opts" open><summary>운전 방식 <small>색별 지그 3개 · 제품 색 · 슬라이드 끝 센서 · 조립불량 막기</small></summary>
+      <div class="k2opts">${opts.map(f => k2Field(f, k)).join("")}</div></details>
+    <details class="k2grp k2addr" data-keep="k2.job"><summary>JOB 신호 주소 <small>${used([...inAddr, ...K2_OUT_JOB])} · 요청 → Echo·준비 0 → 실행 중 → 완료 → PLC 가 요청 0 → 완료 0 → 준비 1 · 지그 full·지그 상태 주소도 여기</small></summary>
+      ${k2Cols(inAddr, K2_OUT_JOB, k)}</details>
+    <details class="k2grp k2addr" data-keep="k2.opt"><summary>선택 신호 · Echo 규칙 <small>${used(K2_OPT)} · 래더에 없으면 비워 둠 · 로봇 비켜남 · 생존 신호 · HOME 허용오차</small></summary>
       ${k2Cols([], K2_OPT, k).replace('<div class="k2col in"><h4>PLC → 로봇 <small>PLC 가 쓰고 이 앱이 읽음</small></h4></div>', "")}
       <div class="k2row"><label title="로봇 비켜남 판정에 쓰는 HOME 관절 허용오차">HOME 판정 허용오차(°) <input data-s="home_tol_deg" data-t="num" value="${esc(k.home_tol_deg ?? 2)}" style="width:70px"></label>
         ${chk("echo_clear_on_idle", "PLC 가 요청을 0 으로 내리면 Echo 도 0 으로 지움", "ST2 래더 규칙: REQ OFF 뒤 Echo 0")}</div></details>
-    <details class="k2grp" open><summary>④ CHECK (Camera 1 중간 검사) <small>검사 요청 → 판정 → 결과·DONE 게시 → PLC 결과 받음(ACK) → DONE 0 → ACK 0 → 준비 1</small></summary>
+    <details class="k2grp" data-keep="k2.check" open><summary>CHECK (Camera 1 중간 검사) <small>검사 요청 → 판정 → 결과·DONE 게시 → PLC 결과 받음(ACK) → DONE 0 → ACK 0 → 준비 1</small></summary>
       <div class="k2row">${chk("check_enabled", "<b>CHECK 채널 사용</b>", "켜면 Camera 1 검사 요청도 감시")}
-        <label title="판정을 누가 하나">판정 방식 ${sel("check_mode", [["manual", "manual - 화면에서 PASS/NG 선택"], ["vision", "vision - 카메라 판정 (불가면 화면에서 선택)"], ["pass", "pass - 시험용 자동 PASS"], ["ng", "ng - 시험용 자동 NG"]])}</label></div>
-      ${k2Cols(K2_IN_CHK, K2_OUT_CHK, k)}</details>`;
+        <label title="판정을 누가 하나">판정 방식 ${sel("check_mode", [["manual", "manual - 화면에서 PASS/NG 선택"], ["vision", "vision - 카메라 판정 (불가면 화면에서 선택)"], ["pass", "pass - 시험용 자동 PASS"], ["ng", "ng - 시험용 자동 NG"]])}</label>
+        <span class="dim small">판정 방식은 고르면 바로 저장·적용</span></div>
+      <details class="k2grp k2addr k2sub" data-keep="k2.checkaddr"><summary>CHECK 신호 주소 <small>${used([...K2_IN_CHK, ...K2_OUT_CHK])}</small></summary>
+        ${k2Cols(K2_IN_CHK, K2_OUT_CHK, k)}</details></details>`;
 }
 function fillK2(k) {
   k = k || k2Cfg();
   $("#k2Rid").textContent = S.rid;
   $("#k2Form").innerHTML = k2FormHtml(k);
+  keepDetails($("#k2Form"));
   $$('#k2Form input[data-t="str"]').forEach(i => i.oninput = () => i.classList.toggle("unused", !i.value.trim()));
   // 판정 방식은 고르면 바로 저장·적용 (예전엔 맨 아래 [저장]을 눌러야 해서, 고른 게 안 먹는 것처럼 보였음). 다른 칸의 저장 안 한 변경은 건드리지 않음
   const cm = $('#k2Form select[data-s="check_mode"]');

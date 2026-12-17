@@ -151,7 +151,9 @@
           "pack_color": 1,
           "jig_mode": "off",
           "jig_full_word": "",
+          "jig_clear_bit": "",
           "jig_state_word": "",
+          "jig_rev": 0,
           "slide_end_mode": "stop",
           "asm_ng_block": 1,
           "dup_job_mode": "done",
@@ -343,17 +345,19 @@
           "job_ready": "D1044",
           "job_busy": "D1045",
           "job_done": "D1046",
-          "job_error": "",
-          "job_reason_code": "",
+          "job_error": "D1078",
+          "job_reason_code": "D1050",
           "echo_cycle_id": "D1047",
           "echo_job_code": "D1048",
           "robot_clear": "",
           "heartbeat": "",
           "pack_color_word": "",
           "pack_color": 1,
-          "jig_mode": "off",
-          "jig_full_word": "",
-          "jig_state_word": "",
+          "jig_mode": "on",
+          "jig_full_word": "D1049",
+          "jig_clear_bit": "M3105,D7000",
+          "jig_state_word": "D1051",
+          "jig_rev": 5,
           "slide_end_mode": "stop",
           "asm_ng_block": 1,
           "dup_job_mode": "done",
@@ -366,9 +370,10 @@
             "203": "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
           },
           "job_timeouts_ms": {
-            "201": 0,
-            "202": 0,
-            "203": 0
+            "201": 115000,
+            "202": 90000,
+            "203": 115000,
+            "200": 90000
           },
           "home_tol_deg": 2,
           "echo_clear_on_idle": true,
@@ -537,7 +542,9 @@
           "pack_color": 1,
           "jig_mode": "off",
           "jig_full_word": "",
+          "jig_clear_bit": "",
           "jig_state_word": "",
+          "jig_rev": 0,
           "slide_end_mode": "stop",
           "asm_ng_block": 1,
           "dup_job_mode": "done",
@@ -5214,7 +5221,7 @@
       ]
     }
   },
-  "modified": "2026-12-17T16:27:12",
+  "modified": "2026-12-17T19:12:38",
   "approach_mm": 100.0,
   "tcp": {
     "R2": [
