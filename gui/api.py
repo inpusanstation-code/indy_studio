@@ -456,6 +456,12 @@ class Api:
         return {"ok": ok, "msg": msg}
 
     @_safe
+    def k2_jig(self, rid, color, state):
+        """색별 지그 상태를 화면에서 고침 (WHITE/BLACK/BLUE, full/empty/check)"""
+        ok, msg = self._m.k2.set_jig(rid, color, state)
+        return {"ok": ok, "msg": msg}
+
+    @_safe
     def k2_check_result(self, rid, result):
         """CHECK(Camera 1) 판정 결과를 화면에서 게시 (1 PASS, 2 NG, 3 ERROR)"""
         ok, msg = self._m.k2.check_result(rid, result)
@@ -922,6 +928,28 @@ class Api:
     @_safe
     def vision_guide_photo_img(self, name, big=False):
         return {"ok": True, "img": self._m.vision2.guide_photo_img(name, 1280 if big else 200)}
+
+    @_safe
+    def vision_seg_train_state(self):
+        return {"ok": True, **self._m.vision2.seg_trainer.state()}
+
+    @_safe
+    def vision_seg_train(self, epochs, model=""):
+        self._m.vision2.seg_trainer.start(int(epochs), str(model or ""))
+        return {"ok": True, "msg": "넣기 보정 학습 시작 (라인을 안 돌릴 때. 끝나면 지금보다 나을 때만 바꿈)"}
+
+    @_safe
+    def vision_seg_train_stop(self):
+        self._m.vision2.seg_trainer.stop()
+        return {"ok": True, "msg": "넣기 보정 학습 멈춤 (모델은 그대로)"}
+
+    @_safe
+    def vision_insert_img(self, stamp):
+        return {"ok": True, "img": self._m.vision2.insert_img(stamp)}
+
+    @_safe
+    def vision_insert_mark(self, stamp, ok):
+        return self._m.vision2.insert_mark(stamp, bool(ok))
 
     @_safe
     def vision_guide_photo_folder(self):

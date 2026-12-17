@@ -105,22 +105,6 @@
         </div>
       </div>
       <div class="panel" style="margin-top:12px">
-        <h3>교시점 <small class="dim" id="ptRid"></small></h3>
-        <div id="ptWrap">
-          <div class="note" id="padHint" style="color:var(--text)"></div>
-          <table class="list mono" id="ptTbl"></table>
-          <div class="row wrap">
-            <input id="ptNewName" placeholder="이름 (영문, 예 TRANS_PICK)" style="width:180px">
-            <input id="ptNewDesc" placeholder="설명" style="width:260px">
-            <input id="ptNewGroup" placeholder="묶음 (예 JOB201)" style="width:120px">
-            <button class="btn" id="ptAdd">빈 점 추가</button>
-            <button class="btn run" id="ptAddTeach">현재 위치로 추가</button>
-          </div>
-          <p class="note">[교시] = 지금 로봇 위치(관절값+좌표)를 저장. [▶ 안전 이동] 수직 상승 → 목표 위까지 관절 이동 → 수직 하강(높이 = 진입 높이), [관절 이동] 교시 관절값으로 바로 이동, [위 N] 교시점 위 진입 높이(아래 움직임 순서의 일괄 값)로 직선 이동, [직선 이동] 교시점으로 직선 이동 (모두 확인창 → 사전검증 후 이동, Esc 로 정지). 안전한 순서: 관절 이동 대신 [30 위] → [직선 이동].
-            교시점을 다시 찍으면 그 점을 쓰는 순서·프로그램은 파일을 고치지 않아도 다음 실행부터 새 좌표를 씁니다.</p>
-        </div>
-      </div>
-      <div class="panel" style="margin-top:12px">
         <h3>움직임 순서</h3>
         <div id="seqWrap">
           <div class="row wrap">
@@ -152,6 +136,22 @@
           </div>
           <p class="note" id="seqNote">저장하면 <code>IndyProg_SEQ_&lt;이름&gt;.py</code> 가 프로필 programs 폴더에 생성됩니다. PLC 탭 K2 JOB 표나 I/O 신호 매핑에서 이 파일을 고르면 PLC 신호로 실행됩니다.
             '위로(dz)'는 교시점에서 Base Z 방향으로 띄운 접근/후퇴 높이입니다.</p>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:12px">
+        <h3>교시점 <small class="dim" id="ptRid"></small></h3>
+        <div id="ptWrap">
+          <div class="note" id="padHint" style="color:var(--text)"></div>
+          <table class="list mono" id="ptTbl"></table>
+          <div class="row wrap">
+            <input id="ptNewName" placeholder="이름 (영문, 예 TRANS_PICK)" style="width:180px">
+            <input id="ptNewDesc" placeholder="설명" style="width:260px">
+            <input id="ptNewGroup" placeholder="묶음 (예 JOB201)" style="width:120px">
+            <button class="btn" id="ptAdd">빈 점 추가</button>
+            <button class="btn run" id="ptAddTeach">현재 위치로 추가</button>
+          </div>
+          <p class="note">[교시] = 지금 로봇 위치(관절값+좌표)를 저장. [▶ 안전 이동] 수직 상승 → 목표 위까지 관절 이동 → 수직 하강(높이 = 진입 높이), [관절 이동] 교시 관절값으로 바로 이동, [위 N] 교시점 위 진입 높이(위 움직임 순서의 일괄 값)로 직선 이동, [직선 이동] 교시점으로 직선 이동 (모두 확인창 → 사전검증 후 이동, Esc 로 정지). 안전한 순서: 관절 이동 대신 [30 위] → [직선 이동].
+            교시점을 다시 찍으면 그 점을 쓰는 순서·프로그램은 파일을 고치지 않아도 다음 실행부터 새 좌표를 씁니다.</p>
         </div>
       </div>
     </section>
@@ -416,6 +416,10 @@
           <div class="panel">
             <div class="seg vis-tabs" id="visTabs"><button data-vt="guide">놓는 위치 보정</button><button data-vt="insp" class="on">검사</button><button data-vt="train">AI 학습</button><button data-vt="cam">카메라 설정</button></div>
             <div id="visGuide" class="vis-guide" hidden>
+              <div class="vg-sub" id="vgIns" hidden><b>방금 넣기 결과</b> <span class="small" id="vgInsInfo"></span>
+                <div class="small dim">넣을 때마다 눌러 주세요. [잘 들어감]이면 YOLO-seg 가 그 색 조합의 '맞았을 때 값'을 배웁니다 (누를수록 정확해짐).</div>
+                <div class="row wrap"><img id="vgInsImg" style="max-width:360px;border:1px solid #555" alt="">
+                  <div><button class="btn run" id="vgInsOk">잘 들어감</button> <button class="btn" id="vgInsNg">안 들어감</button><div class="small" id="vgInsMsg"></div></div></div></div>
               <div class="vis-stage-h"><b>놓는 위치 보정 만들기</b> <small>위에서부터 하나씩 · 끝나면 초록 체크</small></div>
               <div class="vg-auto"><div class="row wrap"><button class="btn run" id="vgAuto">▶ 자동 설정 (이동 → 재기 → 캘리브레이션 → 확인)</button><button class="btn" id="vgAutoStop" hidden>■ 중단</button></div>
                 <div class="row wrap small"><label class="chk"><input type="checkbox" id="vgAutoPick" checked> 슬라이드 끝(SLIDE_END_PICK)에서 파워팩을 주워서 시작 (JOB201 과 같은 순서)</label>
@@ -464,6 +468,8 @@
                 <label title="찾는 범위 (픽셀)">찾는 범위 <input id="vg_guide_search_px" type="number" step="10" style="width:56px"> px</label>
                 <label title="부품·홈이 돌아갔을 수 있는 각도 범위">각도 ±<input id="vg_guide_rot_deg" type="number" step="1" style="width:44px"> °</label>
                 <label title="끄면 X·Y 만 고치고 회전(툴 J6)은 안 고침"><input type="checkbox" id="vg_guide_rot_on"> 회전도 고침</label>
+                <label title="회전을 3장 찍어 중간값으로 읽고, 작은 값(1°)은 무시, 한 번에 최대 3°, 가장 낮은 높이(20 mm)에서 다시 확인 (12/17)"><input type="checkbox" id="vg_guide_rot3"> 회전은 3장 중간값 + 20 mm 확인</label>
+                <label title="템플릿 = 정답 사진과 비교 (지금 방식). 둘 다 = 템플릿으로 움직이되, 35·20 mm 에서 YOLO 와 1 mm 넘게 엇갈리면 YOLO 로, 회전은 둘이 같은 방향일 때만 (12/17). YOLO-seg = 정답 사진 없이 팩·홈 모양으로 (못 찾으면 템플릿)">재는 방법 <select id="vg_guide_method"><option value="tpl">템플릿 (지금 방식)</option><option value="both">둘 다 재기 (35·20 mm 에서 엇갈리면 YOLO)</option><option value="seg">YOLO-seg</option></select></label>
                 <label title="움직인 뒤 사진 찍기 전 기다리는 시간">기다림 <input id="vg_guide_settle_s" type="number" step="0.1" style="width:48px"> 초</label>
                 <label title="놓는 점 위 몇 mm 에서 잴지. 진입 지점에서 여기까지 천천히 내려와 재고 맞춘 뒤 넣음. 0 = 진입 지점에서 잼. 바꾸면 정답 사진·캘리브레이션을 다시 (자동 설정이 알아서)">재는 높이 <input id="vg_guide_meas_mm" type="number" step="5" style="width:56px"> mm</label>
                 <label title="진입 지점에서 재는 높이까지 내려가는 속도 %">내려가는 속도 <input id="vg_guide_down_vel" type="number" step="5" style="width:48px"> %</label>
@@ -500,6 +506,24 @@
                 <button class="btn" id="visJudge" data-main>시험 판정</button>
                 <div id="visResult"></div></div>
             </div>
+            <div class="vis-stage-h" data-vtab="train"><b>넣기 보정 학습 (YOLO-seg)</b> <small>기본 · 작업 자리 카메라 · [놓는 위치 보정] 탭의 [잘 들어감]/[안 들어감] 기록으로</small></div>
+            <div class="vis-seg-train" data-vtab="train" id="segTrainBox" style="border:1px solid #3a4a5a;border-radius:6px;padding:6px 8px;margin:4px 0 8px">
+              <div class="vs-body"><p class="note">넣을 때마다 [잘 들어감]/[안 들어감]을 눌러 기록을 모은 뒤, 라인을 안 돌릴 때 누르세요 (15에폭 30~60분).
+                끝나면 정답 세트로 지금 모델과 비교해 <b>나을 때만</b> 바꾸고, 다음 재기부터 새 모델을 씁니다 (옛 모델은 vision_work\seg\이전_시각 에 보관).</p>
+                <div id="segCounts" class="small"></div>
+                <div class="row wrap">
+                  <label class="small">모델 <select id="segBase"></select></label>
+                  <label class="small">반복(에폭) <input type="number" id="segEpochs" value="15" min="3" max="100" style="width:64px"></label>
+                  <button class="btn" id="segTrain" data-main>넣기 보정 학습 시작</button><button class="btn" id="segTrainStop">멈춤</button></div>
+                <div id="segProg" hidden style="margin:8px 0">
+                  <div style="display:flex;justify-content:space-between;font-size:13px"><b id="segProgStage"></b><span id="segProgEta" class="dim"></span></div>
+                  <div style="height:22px;background:#21262d;border-radius:6px;overflow:hidden;position:relative;margin-top:4px">
+                    <div id="segProgBar" style="height:100%;width:0;background:#2f81f7;transition:width .6s"></div>
+                    <span id="segProgPct" style="position:absolute;left:0;right:0;top:1px;text-align:center;font-weight:bold;font-size:13px"></span></div></div>
+                <div id="segModel" class="small"></div>
+                <pre id="segTrainLog" class="small mono" style="max-height:180px;overflow:auto;white-space:pre-wrap"></pre></div>
+            </div>
+            <details class="small" id="visChkYolo" data-vtab="train"><summary><b>검사 판정용 YOLO (YOLO26n 등, 선택)</b> <span class="dim">지금 검사는 OpenCV 규칙으로 판정 · 필요할 때만 펼치세요</span></summary>
             <div class="vis-stage-h"><b>B. AI(YOLO) 학습</b> <small>선택 · 사진이 쌓이면 색·조명이 달라도 더 정확하게</small><span id="visStageB"></span></div>
             <div class="vis-step" data-step="collect">
               <div class="vs-head"><span class="vs-mark"></span><b>6. 학습 사진 모으기</b><span class="vs-state"></span></div>
@@ -527,6 +551,7 @@
               <div class="vs-body"><p class="note">YOLO 로 바꾼 뒤 [시험 판정]을 누르면 결과 옆에 OpenCV 판정도 같이 나와 비교됩니다. 모델이 없거나 부품 네모 수가 바뀌면 자동으로 OpenCV(기준 사진)로 판정합니다.</p>
                 <label class="small">판정 방식 <select id="visMethod"><option value="opencv">OpenCV 규칙 (기준 사진)</option><option value="yolo">YOLO (모델 없으면 OpenCV)</option></select></label></div>
             </div>
+            </details>
             <details class="small" style="margin-top:8px"><summary class="dim">지우기 (처음부터 다시 할 때만)</summary>
               <div class="row wrap"><button class="btn" id="visClearRef">기준 사진 전부 지우기</button></div>
               <p class="note">기준 사진(다른 색 포함)을 휴지통으로 보냅니다. 부품 네모는 남습니다.</p></details>
@@ -549,107 +574,154 @@
     </section>
 
     <section class="tab" id="tab-plc">
-      <div class="grid2">
-        <div class="panel">
-          <div class="plc-state" id="plcStateTop"><span class="lamp"></span><div><b>확인 중…</b></div></div>
-          <h3>PLC 목록 <small>여러 PLC 에 동시에 연결해 신호를 같이 감시 · 다른 PLC 디바이스는 <b>이름:주소</b> (예 MAIN:D100)</small></h3>
-          <table class="list mono small" id="plcsTbl"></table>
-          <div class="row wrap">
-            <button class="btn" id="plcsAdd">+ PLC 추가</button>
-            <button class="btn run" id="plcsSave">목록 저장</button>
-          </div>
-          <p class="note"><b>다른 프로그램이 쓰는 PLC</b>(예: MAIN 게이트웨이가 붙어 있는 192.168.3.10)는 MC 포트가 보통 동시 접속 1개라
-            같은 포트로 붙으면 둘 중 하나가 끊깁니다. 그 PLC 담당자에게 GX Works 오픈 설정에 <b>MC 포트를 하나 더</b>(TCP / MC 프로토콜 / 예 5011)
-            열어 달라고 하고, 그 포트로 등록하세요.<br>
-            추가 PLC 는 기본 <b>읽기만</b> 합니다. '쓰기'를 켜면 Studio 가 그 PLC 에 씁니다 → 쓰는 주소가 그 PLC 래더·다른 프로그램과
-            <b>겹치지 않는지</b> 담당자와 먼저 확인하세요.</p>
-          <h3>네트워크에서 PLC 찾기 <small>IP를 몰라도 이 PC와 같은 대역에서 미쓰비시 PLC를 찾습니다</small></h3>
-          <div class="row wrap">
-            <input id="discRange" placeholder="192.168.3.0/24" style="width:260px" title="쉼표로 여러 개: 192.168.3.0/24, 192.168.0.10-50">
-            <button class="btn run" id="discBtn">PLC 찾기</button>
-            <span class="dim small" id="discLocal"></span>
-          </div>
-          <div class="scan-sum mono small" id="discSum"></div>
-          <table class="list mono" id="discTbl"></table>
-          <p class="note">5007 열림 = GX Works2 접속 포트 → 미쓰비시 CPU로 추정. <b>MC 응답</b>이 있어야 Studio가 연결할 수 있습니다.
-            PLC는 보이는데 MC 응답이 없으면: GX Works2 → PLC 파라미터 → 내장 이더넷 포트 → 오픈 설정에 TCP / MC 프로토콜 / 포트 5000 추가 → PLC에 쓰기 → 리셋.
-            로봇 IP와 이 PC에는 MC 시험을 보내지 않습니다. 약 5~15초 걸립니다.</p>
-          <h3>기본 PLC 연결 <small>내 스테이션 PLC · 이름 없이 쓰는 디바이스(M100)는 이 PLC</small></h3>
-          <div class="plc-state" id="plcState"><span class="lamp"></span><div><b>확인 중…</b></div></div>
-          <div class="form" id="plcForm"></div>
-          <div class="row wrap">
-            <button class="btn" id="plcSave">저장</button>
-            <button class="btn" id="plcConn">연결</button>
-            <button class="btn" id="plcDisc">해제</button>
-          </div>
-          <div class="row">
-            <label class="chk"><input type="checkbox" id="routerOn"> 신호 감시 사용 (DI/PLC → 동작)</label>
-          </div>
-          <p class="note">GX Works2: 내장 이더넷 포트 설정 → 오픈 설정에 TCP / MC 프로토콜 / 포트번호 등록,
-            통신 데이터 코드(바이너리/ASCII)를 여기와 동일하게, 쓰기 사용 시 'RUN 중 쓰기 허가'.</p>
-          <h3>열린 포트 탐색 <small>열린 포트를 찾고 MC 프로토콜 여부까지 확인</small></h3>
-          <div class="row">
-            <input id="scanIp" placeholder="PLC IP" style="width:140px">
-            <button class="btn run" id="scanBtn">탐색</button>
-            <span class="dim small" id="scanCount"></span>
-          </div>
-          <div class="chips" id="scanChips"></div>
-          <div class="row wrap">
-            <input id="scanAdd" placeholder="추가: 5000-5010 또는 6000" style="width:200px">
-            <button class="btn" id="scanAddBtn">+ 추가</button>
-            <button class="btn" id="scanAddCfg" title="위 연결 설정의 포트 번호를 목록에 추가">설정 포트 추가</button>
-            <button class="btn" id="scanReset">기본값</button>
-            <button class="btn" id="scanClear">비우기</button>
-          </div>
-          <div class="scan-sum mono small" id="scanSum"></div>
-          <table class="list mono" id="scanTbl"></table>
-          <p class="note">최대 3000개. 현재 연결 중인 포트는 건너뜁니다. 다른 프로그램이 이미 접속 중인 MC 포트는 '응답없음'으로 보일 수 있습니다.
-            Q 시리즈 내장 이더넷의 <b>5006/5007</b>은 GX Works2(MELSOFT) 접속용이라 MC 응답이 없는 게 정상입니다.</p>
+      <!-- 1. 지금 상태: 자주 보는 것만 맨 위에 (PLC 연결 램프 · K2 JOB 실시간 · CHECK · 색별 지그 · 최근 이벤트) -->
+      <div class="panel plcsec">
+        <div class="plcsec-head">
+          <h3>① 지금 상태 <small>PLC 연결 · K2 JOB 핸드셰이크 실시간 · <span id="k2Mode"></span></small></h3>
         </div>
-        <div class="panel">
-          <h3>디바이스 테스트</h3>
-          <div class="row">
-            <input id="plcDev" placeholder="M100 / MAIN:D100" style="width:140px">
-            <input id="plcVal" placeholder="값" style="width:70px">
-            <button class="btn" id="plcRead">읽기</button>
-            <button class="btn" id="plcWrite">쓰기</button>
-          </div>
-          <div class="mono" id="plcTestOut"></div>
-          <h3>신호 실시간 값</h3>
-          <table class="list mono" id="sigLive"></table>
-        </div>
-      </div>
-      <div class="panel" style="margin-top:12px">
-        <h3>K2 JOB 핸드셰이크 <small>Contract v1.4 JOB_REQ / JOB_CODE / Echo · <span id="k2Mode"></span></small></h3>
-        <p class="note"><b>역할:</b> PLC 래더와 REQ·READY·BUSY·DONE·Echo 로 주고받으며 JOB_CODE 에 연결된 프로그램을 실행합니다 (래더가 있을 때 정식 방식).
-          이걸 쓰는 동안에는 신호 매핑·신호 이름 '동작'으로 같은 로봇에 실행을 걸지 마세요 - 겹치면 아래에 경고가 뜹니다.</p>
+        <div class="plc-state" id="plcStateTop"><span class="lamp"></span><div><b>확인 중…</b></div></div>
         <div class="trigWarn"></div>
-        <table class="list mono" id="k2Tbl"></table>
-        <div id="k2ChkBox" style="margin-top:8px"></div>
-        <div class="k2wrap" style="margin-top:8px">
+        <div class="k2wrap">
           <div>
-            <h3>선택 로봇 설정 <small id="k2Rid"></small> <small>칸 위에 마우스를 올리면 설명 · 빈칸 = 미사용(읽지도 쓰지도 않음)</small></h3>
-            <div id="k2Form"></div>
-            <details class="k2grp" open>
-              <summary>⑤ JOB 번호 → 실행할 프로그램 <small>PLC 가 보낸 JOB_CODE 에 따라 이 프로그램을 실행 · 제한시간 0 = 미측정(검사 안 함)</small></summary>
-              <table class="list mono" id="k2Jobs"></table>
-            </details>
-            <div class="row wrap">
-              <button class="btn" id="k2Check">주소 검사</button>
-              <button class="btn run" id="k2Save">저장</button>
-              <button class="btn" id="k2Default">ST 기본값 (ST2=래더 담당 주소)</button>
-              <button class="btn" id="k2Export" title="저장된 설정·교시점·JOB 프로그램으로 Studio 없이 PLC 쪽 PC 에서 도는 폴더를 만듭니다 (exports 폴더)">단독 실행 스크립트 Export</button>
-            </div>
-            <p class="note">주소 기본값은 팀 주소표 확정 전 <b>임시</b>입니다. ST2 = 래더 담당 'ST2 로컬 임시 주소'(JOB D1040~D1048, CHECK D1060~D1074). 빈칸인 신호는 쓰지 않습니다.
-              JOB에는 ACK가 없습니다: DONE 확인 → PLC가 JOB_REQ OFF → DONE OFF(·Echo 0) → READY. 오류는 자동 재시도하지 않고 JOB_REQ OFF 후 JOB_RESET ↑ (JOB_RESET 주소가 없으면 REQ OFF만으로) 해제합니다.</p>
+            <table class="list mono" id="k2Tbl"></table>
+            <div id="k2ChkBox" style="margin-top:8px"></div>
           </div>
           <div>
-            <h3>최근 이벤트</h3>
-            <table class="list mono small" id="k2Hist"></table>
+            <h3>최근 이벤트 <small>선택 로봇</small></h3>
+            <div class="k2hist-box"><table class="list mono small" id="k2Hist"></table></div>
             <p class="note" id="k2VplcNote"></p>
           </div>
         </div>
+        <details class="plchelp" data-keep="plc.help.k2role"><summary>K2 JOB 핸드셰이크가 하는 일</summary>
+          <p class="note"><b>역할:</b> PLC 래더와 REQ·READY·BUSY·DONE·Echo 로 주고받으며 JOB_CODE 에 연결된 프로그램을 실행합니다 (래더가 있을 때 정식 방식, Contract v1.4 JOB_REQ / JOB_CODE / Echo).
+            이걸 쓰는 동안에는 신호 매핑·신호 이름 '동작'으로 같은 로봇에 실행을 걸지 마세요 - 겹치면 위에 경고가 뜹니다.</p>
+        </details>
       </div>
+
+      <!-- 2. K2 설정 (선택 로봇) -->
+      <details class="panel plcsec" data-keep="plc.sec.k2" open>
+        <summary><h3>② K2 JOB 설정 <small>선택 로봇 <b id="k2Rid"></b> · 칸 위에 마우스를 올리면 설명 · 빈칸 = 미사용(읽지도 쓰지도 않음)</small></h3></summary>
+        <div class="row wrap plc-btnbar">
+          <button class="btn run" id="k2Save">저장</button>
+          <button class="btn" id="k2Check">주소 검사</button>
+          <button class="btn" id="k2Default">ST 기본값 (ST2=래더 담당 주소)</button>
+          <button class="btn" id="k2Export" title="저장된 설정·교시점·JOB 프로그램으로 Studio 없이 PLC 쪽 PC 에서 도는 폴더를 만듭니다 (exports 폴더)">단독 실행 스크립트 Export</button>
+          <span class="dim small">바꾼 칸은 [저장]을 눌러야 적용됩니다 (CHECK 판정 방식만 고르면 바로 적용)</span>
+        </div>
+        <div id="k2Form"></div>
+        <details class="k2grp" data-keep="plc.k2.jobs" open>
+          <summary>JOB 번호 → 실행할 프로그램 <small>PLC 가 보낸 JOB_CODE 에 따라 이 프로그램을 실행 · 제한시간 0 = 미측정(검사 안 함)</small></summary>
+          <table class="list mono" id="k2Jobs"></table>
+        </details>
+        <details class="plchelp" data-keep="plc.help.k2addr"><summary>주소 기본값 · 오류 해제 규칙</summary>
+          <p class="note">주소 기본값은 팀 주소표 확정 전 <b>임시</b>입니다. ST2 = 래더 담당 'ST2 로컬 임시 주소'(JOB D1040~D1048, CHECK D1060~D1074). 빈칸인 신호는 쓰지 않습니다.
+            JOB에는 ACK가 없습니다: DONE 확인 → PLC가 JOB_REQ OFF → DONE OFF(·Echo 0) → READY. 오류는 자동 재시도하지 않고 JOB_REQ OFF 후 JOB_RESET ↑ (JOB_RESET 주소가 없으면 REQ OFF만으로) 해제합니다.</p>
+        </details>
+      </details>
+
+      <!-- 3. 디바이스 테스트 · 신호 실시간 값 -->
+      <details class="panel plcsec" data-keep="plc.sec.test" open>
+        <summary><h3>③ 디바이스 읽기·쓰기 · 신호 실시간 값 <small>주소 하나를 직접 읽고 쓰기 (다른 PLC 는 이름:주소, 예 MAIN:D100)</small></h3></summary>
+        <div class="grid2">
+          <div>
+            <h3>디바이스 테스트</h3>
+            <div class="row">
+              <input id="plcDev" placeholder="M100 / MAIN:D100" style="width:140px">
+              <input id="plcVal" placeholder="값" style="width:70px">
+              <button class="btn" id="plcRead">읽기</button>
+              <button class="btn" id="plcWrite">쓰기</button>
+            </div>
+            <div class="mono" id="plcTestOut"></div>
+          </div>
+          <div>
+            <h3>신호 실시간 값</h3>
+            <table class="list mono" id="sigLive"></table>
+          </div>
+        </div>
+      </details>
+
+      <!-- 4. PLC 연결 설정 (한 번 정하면 잘 안 바꿈) -->
+      <details class="panel plcsec" data-keep="plc.sec.conn">
+        <summary><h3>④ PLC 연결 설정 <small>기본 PLC(내 스테이션) · 같이 감시할 PLC 목록 · 신호 감시 켜기</small></h3></summary>
+        <div class="grid2">
+          <div>
+            <h3>기본 PLC 연결 <small>내 스테이션 PLC · 이름 없이 쓰는 디바이스(M100)는 이 PLC</small></h3>
+            <div class="plc-state" id="plcState"><span class="lamp"></span><div><b>확인 중…</b></div></div>
+            <div class="form" id="plcForm"></div>
+            <div class="row wrap">
+              <button class="btn" id="plcSave">저장</button>
+              <button class="btn" id="plcConn">연결</button>
+              <button class="btn" id="plcDisc">해제</button>
+            </div>
+            <div class="row">
+              <label class="chk"><input type="checkbox" id="routerOn"> 신호 감시 사용 (DI/PLC → 동작)</label>
+            </div>
+            <details class="plchelp" data-keep="plc.help.gx"><summary>GX Works2 쪽 설정</summary>
+              <p class="note">GX Works2: 내장 이더넷 포트 설정 → 오픈 설정에 TCP / MC 프로토콜 / 포트번호 등록,
+                통신 데이터 코드(바이너리/ASCII)를 여기와 동일하게, 쓰기 사용 시 'RUN 중 쓰기 허가'.</p>
+            </details>
+          </div>
+          <div>
+            <h3>PLC 목록 <small>여러 PLC 에 동시에 연결해 신호를 같이 감시 · 다른 PLC 디바이스는 <b>이름:주소</b> (예 MAIN:D100)</small></h3>
+            <table class="list mono small" id="plcsTbl"></table>
+            <div class="row wrap">
+              <button class="btn" id="plcsAdd">+ PLC 추가</button>
+              <button class="btn run" id="plcsSave">목록 저장</button>
+            </div>
+            <details class="plchelp" data-keep="plc.help.share"><summary>다른 프로그램이 쓰는 PLC 를 추가할 때 주의</summary>
+              <p class="note"><b>다른 프로그램이 쓰는 PLC</b>(예: MAIN 게이트웨이가 붙어 있는 192.168.3.10)는 MC 포트가 보통 동시 접속 1개라
+                같은 포트로 붙으면 둘 중 하나가 끊깁니다. 그 PLC 담당자에게 GX Works 오픈 설정에 <b>MC 포트를 하나 더</b>(TCP / MC 프로토콜 / 예 5011)
+                열어 달라고 하고, 그 포트로 등록하세요.<br>
+                추가 PLC 는 기본 <b>읽기만</b> 합니다. '쓰기'를 켜면 Studio 가 그 PLC 에 씁니다 → 쓰는 주소가 그 PLC 래더·다른 프로그램과
+                <b>겹치지 않는지</b> 담당자와 먼저 확인하세요.</p>
+            </details>
+          </div>
+        </div>
+      </details>
+
+      <!-- 5. 찾기 도구 (처음 설정할 때만) -->
+      <details class="panel plcsec" data-keep="plc.sec.find">
+        <summary><h3>⑤ PLC·포트 찾기 도구 <small>IP 나 MC 포트를 모를 때만 · 처음 설정할 때</small></h3></summary>
+        <div class="grid2">
+          <div>
+            <h3>네트워크에서 PLC 찾기 <small>IP를 몰라도 이 PC와 같은 대역에서 미쓰비시 PLC를 찾습니다</small></h3>
+            <div class="row wrap">
+              <input id="discRange" placeholder="192.168.3.0/24" style="width:260px" title="쉼표로 여러 개: 192.168.3.0/24, 192.168.0.10-50">
+              <button class="btn run" id="discBtn">PLC 찾기</button>
+              <span class="dim small" id="discLocal"></span>
+            </div>
+            <div class="scan-sum mono small" id="discSum"></div>
+            <table class="list mono" id="discTbl"></table>
+            <details class="plchelp" data-keep="plc.help.disc"><summary>결과 읽는 법 · MC 응답이 없을 때</summary>
+              <p class="note">5007 열림 = GX Works2 접속 포트 → 미쓰비시 CPU로 추정. <b>MC 응답</b>이 있어야 Studio가 연결할 수 있습니다.
+                PLC는 보이는데 MC 응답이 없으면: GX Works2 → PLC 파라미터 → 내장 이더넷 포트 → 오픈 설정에 TCP / MC 프로토콜 / 포트 5000 추가 → PLC에 쓰기 → 리셋.
+                로봇 IP와 이 PC에는 MC 시험을 보내지 않습니다. 약 5~15초 걸립니다.</p>
+            </details>
+          </div>
+          <div>
+            <h3>열린 포트 탐색 <small>PLC 하나의 열린 포트를 찾고 MC 프로토콜 여부까지 확인</small></h3>
+            <div class="row">
+              <input id="scanIp" placeholder="PLC IP" style="width:140px">
+              <button class="btn run" id="scanBtn">탐색</button>
+              <span class="dim small" id="scanCount"></span>
+            </div>
+            <div class="chips" id="scanChips"></div>
+            <div class="row wrap">
+              <input id="scanAdd" placeholder="추가: 5000-5010 또는 6000" style="width:200px">
+              <button class="btn" id="scanAddBtn">+ 추가</button>
+              <button class="btn" id="scanAddCfg" title="위 연결 설정의 포트 번호를 목록에 추가">설정 포트 추가</button>
+              <button class="btn" id="scanReset">기본값</button>
+              <button class="btn" id="scanClear">비우기</button>
+            </div>
+            <div class="scan-sum mono small" id="scanSum"></div>
+            <table class="list mono" id="scanTbl"></table>
+            <details class="plchelp" data-keep="plc.help.scan"><summary>탐색 범위 · '응답없음'이 정상인 포트</summary>
+              <p class="note">최대 3000개. 현재 연결 중인 포트는 건너뜁니다. 다른 프로그램이 이미 접속 중인 MC 포트는 '응답없음'으로 보일 수 있습니다.
+                Q 시리즈 내장 이더넷의 <b>5006/5007</b>은 GX Works2(MELSOFT) 접속용이라 MC 응답이 없는 게 정상입니다.</p>
+            </details>
+          </div>
+        </div>
+      </details>
     </section>
 
     <!-- 라인 통합 HMI: ST1·ST2·ST3 HMI 화면을 한 곳에 (다른 PC는 브라우저로 :8100) -->

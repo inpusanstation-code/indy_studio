@@ -183,6 +183,12 @@ class K2JobConfig:
     # 파워팩 색 (JOB 200 사전조립, 2026-12-15): 1 흰색 / 2 검정 / 3 파랑 → 움직임 순서 JOB200_PACK_<색>
     pack_color_word: str = ""    # word, 선택: PLC 가 JOB 200 요청 때 색 번호를 쓰는 주소. 비우거나 0 이면 pack_color
     pack_color: int = 1          # PLC 값이 없을 때 쓸 색 (Studio 에서 고름)
+    # 색별 지그 3개 (2026-12-17 래더 담당 요청). off = 예전 방식 (JOB 200 이 Studio 색으로 조립, 201 은 그 팩 투입)
+    #   on = Studio 가 지그 3개(흰·검정·파랑) 상태를 기억: 200 은 빈 지그 하나를 골라 조립,
+    #        201·203 은 탱크 색(PLC 색 워드 → 도착 검사 카메라 → 기본 색) 지그에 팩 있으면 투입, 없으면 그 색 조립 → 투입
+    jig_mode: str = "off"
+    jig_full_word: str = ""      # word 0/1 (→PLC): 1 = 빈 지그 없음 → PLC 가 JOB 200 을 안 보냄. ST2 D1049
+    jig_state_word: str = ""     # word (→PLC), 선택: bit0~2 팩 있음(흰·검·파), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1050
     # 슬라이드 끝 센서(신호 이름 SLIDE_END, R2 DI3)가 안 잡힐 때 (2026-12-15 Dan):
     #   stop   = 지금처럼 정해진 시간 기다리고 없으면 멈춤 (JOB 오류)
     #   retry  = JOB 201·203 에서 한 번 더 '사전조립+투입'(JOB203_REWORK_<색>), 그래도 없으면 멈춤 + MAIN 알림 + 로그
@@ -243,7 +249,8 @@ K2_ST2_ADDR = dict(
     check_enabled=True, vsn_req="D1060", vsn_cycle_id="D1061", vsn_recovery_seq="D1062",
     vsn_check_id="D1063", vsn_attempt="D1064", vsn_ack="D1065",
     vsn_ready="D1069", vsn_done="D1070", vsn_echo_cycle_id="D1071", vsn_echo_check_id="D1072",
-    vsn_echo_attempt="D1073", vsn_result="D1074", check_mode="manual")
+    vsn_echo_attempt="D1073", vsn_result="D1074", check_mode="manual",
+    jig_full_word="D1049", jig_state_word="D1050")
 
 # (백업) MAIN/ST1 표준 배치 안 (K2-Smart-Factory stations/st1/docs/PLC10_임시매핑표.md). 래더 담당과 협의 후 옮길 때 사용.
 #   PLC → 앱 D7080 JOB_REQ, D7081 CYCLE_ID, D7082 JOB_CODE, D7083 JOB_RESET

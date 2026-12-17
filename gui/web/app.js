@@ -966,7 +966,8 @@ const K2_ST2_ADDR = { job_req: "D1040", cycle_id: "D1041", cycle_id_words: 1, jo
   job_reason_code: "", echo_cycle_id: "D1047", echo_job_code: "D1048", robot_clear: "", heartbeat: "", echo_clear_on_idle: true,
   check_enabled: true, check_mode: "manual", vsn_req: "D1060", vsn_cycle_id: "D1061", vsn_recovery_seq: "D1062",
   vsn_check_id: "D1063", vsn_attempt: "D1064", vsn_ack: "D1065", vsn_ready: "D1069", vsn_done: "D1070",
-  vsn_echo_cycle_id: "D1071", vsn_echo_check_id: "D1072", vsn_echo_attempt: "D1073", vsn_result: "D1074" };
+  vsn_echo_cycle_id: "D1071", vsn_echo_check_id: "D1072", vsn_echo_attempt: "D1073", vsn_result: "D1074",
+  jig_full_word: "D1049", jig_state_word: "D1050" };
 function k2Default(rid) {
   const st = { R1: "ST1", R2: "ST2", R3: "ST3" }[rid], b = Number(st[2]) * 100, jobs = K2_JOBS[st];
   if (st === "ST2") return { enabled: false, station: st, ...K2_ST2_ADDR, home_tol_deg: 2.0,
@@ -985,6 +986,8 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
   ["job_code", "JOB 번호", "값", "200 파워팩 사전조립 / 201 탱크 투입 / 202 덮개 → 아래 ⑤ 표의 프로그램 실행"],
   ["job_reset", "오류 리셋", "신호 0/1", "오류 해제 신호. 비우면 PLC 가 REQ 를 0 으로 내리면 해제"],
   ["pack_color_word", "제품 색", "값", "JOB 200·201·202 때 읽음: 1 흰색 / 2 검정 / 3 파랑 → 순서 JOB200_PACK_색 / JOB201_TANK_INSERT_색 / JOB202_COVER_색. 비우거나 0 이면 아래 '기본 색'"],
+  ["jig_mode", "색별 지그 3개", [["off", "끔 (예전: 200 은 Studio 색으로 조립, 201 은 그 팩 투입)"], ["on", "켬 (지그 3개 상태 기억, 지그 full 을 PLC 에 줌)"]],
+    "켬: 200 = 빈 지그 하나(흰→검→파 순)에 조립. 201·203 = 탱크 색(PLC 색 값 → 도착 검사 카메라 → 아래 기본 색) 지그에 팩 있으면 바로 투입, 없으면 그 색 먼저 조립하고 투입. 지그 상태는 아래 실시간 칸에서 고침"],
   ["pack_color", "제품 색 (Studio에서 고름)", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200 이 이 색으로 쌓음. 201·202·203 은 마지막 200 이 쌓은 색을 따라감 (중간에 바꿔도 포켓의 팩과 안 섞임)"],
   ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["ignore", "센서 무시하고 계속"]],
     "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
@@ -997,7 +1000,9 @@ const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 
   ["job_error", "오류", "신호 0/1", "1 = JOB 실패 (래더에 없으면 비움)"],
   ["job_reason_code", "오류 코드", "값", "실패 원인 번호 (4001 시간초과 등)"],
   ["echo_cycle_id", "사이클 번호 Echo", "값", "받은 사이클 번호를 그대로 돌려줌 (요청 받자마자)"],
-  ["echo_job_code", "JOB 번호 Echo", "값", "받은 JOB 번호를 그대로 돌려줌"]];
+  ["echo_job_code", "JOB 번호 Echo", "값", "받은 JOB 번호를 그대로 돌려줌"],
+  ["jig_full_word", "지그 full", "신호 0/1", "색별 지그 켬일 때: 1 = 빈 지그 없음 (PLC 가 JOB 200 을 안 보냄). ST2 D1049"],
+  ["jig_state_word", "지그 상태", "값", "bit0~2 팩 있음(흰·검정·파랑), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1050"]];
 const K2_OPT = [["robot_clear", "로봇 비켜남", "신호 0/1", "1 = 프로그램 없이 HOME 자세로 정지 (팔레트 이동 허가용)"],
   ["heartbeat", "생존 신호", "신호 0/1", "1초마다 0/1 반전 (앱이 살아 있음)"]];
 const K2_IN_CHK = [["vsn_req", "검사 요청", "신호 0/1", "PLC 가 1로 올리면 Camera 1 판정 요청"],
@@ -1106,6 +1111,20 @@ function renderK2Live() {
     <div class="row wrap"><b style="color:${ck.state === "JUDGING" ? "var(--warn)" : ck.state === "IDLE" ? "var(--ok)" : "var(--acc)"}">${esc(ck.state)}</b>
     <span class="mono">REQ ${ck.req} · ACK ${ck.ack} · CYCLE_ID ${ck.cycle_id || "-"} · CHECK_ID ${ck.check_id || "-"} · ATTEMPT ${ck.attempt || "-"} · 결과 ${ck.result ? ck.result + " " + esc(ck.result_name) : "-"}${ck.elapsed_s ? " · " + ck.elapsed_s + "s" : ""}</span>
     ${ck.state === "JUDGING" && ["manual", "vision"].includes(kc.check_mode || "manual") ? `${kc.check_mode === "vision" ? `<span class="small">${esc(ck.detail)}</span>` : ""}` + `<button class="btn run" data-chk="1">PASS</button><button class="btn" data-chk="2">NG</button><button class="btn" data-chk="4" title="ST1에서 조립불량으로 넘어온 제품 - PLC30 D1074=4, 공정 밖으로 배출">조립불량 NG</button><button class="btn" data-chk="3">ERROR (판정 불가)</button>` : ""}</div>` : "";
+  if (cc.jig_mode && cc.jig) {
+    const JN = { empty: "빔", full: "팩 있음", check: "확인 필요", build: "조립 중", use: "꺼내는 중" }, JC = { empty: "var(--dim)", full: "var(--ok)", check: "var(--err)", build: "var(--acc)", use: "var(--acc)" };
+    const one = (en, ko) => { const st = cc.jig[en]; const busy = st === "build" || st === "use";
+      return `<label style="margin-right:14px">${ko} <b style="color:${JC[st] || "var(--dim)"}">${JN[st] || esc(st)}</b>
+        ${busy ? "" : `<button class="btn" data-jig="${en}" data-st="full" title="지그를 눈으로 보고 누르세요">팩 있음</button><button class="btn" data-jig="${en}" data-st="empty" title="지그를 눈으로 보고 누르세요">빔</button>`}</label>`; };
+    const t = cc.tank;
+    $("#k2ChkBox").insertAdjacentHTML("beforeend", `<h3>색별 지그 <small>${esc(S.rid)} · 지그 full ${cc.jig_full ? "<b style='color:var(--warn)'>1 (200 안 옴)</b>" : "0"}</small></h3>
+      <div class="row wrap">${one("WHITE", "흰색")}${one("BLACK", "검정")}${one("BLUE", "파랑")}
+      <span class="small">마지막 도착 검사 탱크 색: ${t ? `${esc(t.name)} (CYCLE ${t.cycle})` : "-"}</span></div>`);
+    $$("#k2ChkBox [data-jig]").forEach(b => b.onclick = async () => {
+      const ko = { WHITE: "흰색", BLACK: "검정", BLUE: "파랑" }[b.dataset.jig];
+      if (!confirm(`지그 ${ko} 를 '${b.dataset.st === "full" ? "팩 있음" : "빔"}' 으로 바꿉니다. 실제 지그를 눈으로 확인했나요?\n(빈 지그로 잘못 두면 팩 위에 또 쌓습니다)`)) return;
+      const r = await call("k2_jig", S.rid, b.dataset.jig, b.dataset.st); toast(r.msg, r.ok ? "ok" : "err"); });
+  }
   $$("#k2ChkBox [data-chk]").forEach(b => b.onclick = async () => { const r = await call("k2_check_result", S.rid, Number(b.dataset.chk)); toast(r.msg, r.ok ? "ok" : "err"); });
   const h = cc.history || [];
   $("#k2Hist").innerHTML = "<tr><th>시각</th><th>이벤트</th><th>내용</th></tr>" + h.slice().reverse().map(e => `<tr><td>${e.t}</td><td>${e.ev}</td><td>${esc(e.msg)}</td></tr>`).join("");

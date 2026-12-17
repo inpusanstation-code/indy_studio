@@ -52,6 +52,8 @@ function visGuideFill() {
   if (document.activeElement !== $("#vgHole")) $("#vgHole").innerHTML = opts(c.guide_hole);
   VG_NUM.forEach(k => { const el = $(`#vg_${k}`); if (el && document.activeElement !== el) el.value = c[k]; });
   $("#vg_guide_rot_on").checked = c.guide_rot_on !== false;
+  $("#vg_guide_rot3").checked = c.guide_rot3 !== false;
+  if ($("#vg_guide_method") && document.activeElement !== $("#vg_guide_method")) $("#vg_guide_method").value = c.guide_method || "tpl";
   const cal = c.guide_cal;
   $("#vgCalMsg").innerHTML = cal ? `됨: <b>${cal.px_per_mm || "?"} 픽셀/mm</b>, 회전 비 ${cal.kth} · ${esc((cal.at || "").replace("T", " "))} ${esc(cal.rid || "")}`
     : `<span class="dim">아직 안 함</span>`;
@@ -183,6 +185,13 @@ function buildVision() {
   $("#vgHole").onchange = () => vgSave({ guide_hole: $("#vgHole").value });
   $("#vgSave").onclick = () => { const d = {}; VG_NUM.forEach(k => d[k] = Number($(`#vg_${k}`).value)); d.guide_rot_on = $("#vg_guide_rot_on").checked; vgSave(d); };
   $("#vg_guide_rot_on").onchange = () => vgSave({ guide_rot_on: $("#vg_guide_rot_on").checked });
+  $("#vg_guide_rot3").onchange = () => vgSave({ guide_rot3: $("#vg_guide_rot3").checked });
+  $("#vg_guide_method").onchange = () => vgSave({ guide_method: $("#vg_guide_method").value });
+  $("#vgInsOk").onclick = () => visInsertMark(true);
+  $("#segTrain").onclick = async () => { const r = await act("vision_seg_train", Number($("#segEpochs").value) || 15, $("#segBase").value); if (r.ok) setTimeout(segTrainState, 1500); };
+  $("#segTrainStop").onclick = async () => { await act("vision_seg_train_stop"); segTrainState(); };
+  document.querySelectorAll('#visTabs button[data-vt="train"]').forEach(b => b.addEventListener("click", () => setTimeout(segTrainState, 100)));
+  $("#vgInsNg").onclick = () => visInsertMark(false);
   $("#vgMeasure").onclick = async () => { const r = await call("vision_guide_measure"); if (!r.ok) return toast(r.msg, "err"); VIS.st.guide_last = r.m; visGuideMsg(r.m); visGuideFill(); visDraw(); if ($("#visGpBox").open) visGuidePhotos(); };
   $("#vgCal").onclick = async () => {
     if (!confirm(`${S.rid} 로봇이 지금 자리에서 X·Y 로 몇 mm, 툴을 몇 ° 를 느리게(속도 ${$("#vg_guide_vel").value}%) 움직였다가 제자리로 돌아옵니다.\n` +
@@ -425,6 +434,73 @@ async function visOpen() {
     await new Promise(ok => setTimeout(ok, 120));
   }
 }
+async function visInsert(r) {                     // 12/17 방금 넣기 결과 [잘 들어감]/[안 들어감]
+  const box = $("#vgIns"); if (!box) return;
+  const il = r.cam === "work" && r.insert_last;
+  box.hidden = !il;
+  if (!il) return;
+  const lab = il.label === "ok" ? "✓ 잘 들어감" : il.label === "ng" ? "✗ 안 들어감" : "결과를 눌러 주세요";
+  $("#vgInsInfo").textContent = `${il.time} · ${il.tag || ""} · ${il.combo || "색 모름"} · YOLO 기록 ${il.n}개 · ${lab}`;
+  $("#vgInsOk").disabled = il.label === "ok"; $("#vgInsNg").disabled = il.label === "ng";
+  if (il.stamp !== VIS.insKey) {
+    VIS.insKey = il.stamp; $("#vgInsMsg").textContent = "";
+    const q = await call("vision_insert_img", il.stamp); if (q.ok && q.img) $("#vgInsImg").src = q.img;
+  }
+}
+async function visInsertMark(ok) {
+  const il = VIS.st && VIS.st.insert_last; if (!il) return;
+  const r = await act("vision_insert_mark", il.stamp, ok);
+  if (r.ok) { VIS.st.insert_last = r.insert_last; $("#vgInsMsg").textContent = r.msg; visInsert(VIS.st); }
+}
+function segCountTable(c) {                       // 팩 색 × 탱크 색 표. 칸 색: 회색 = 모으는 중, 노랑 = 절반 넘음, 초록 = 학습할 때 됨
+  const COL = [["white", "흰"], ["black", "검정"], ["blue", "파랑"]], OK_GOAL = 20, NG_GOAL = 10;
+  const ST = { ready: ["#14301c", "#3fb950", "✔ 학습할 때 됨"], half: ["#2e2810", "#d29922", "절반 넘음"], low: ["#161b22", "#6e7681", "모으는 중"] };
+  const bar = (n, goal, col) => `<div style="height:6px;background:#2a3440;border-radius:3px;margin:2px 0 4px"><div style="height:6px;width:${Math.min(100, n / goal * 100)}%;background:${col};border-radius:3px"></div></div>`;
+  let ready = 0, h = `<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><tr><th style="padding:4px 8px;text-align:left" class="dim">팩 ＼ 탱크</th>` +
+    COL.map(([, t]) => `<th style="padding:4px 10px;min-width:120px">${t} 탱크</th>`).join("") + "</tr>";
+  for (const [pk, pt] of COL) {
+    h += `<tr><th style="padding:4px 8px;text-align:left">${pt} 팩</th>`;
+    for (const [tk] of COL) {
+      const v = c[`${pk}/${tk}`] || { ok: 0, ng: 0 };
+      const k = v.ok >= OK_GOAL ? "ready" : v.ok >= OK_GOAL / 2 ? "half" : "low", [bg, fg, label] = ST[k];
+      ready += k === "ready";
+      h += `<td style="padding:6px 10px;border:2px solid ${fg};background:${bg}">` +
+        `<div style="color:${fg};font-weight:bold;font-size:12px">${label}</div>` +
+        `<b style="font-size:15px">잘 ${v.ok}</b><span class="dim">/${OK_GOAL}</span>${bar(v.ok, OK_GOAL, fg)}` +
+        `<span>안 ${v.ng}</span><span class="dim">/${NG_GOAL}</span>${bar(v.ng, NG_GOAL, fg)}</td>`;
+    }
+    h += "</tr>";
+  }
+  h += "</table>";
+  const unk = c["색 모름"];
+  const head = ready ? `<div style="padding:6px 10px;border-radius:6px;background:#14301c;color:#3fb950;font-weight:bold">✔ ${ready}개 조합이 학습할 때가 됐습니다 · 라인을 안 돌릴 때 [넣기 보정 학습 시작]</div>`
+    : `<div style="padding:6px 10px;border-radius:6px;background:#161b22;color:#8b949e">아직 학습할 때가 된 조합이 없습니다 (칸이 초록이 되면 학습)</div>`;
+  $("#segTrain") && $("#segTrain").classList.toggle("run", !!ready);
+  return head + h + `<div class="small dim">회색 = 모으는 중 · <span style="color:#d29922">노랑 = 잘 들어감 절반(10) 넘음</span> · <span style="color:#3fb950">초록 = 잘 ${OK_GOAL} 모임, 학습할 때 (안 들어감은 나중 성공 판정용이라 학습 조건 아님)</span>${unk ? ` · 색 모름 잘 ${unk.ok}·안 ${unk.ng} (예전 기록, 학습에는 씀)` : ""}</div>`;
+}
+async function segTrainState() {                  // 12/17 넣기 보정(YOLO-seg) 학습
+  const box = $("#segTrainBox"); if (!box || box.offsetParent === null) return;
+  const r = await call("vision_seg_train_state"); if (!r.ok) return;
+  const sel = $("#segBase");
+  if (!sel.options.length) r.models.forEach(([v, t]) => sel.add(new Option(t, v)));
+  const c = r.counts || {}, ks = Object.keys(c).sort();
+  $("#segCounts").innerHTML = segCountTable(c);
+  const e = r.model_eval;
+  $("#segModel").textContent = `지금 모델: ${r.model_from}` + (e ? ` · 정답 세트 오차 중앙 ${e.median_mm} mm / 90% ${e.p90_mm} mm (바꾸기 전 ${e.before.median_mm} / ${e.before.p90_mm})` : "");
+  $("#segTrainLog").textContent = r.log || "";
+  const pg = r.progress || {};                     // 학습 진행 게이지
+  $("#segProg").hidden = pg.pct === undefined;
+  if (pg.pct !== undefined) {
+    const fin = pg.pct >= 100, good = fin && /바꿈/.test(pg.result || "");
+    $("#segProgBar").style.width = pg.pct + "%";
+    $("#segProgBar").style.background = fin ? (good ? "#3fb950" : "#8b949e") : "#2f81f7";
+    $("#segProgPct").textContent = pg.pct + "%";
+    $("#segProgStage").textContent = fin ? pg.result : (r.running ? "학습 중 · " : "멈춤 · ") + pg.stage;
+    $("#segProgEta").textContent = !fin && pg.eta_min !== undefined ? `남은 시간 약 ${pg.eta_min}분` : "";
+  }
+  $("#segTrain").disabled = r.running; $("#segTrainStop").disabled = !r.running;
+  if (r.running) setTimeout(segTrainState, 5000);
+}
 async function visState() {
   const r = await call("vision_state");
   if (!r.ok) return;
@@ -432,6 +508,7 @@ async function visState() {
   $$("#visCamSel [data-vc]").forEach(x => x.classList.toggle("on", x.dataset.vc === (r.cam || "main")));
   visGuideFill();
   if (r.cam === "work" && r.guide_last && r.guide_last.time !== VIS.vgKey) { VIS.vgKey = r.guide_last.time; visGuideMsg(r.guide_last); }
+  visInsert(r);
   const editing = document.activeElement && document.activeElement.closest("#visRois");
   if (!VIS.drag && !VIS.edit && !editing && JSON.stringify(VIS.rois) !== JSON.stringify(r.cfg.rois)) { VIS.rois = r.cfg.rois; visRoiTable(); visDraw(); }
   $("#visPower").textContent = r.running ? "카메라 끄기" : "카메라 켜기";

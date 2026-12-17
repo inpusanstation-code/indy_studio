@@ -28,12 +28,19 @@ DEFAULTS = {"guide_part": "", "guide_hole": "", "guide_search_px": 120, "guide_r
             "guide_cal_mm": 4.0, "guide_cal_deg": 4.0, "guide_cal": None, "guide_rot_on": True,
             "guide_meas_mm": 0.0, "guide_ref_mm": -1.0, "guide_down_vel": 40,
             "guide_ref_taught": False,
-            "guide_verify_mm": 1.5, "guide_verify_deg": 2.0}   # 처음 잰 보정량이 이보다 작으면 옮긴 뒤 다시 재지 않고 바로 넣음 (0 = 항상 다시 잼)   # 정답 사진을 '실제로 홈에 넣은 자리에서 들어 올려' 찍었나 (그러면 자동 설정이 안 바꿈)   # guide_ref_mm: 정답 사진을 잡은 재는 높이 (-1 = 모름, 예전 것)       # 재는 높이: 놓는 점에서 진입 방향으로 이 mm (0 = 진입 지점 그대로). 진입 지점에서 여기까지 천천히 내려와 잼
+            "guide_verify_mm": 1.5, "guide_verify_deg": 2.0, "guide_method": "tpl",
+            "guide_rot3": True, "guide_rot_dead": 1.0, "guide_rot_step": 3.0}   # 12/17 회전: 3장 중간값 · 이보다 작으면 안 돌림 · 한 번에 최대 (가장 낮은 높이에서 다시 확인)
+   # 처음 잰 보정량이 이보다 작으면 옮긴 뒤 다시 재지 않고 바로 넣음 (0 = 항상 다시 잼)   # 정답 사진을 '실제로 홈에 넣은 자리에서 들어 올려' 찍었나 (그러면 자동 설정이 안 바꿈)   # guide_ref_mm: 정답 사진을 잡은 재는 높이 (-1 = 모름, 예전 것)       # 재는 높이: 놓는 점에서 진입 방향으로 이 mm (0 = 진입 지점 그대로). 진입 지점에서 여기까지 천천히 내려와 잼
 RANGE = {"guide_search_px": (20, 400), "guide_rot_deg": (0, 45), "guide_max_mm": (0.5, 30), "guide_max_deg": (0, 30),
          "guide_tol_mm": (0.1, 5), "guide_tol_deg": (0.1, 5), "guide_iters": (1, 5), "guide_vel": (1, 30),
          "guide_settle_s": (0, 3), "guide_min_score": (0.2, 0.95), "guide_cal_mm": (1, 10), "guide_cal_deg": (1, 10),
          "guide_meas_mm": (0, 300), "guide_ref_mm": (-1, 300), "guide_down_vel": (5, 60),
-         "guide_verify_mm": (0, 5), "guide_verify_deg": (0, 5)}
+         "guide_verify_mm": (0, 5), "guide_verify_deg": (0, 5),
+         "guide_rot_dead": (0, 5), "guide_rot_step": (0.5, 10)}
+
+
+# 재는 방법: tpl = 템플릿(정답 사진과 비교, 지금 방식) · both = 둘 다 재서 기록만, 움직임은 템플릿대로 · seg = YOLO-seg 로 (못 찾으면 템플릿)
+METHODS = ("tpl", "both", "seg")
 
 
 def norm(c: dict, roi_names) -> dict:
@@ -42,7 +49,9 @@ def norm(c: dict, roi_names) -> dict:
     for k in ("guide_part", "guide_hole"):
         c[k] = c.get(k) if c.get(k) in roi_names else ""
     c["guide_rot_on"] = bool(c.get("guide_rot_on", True))
+    c["guide_rot3"] = bool(c.get("guide_rot3", True))
     c["guide_ref_taught"] = bool(c.get("guide_ref_taught", False))
+    c["guide_method"] = c.get("guide_method") if c.get("guide_method") in METHODS else "tpl"
     cal = c.get("guide_cal")
     try:
         if cal:
@@ -232,6 +241,8 @@ STEP_MAX_MM = 3.0             # 내려가며 한 번에 고칠 수 있는 양. �
 STEP_VEL = 10
 STEP_OK_MM = 1.0       # 35·20 mm 에서 이만큼 안이면 그대로 넣음 (팩이 홈 벽에 닿아 더 안 움직일 때)                 # 내려가며 재는 사이 속도 %
 TONE_DIFF_MAX = 70.0      # 파워팩(부품 네모)·탱크(홈 네모 둘레) 평균 색이 정답 사진과 이만큼 넘게 다르면 다른 색 (같은 색 0~25, 흰/검정·파랑/검정 100 넘음)
+SEG_POS_MM = 1.0           # 35·20 mm 에서 템플릿·YOLO 위치가 이만큼 넘게 엇갈리면 YOLO 로 (12/17)
+SEG_DEG_PER_DEG = 0.45      # YOLO-seg 회전 읽기: 로봇을 1° 돌리면 약 0.44° 로 읽힘 (12/16~17 로그 39번 비교)
 FIRST_SETTLE_S = 1.2       # 첫 재기 전 기다림: 빠르게 와서 바로 재면 흡착 컵에서 부품이 아직 흔들림 (자동 설정은 1.5초 기다림)
 
 
@@ -263,6 +274,57 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
         raise GuideError("놓는 위치 보정: 로봇 현재 위치를 못 읽음")
     tot = [0.0, 0.0, 0.0]
     m = {}
+    if hasattr(vision, "seg_run_start"):
+        vision.seg_run_start()
+    _meas0 = vision.guide_measure
+
+    def _gm(**kw):                                # 12/17: 잴 때 그때까지 옮긴 양도 남김 (넣기 결과로 YOLO-seg 기준값 보정)
+        vision.guide_tot = list(tot)
+        return _meas0(**kw)
+
+    rot3 = bool(cfg.get("guide_rot_on", True) and cfg.get("guide_rot3", True) and cal.get("rot", True))
+    dead, rstep = float(cfg.get("guide_rot_dead", 1.0)), float(cfg.get("guide_rot_step", 3.0))
+
+    def _med3(m1, **kw):
+        """12/17: 한 장의 회전 읽기는 ±1.5° 흔들림(부품도 흡착에서 살짝 흔들림) → 2장 더 찍어 X·Y·회전 각각 중간값"""
+        ms = [m1]
+        for _ in range(2):
+            if abort is not None and abort.is_set():
+                break
+            mx = _gm(settle=0.15, **kw)
+            if mx.get("ok"):
+                ms.append(mx)
+        if len(ms) < 2:
+            return m1
+        out = dict(ms[-1])
+        for k in ("ex", "ey", "eth"):
+            out[k] = round(float(np.median([float(x.get(k) or 0) for x in ms])), 2)
+        out["eths"] = [round(float(x.get("eth") or 0), 2) for x in ms]
+        se = [float(x["seg"]["eth"]) for x in ms if isinstance(x.get("seg"), dict) and x["seg"].get("ok") and x["seg"].get("eth") is not None]
+        if len(se) >= 2:                              # '둘 다 재기'·YOLO-seg 일 때 YOLO 회전도 (방향 확인용)
+            out["seg_eth"] = round(float(np.median(se)), 2)
+            sx = [x["seg"] for x in ms if isinstance(x.get("seg"), dict) and x["seg"].get("ok") and x["seg"].get("ex") is not None]
+            out["seg"] = dict(out.get("seg") or {}, ok=True, ex=round(float(np.median([float(v["ex"]) for v in sx])), 2),
+                              ey=round(float(np.median([float(v["ey"]) for v in sx])), 2))
+        return out
+
+    def _rot_only(mr):
+        """회전만: 작은 값(dead 안)은 0, 한 번에 rstep 까지"""
+        th = correction(mr, cal, True)[2]
+        if abs(th) < dead:
+            return 0.0
+        sg = mr.get("seg_eth")                        # 12/17 12:57 흰 팩/파랑 탱크: 20 mm 에서 템플릿 -1.5° / YOLO +0.6° 로 반대 → 템플릿대로 돌려 안 들어감
+        if sg is not None and sg * mr.get("eth", 0) <= 0:     # 두 방법이 반대 방향(또는 YOLO 0)이면 돌리지 않음
+            if log:
+                log(f"놓는 위치 보정: 회전 방향이 템플릿 {mr.get('eth', 0):+.2f}° / YOLO {sg:+.2f}° 로 엇갈려 돌리지 않음")
+            return 0.0
+        if sg is not None:                            # 13:02 흰 팩: 20 mm 에서 템플릿 +5.25°(돌려도 그대로 = 잘못 읽음) / YOLO +0.5° → 둘 중 작은 쪽만큼만
+            ts = abs(sg) / SEG_DEG_PER_DEG
+            if ts < abs(th):
+                th = math.copysign(ts, th)
+            if abs(th) < dead:
+                return 0.0
+        return max(-rstep, min(rstep, th))
 
     def done(tries):
         """재는 높이에서 맞춘 뒤: 낮은 높이 사진이 있으면 조금씩 내려가며 다시 재고 고침 (12/16 Dan: 넣으면서 계속 추적)"""
@@ -290,6 +352,8 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
         #  - 크게 어긋나면(STEP_MAX_MM 넘음): 맨 위(첫 높이)로 다시 올라가 처음부터 다시 맞추며 내려감 (RETRY_TOP 번)
         #  - 멈추는 건: 다시 해도 부품·홈을 못 찾음, 한 번에 FAR_MM 넘게(잘못 찾음) 어긋남, 로봇 이동 실패, 보정 상한
         lost = 0
+        low_h = min(p[0] for p in plan) if plan else None
+        rot_done = [not rot3]
         for top in range(RETRY_TOP + 1):
             again = False
             for hh, z, pose in plan:
@@ -302,7 +366,7 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
                     ok, msg = robot.movel(shifted(tgt, *tot), vel=STEP_VEL, acc=STEP_VEL, abort=abort)
                     if not ok:
                         raise GuideError(f"놓는 위치 보정: {hh:g} mm 로 못 감: {msg}")
-                    mh = vision.guide_measure(settle=cfg["guide_settle_s"], at_h=hh, key=key)
+                    mh = _gm(settle=cfg["guide_settle_s"], at_h=hh, key=key)
                     if not mh.get("ok"):
                         lost += 1
                         if lost > RETRY_TOP:          # 12/16 Dan: 멈추지 말 것 → 지금까지 맞춘 대로 넣음
@@ -313,7 +377,30 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
                             log(f"놓는 위치 보정 {hh:g} mm: {mh.get('why', '못 잼')} → 위로 올라가 처음부터 다시")
                         again = True
                         break
+                    if rot3 and hh == low_h:           # 12/17 12:24 흰 팩/파랑 탱크: 20 mm 에서 템플릿이 한 장씩 튀어(Y -0.9→+2.8) 따라가다 어긋남 → 3장 중간값
+                        mh = _med3(mh, at_h=hh, key=key)
+                        if not rot_done[0]:            # 가까이(가장 낮은 높이)서 회전 다시 확인: 도착 바로 (위치가 안 맞아도)
+                            rot_done[0] = True
+                            th = _rot_only(mh)
+                            if abs(tot[2] + th) > float(cfg["guide_max_deg"]):
+                                th = 0.0
+                            if log:
+                                log(f"놓는 위치 보정 {hh:g} mm 회전 확인: {mh.get('eths', [mh.get('eth')])}° → 중간 {mh.get('eth', 0):+.2f}°"
+                                    + (f" → {th:+.2f}° 더 돌림" if th else f" ({dead:g}° 안이라 그대로)"))
+                            if th and k < STEP_TRIES - 1:
+                                tot[:] = [tot[0], tot[1], tot[2] + th]
+                                prev = None
+                                continue
                     dh = correction(mh, cal, False)
+                    sg_ = mh.get("seg") if isinstance(mh.get("seg"), dict) else None
+                    if sg_ and sg_.get("ok") and sg_.get("ex") is not None:
+                        # 12/17 14:2x Dan OK: 흰 팩은 35·20 mm 에서 템플릿이 다른 층 선에 붙어 Y 2 mm 넘게 튐(YOLO 는 안 튐)
+                        # → 템플릿·YOLO 위치가 SEG_POS_MM 넘게 엇갈리면 YOLO 값으로 옮김 (비슷하면 템플릿 그대로)
+                        ds = correction({"ok": True, "ex": float(sg_["ex"]), "ey": float(sg_["ey"]), "eth": 0.0}, cal, False)
+                        if math.hypot(dh[0] - ds[0], dh[1] - ds[1]) > SEG_POS_MM:
+                            if log:
+                                log(f"놓는 위치 보정 {hh:g} mm: 템플릿 X {dh[0]:+.2f} Y {dh[1]:+.2f} / YOLO X {ds[0]:+.2f} Y {ds[1]:+.2f} mm 로 엇갈려 YOLO 값으로 옮김")
+                            dh = ds
                     mmh = math.hypot(dh[0], dh[1])
                     if log:
                         log(f"놓는 위치 보정 {hh:g} mm (Z {z:.1f}){' 확인' if k else ''}: 화면 차이 {mh['ex']:+.1f}, {mh['ey']:+.1f}px → X {dh[0]:+.2f} Y {dh[1]:+.2f} mm")
@@ -369,26 +456,36 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
             raise GuideError(f"놓는 위치 보정: 재는 높이({cfg['guide_meas_mm']:g} mm)가 정답 사진을 잡은 높이와 다릅니다 → [자동 설정]을 한 번 하세요")
         if abort is not None and abort.is_set():
             raise GuideError("중단됨")
-        m = vision.guide_measure(settle=max(cfg["guide_settle_s"], FIRST_SETTLE_S) if i == 0 else cfg["guide_settle_s"])
+        m = _gm(settle=max(cfg["guide_settle_s"], FIRST_SETTLE_S) if i == 0 else cfg["guide_settle_s"])
         for _ in range(2):                           # 12/16 Dan: 멈추지 말 것 → 못 찾으면 조금 기다렸다 다시 잼
             if m.get("ok"):
                 break
             if abort is not None and abort.is_set():
                 raise GuideError("중단됨")
-            m = vision.guide_measure(settle=max(cfg["guide_settle_s"], 0.5))
+            m = _gm(settle=max(cfg["guide_settle_s"], 0.5))
         if not m.get("ok"):
             if log:
                 log(f"놓는 위치 보정: 세 번 재도 {m.get('why', '못 잼')} → 지금까지 맞춘 대로 넣음 (X {tot[0]:+.2f} Y {tot[1]:+.2f} mm)")
             return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": i}
+        if rot3 and not rot_off:
+            m = _med3(m)
+            if log and m.get("eths"):
+                log(f"놓는 위치 보정 {i + 1}: 회전 3장 {m['eths']}° → 중간 {m['eth']:+.2f}°")
         if i == 0 and not m.get("combo_same") and max(float(m.get("tone_diff") or 0), float(m.get("tank_diff") or 0)) > TONE_DIFF_MAX and log:
             log(f"놓는 위치 보정: 이 색 조합과 색이 가까운 정답 사진이 없어 가장 비슷한 사진으로 맞춤 (색 차이 파워팩 {float(m.get('tone_diff') or 0):.0f}, 탱크 {float(m.get('tank_diff') or 0):.0f})")
         d = correction(m, cal, cfg.get("guide_rot_on", True))
         # 12/16 15:06 검정 팩+검정 탱크: 회전을 -4.5 → -4.5 → +1.0 → +4.2° 로 읽으며 왔다 갔다, 위치도 같이 흔들려 멈춤
         # → 한 번 돌린 뒤에도 회전이 크게 남거나 부호가 바뀌면 회전 읽기를 믿지 않고 그 뒤로는 위치만 고침
-        if i >= 1 and not rot_off and abs(d[2]) > float(cfg["guide_tol_deg"]) and (prev_th is None or abs(d[2]) >= abs(prev_th) * 0.5 or d[2] * prev_th < 0):
+        if rot3:      # 12/17: 3장 중간값 + 한 번 상한이라 '덜 줄었다'는 흔들림이 아님 → 돌렸는데 반대로 크게 넘어간 때만 회전 읽기를 그만 믿음
+            shaky = i >= 1 and not rot_off and prev_th is not None and abs(d[2]) > max(dead, 1.5) and d[2] * prev_th < 0
+        else:
+            shaky = i >= 1 and not rot_off and abs(d[2]) > float(cfg["guide_tol_deg"]) and (prev_th is None or abs(d[2]) >= abs(prev_th) * 0.5 or d[2] * prev_th < 0)
+        if shaky:
             rot_off = True
             if log:
                 log(f"놓는 위치 보정: 회전 읽기가 흔들림({m.get('eth', 0):+.1f}°) → 회전은 그만 고치고 위치만 맞춤")
+        if rot3 and not rot_off:
+            d = (d[0], d[1], _rot_only(m))
         if rot_off:
             d = (d[0], d[1], 0.0)
         prev_th = d[2] if not rot_off else prev_th
@@ -398,7 +495,7 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
                 f"X {d[0]:+.2f} Y {d[1]:+.2f} mm, {d[2]:+.2f}°")
         rt = cfg["guide_tol_deg"]
         if i >= 1:                                   # 한 번 옮긴 뒤 남은 작은 회전은 쫓지 않음: 흰·검정 같은 색끼리는 각도 읽기가 ±2° 흔들려
-            rt = max(rt, float(cfg.get("guide_verify_deg", 0) or 0))    # 돌릴수록 왔다 갔다 함 (12/15 18:55 위치 0.4 mm 맞고 회전만 +4.8→+1.2→-1.8→-2.0)
+            rt = max(rt, dead) if rot3 else max(rt, float(cfg.get("guide_verify_deg", 0) or 0))    # 돌릴수록 왔다 갔다 함 (12/15 18:55 위치 0.4 mm 맞고 회전만 +4.8→+1.2→-1.8→-2.0)
             if abs(d[2]) <= rt:
                 d = (d[0], d[1], 0.0)
         if mm <= cfg["guide_tol_mm"] and abs(d[2]) <= rt:

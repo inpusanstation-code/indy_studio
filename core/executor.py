@@ -234,6 +234,7 @@ class ProgramRunner:
         self.plc_read = plc_read
         self.feedback = feedback or (lambda rid, state: None)
         self.guide = None                 # 놓는 위치 카메라 보정: fn(robot, abort) → {"dx","dy","dth"} (manager 가 넣음)
+        self.insert_shot = None           # 12/17 보정해서 넣은 직후 작업 자리 카메라 사진 (넣기 성공 판정 학습용): fn(rid, point)
         self.di_policy = None             # fn(label, state) → None(보통 대기) 또는 초(센서 무시: 그만큼만 기다리고 통과) (manager 가 넣음)
         self._goff = {}
         self._abort = threading.Event()
@@ -381,7 +382,13 @@ class ProgramRunner:
                 # 보정해서 홈에 넣는 마지막 직선은 자동 설정과 같이 천천히 (빠르면 흡착 컵에서 부품이 흔들려 걸림)
                 v = min(float(c.get("vel") or INSERT_VEL), INSERT_VEL)
                 a = min(float(c.get("acc") or INSERT_VEL), INSERT_VEL)
-                return self._move(lambda ab: r.movel(tp, v, a, ab))
+                res = self._move(lambda ab: r.movel(tp, v, a, ab))
+                if res and res[0] and self.insert_shot:
+                    try:
+                        self.insert_shot(r.rid, c.get("guide"))
+                    except Exception:
+                        pass
+                return res
             return self._move(lambda ab: r.movel(tp, c.get("vel"), c.get("acc"), ab))
         if t == "vision_guide":
             if not self.guide:

@@ -57,3 +57,6 @@ vision_work/
 
 # 프로그램·교시점 옛 버전 백업
 projects/*/_old/
+
+# 통합 HMI 시나리오 실행 중 표시 (실행 중에만 생김)
+line_hmi/scenario_running.lock

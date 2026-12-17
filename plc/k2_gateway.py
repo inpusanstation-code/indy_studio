@@ -74,7 +74,8 @@ BIT_OUT = ("job_ready", "job_busy", "job_done", "job_error", "robot_clear", "hea
 WORD_OUT = ("job_reason_code", "echo_job_code")
 REQUIRED = ("job_req", "cycle_id", "job_code", "job_ready", "job_busy",
             "job_done", "echo_cycle_id", "echo_job_code")
-OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat", "job_pause", "pack_color_word")
+OPTIONAL = ("job_reset", "job_error", "job_reason_code", "robot_clear", "heartbeat", "job_pause", "pack_color_word",
+            "jig_full_word", "jig_state_word")
 PACK_COLORS = {1: ("WHITE", "흰색"), 2: ("BLACK", "검정"), 3: ("BLUE", "파랑")}   # 제품 색 (파워팩·덮개)
 # 색마다 순서가 따로인 JOB. K2 표 연결이 비었거나 이 접두의 파일일 때만 색으로 고름 (201 이 JOB201_OLD_FULL 이면 그대로)
 COLOR_JOBS = {"200": ("JOB200_PACK_", "파워팩 사전조립"), "201": ("JOB201_TANK_INSERT_", "탱크 투입"),
@@ -89,6 +90,13 @@ CHECK_MODES = ("manual", "vision", "pass", "ng")
 # 도착 검사 CHECK_ID: ST1→ST2 인수 뒤 X100 자리에서 하는 검사 (PLC30 래더 D213=3, 12-15 15:52 FTP 읽음).
 # 이때는 ST2 부품을 아직 안 넣었으므로 ST1 조립 네모만 봐서 PASS(1) / 조립불량 NG(4). 그 밖의 CHECK_ID 는 전체 판정
 ARRIVAL_CHECK_IDS = (3,)
+
+# 2026-12-17 색별 지그 3개 (래더 담당 요청): 지그마다 상태를 기억해 '지그 full' 을 PLC 에 주고,
+# JOB 200 = 빈 지그 하나를 골라 조립, JOB 201·203 = 탱크 색 지그에 팩 있으면 투입, 없으면 그 색 조립 → 투입 (JOB 하나 안에서)
+JIG_EMPTY, JIG_FULL, JIG_CHECK, JIG_BUILD, JIG_USE = "empty", "full", "check", "build", "use"
+JIG_NAMES = {JIG_EMPTY: "빔", JIG_FULL: "팩 있음", JIG_CHECK: "확인 필요", JIG_BUILD: "조립 중", JIG_USE: "꺼내는 중"}
+JIG_ORDER = (1, 2, 3)          # JOB 200 이 빈 지그를 고르는 순서: 흰 → 검정 → 파랑
+TANK_COLOR_MAX_AGE_S = 600     # CYCLE_ID 0 일 때 도착 검사 탱크 색을 믿는 시간
 RESULT_NAMES = {0: "NONE", 1: "PASS", 2: "NG", 3: "ERROR", 4: "ASM_NG"}   # 4 조립불량 NG (ST1 조립불량, 공정 밖 배출)
 
 
@@ -168,6 +176,8 @@ class _Channel:
         self.asm_ng_cycle = None     # 도착 검사에서 조립불량 NG(4)를 보낸 CYCLE_ID → 이 사이클 JOB 막음
         self.skip_at = 0.0
         self.last_done = None        # 마지막으로 실제 완료한 (CYCLE_ID, JOB_CODE). 같은 요청이 또 오면 로봇 다시 안 움직임
+        self.jig_job = None          # 지그 방식: 이번 JOB 이 쓰는 지그 {"color": 1~3, "kind": build|insert|build_insert}
+        self.chain: List[str] = []   # 이번 JOB 안에서 이어서 돌릴 프로그램 (조립 → 투입)
 
     def snapshot(self):
         return {"state": self.state, "reason": self.reason,
@@ -217,6 +227,9 @@ class K2JobGateway:
         self._hb_t = 0.0
         self._plc_was = False
         self.skip: Dict[str, bool] = {}   # 했다치고 넘어가기 (앱 켜 있는 동안만, 저장 안 함)
+        self._jig_lock = threading.Lock()
+        self.jig: Dict[str, Dict[int, str]] = self._jig_load()
+        self.tank: Dict[str, dict] = {}   # 도착 검사에서 본 탱크 색 {"cycle", "color", "t"}
         for rid, c in self.ch.items():
             c.last_done = self._done_get(rid)
         import queue
@@ -287,7 +300,11 @@ class K2JobGateway:
                 "channels": {rid: {**c.snapshot(), "enabled": self._on(rid),
                                    "controlled": bool(self.m.robots[rid].cfg.enabled),
                                    "station": self.m.robots[rid].cfg.k2.station,
-                                   "skip": bool(self.skip.get(rid, False))}
+                                   "skip": bool(self.skip.get(rid, False)),
+                                   "jig_mode": self._jig_on(self.m.robots[rid].cfg.k2),
+                                   "jig": {PACK_COLORS[v][0]: self._jig_of(rid, v) for v in JIG_ORDER},
+                                   "jig_full": self._jig_full(rid),
+                                   "tank": self.tank.get(rid)}
                              for rid, c in self.ch.items()}}
 
     # ------------------------------------------------------------ 루프
@@ -402,6 +419,7 @@ class K2JobGateway:
             if reset_rise:
                 runner.stop()
                 self._log(c, "RESET", "BUSY 중 JOB_RESET → 로봇 정지")
+                self._jig_abort(c)
                 self._clear(c)
             elif c.req == 0:
                 runner.stop()
@@ -549,6 +567,8 @@ class K2JobGateway:
             r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival, record=h.rec)
         except TypeError:                                  # record 를 모르는 판정기 (시험용 가짜 등)
             r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
+        if arrival:
+            self._remember_tank(c, h.cycle_id)
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
@@ -645,8 +665,17 @@ class K2JobGateway:
             c.skip_job, c.skip_at = True, time.time()
             self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
             return
+        c.jig_job, c.chain = None, []
         prog = self._renamed((k2.job_programs or {}).get(code, "")) or self._default_program(k2, code)
-        if code in COLOR_JOBS and (not prog or prog.startswith("IndyProg_SEQ_" + COLOR_JOBS[code][0])):  # 색에 맞는 순서
+        if self._jig_on(k2) and code in ("200", "201", "203"):
+            prog, err = self._jig_program(c, k2)
+            if err:
+                return self._to_error(c, R_RECIPE, err)
+            if not prog:                                   # 빈 지그 없음: 로봇 안 움직이고 DONE
+                c.state, c.reason, c.detail = "DONE", R_NONE, "빈 지그 없음 (조립 안 함)"
+                self._log(c, "JIG", "JOB 200: 빈 지그가 없어 조립하지 않고 DONE (지그 full)")
+                return
+        elif code in COLOR_JOBS and (not prog or prog.startswith("IndyProg_SEQ_" + COLOR_JOBS[code][0])):  # 색에 맞는 순서
             prog, err = self._pack_program(c, k2, prog)
             if err:
                 return self._to_error(c, R_RECIPE, err)
@@ -654,10 +683,15 @@ class K2JobGateway:
             return self._to_error(c, R_RECIPE, f"JOB {code} 에 연결된 프로그램 없음 (settings.json k2.job_programs)")
         ok, reason, msg = self._robot_ready(robot, runner)
         if not ok:
+            c.jig_job, c.chain = None, []
             return self._to_error(c, reason, msg)
         ok, msg = self.m.run_program_file(c.rid, prog, False, source="k2")
         if not ok:
+            c.jig_job, c.chain = None, []
             return self._to_error(c, _reason_from_start(msg), msg)
+        if c.jig_job:                                       # 로봇이 움직이기 시작한 뒤에만 지그 상태를 바꿈
+            j = c.jig_job
+            self._jig_set(c.rid, j["color"], JIG_USE if j["kind"] == "insert" else JIG_BUILD)
         c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, prog
         tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
         if tmo <= 0:
@@ -763,6 +797,170 @@ class K2JobGateway:
         except OSError:
             pass
 
+    # ------------------------------------------------------------ 색별 지그 3개 (2026-12-17)
+    @staticmethod
+    def _jig_on(k2) -> bool:
+        return str(getattr(k2, "jig_mode", "off") or "off") == "on"
+
+    def _jig_path(self):
+        from core import config as _cfg
+        return os.path.join(getattr(_cfg, "LOG_DIR", "logs"), "jig_state.json")
+
+    def _jig_load(self) -> Dict[str, Dict[int, str]]:
+        """저장된 지그 상태. 처음이면 전부 '확인 필요' (지그에 팩이 있는지 모르면 그 위에 쌓지 않게).
+        조립 중·꺼내는 중에 Studio 가 꺼졌으면 '확인 필요'"""
+        d = {}
+        try:
+            with open(self._jig_path(), encoding="utf-8") as f:
+                d = json.load(f) or {}
+        except (OSError, ValueError):
+            d = {}
+        out = {}
+        for rid in self.m.robots:
+            r = d.get(rid) or {}
+            out[rid] = {}
+            for v in JIG_ORDER:
+                st = r.get(PACK_COLORS[v][0], JIG_CHECK)
+                out[rid][v] = st if st in (JIG_EMPTY, JIG_FULL) else JIG_CHECK
+        return out
+
+    def _jig_save(self):
+        p = self._jig_path()
+        try:
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            d = {rid: {PACK_COLORS[v][0]: st for v, st in m.items()} for rid, m in self.jig.items()}
+            with open(p + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+            os.replace(p + ".tmp", p)
+        except OSError as e:
+            LOG.warn("K2", f"지그 상태 저장 실패: {e}")
+
+    def _jig_of(self, rid, v) -> str:
+        return (self.jig.get(rid) or {}).get(v, JIG_CHECK)
+
+    def _jig_set(self, rid, v, st, who="JOB"):
+        with self._jig_lock:
+            old = self._jig_of(rid, v)
+            self.jig.setdefault(rid, {})[v] = st
+            self._jig_save()
+        if old != st:
+            LOG.info("K2", f"{rid} 지그 {PACK_COLORS[v][1]}: {JIG_NAMES.get(old, old)} → {JIG_NAMES.get(st, st)} ({who})")
+
+    def set_jig(self, rid, color, st) -> tuple:
+        """화면에서 지그 상태 고침 (실제 지그를 눈으로 보고). color: 1~3 또는 WHITE/BLACK/BLUE"""
+        if rid not in self.ch:
+            return False, f"{rid} 없음"
+        v = {e: k for k, (e, _) in PACK_COLORS.items()}.get(str(color).upper()) or int(color or 0)
+        if v not in PACK_COLORS or st not in (JIG_EMPTY, JIG_FULL, JIG_CHECK):
+            return False, "색(흰/검정/파랑)이나 상태(empty/full/check)가 잘못됨"
+        c = self.ch[rid]
+        if c.state == "BUSY" and c.jig_job and c.jig_job["color"] == v:
+            return False, f"지그 {PACK_COLORS[v][1]} 은 지금 JOB 이 쓰는 중 - 끝난 뒤 고치세요"
+        self._jig_set(rid, v, st, who="화면")
+        return True, f"지그 {PACK_COLORS[v][1]} → {JIG_NAMES[st]}"
+
+    def _jig_full(self, rid) -> bool:
+        """'지그 full' = 빈 지그가 하나도 없음 (확인 필요·쓰는 중도 비지 않은 것으로 봄 → PLC 가 JOB 200 을 안 보냄)"""
+        return not any(self._jig_of(rid, v) == JIG_EMPTY for v in JIG_ORDER)
+
+    def _jig_bits(self, rid) -> int:
+        """상태 워드: bit0~2 팩 있음(흰·검정·파랑), bit4~6 확인 필요, bit8~10 조립·꺼내는 중"""
+        b = 0
+        for i, v in enumerate(JIG_ORDER):
+            st = self._jig_of(rid, v)
+            if st == JIG_FULL:
+                b |= 1 << i
+            elif st == JIG_CHECK:
+                b |= 1 << (4 + i)
+            elif st in (JIG_BUILD, JIG_USE):
+                b |= 1 << (8 + i)
+        return b
+
+    def _jig_abort(self, c):
+        """JOB 이 도중에 멈춤: 지그에 팩이 있는지 모름 → '확인 필요' (사람이 보고 고칠 때까지 그 지그는 안 씀)"""
+        j, c.jig_job, c.chain = c.jig_job, None, []
+        if j:
+            self._jig_set(c.rid, j["color"], JIG_CHECK, who=f"JOB {c.job_code} 중단")
+
+    def _remember_tank(self, c, cycle):
+        """도착 검사 뒤 같은 카메라로 탱크 색을 봄 (JOB 201·203 이 쓸 지그 색)"""
+        try:
+            from core import vision as V
+            vis = self.m.vision
+            f = vis.cam.fresh(1, 2.0)
+            if f is None:
+                return
+            cfg = vis.icfg
+            h, w = f.shape[:2]
+            R = {r["name"]: V._px(V._roi_full(r["rect"], cfg), w, h) for r in cfg["rois"]}
+            an = cfg.get("anchor") or (cfg["rois"][0]["name"] if cfg["rois"] else "")
+            tk = R.get(an)
+            pk = next((R[r["name"]] for r in cfg["rois"] if r["name"] != an), None)
+            tank = V.ref_colors(f, pk, tk)[1]
+        except Exception as e:
+            self._clog(c, "TANK", f"탱크 색 못 봄: {e}", err=True)
+            return
+        v = {"white": 1, "black": 2, "blue": 3}.get(tank, 0)
+        if v:
+            self.tank[c.rid] = {"cycle": int(cycle), "color": v, "name": PACK_COLORS[v][1], "t": time.time()}
+            self._clog(c, "TANK", f"도착 검사 탱크 색: {PACK_COLORS[v][1]} (CYCLE {cycle})")
+        else:
+            self._clog(c, "TANK", f"도착 검사 탱크 색을 가르지 못함 ({tank})", err=True)
+
+    def _tank_color(self, c, k2) -> tuple:
+        """JOB 201·203 이 쓸 색: PLC 색 워드 → 도착 검사에서 본 탱크 색 → Studio 기본 색"""
+        word = str(getattr(k2, "pack_color_word", "") or "").strip()
+        if word:
+            w = self._plc(k2).read(word) & 0xFFFF
+            if w:
+                return w, f"PLC {word}"
+        t = self.tank.get(c.rid)
+        if t and (t["cycle"] == c.cycle_id or (0 in (t["cycle"], c.cycle_id) and time.time() - t["t"] < TANK_COLOR_MAX_AGE_S)):
+            return t["color"], "도착 검사 탱크 색"
+        v = int(getattr(k2, "pack_color", 1) or 1)
+        self._log(c, "COLOR", f"탱크 색 모름 (도착 검사 색 없음) → Studio 기본 색 {PACK_COLORS.get(v, ('', v))[1]}", err=True)
+        return v, "Studio 기본 (탱크 색 모름)"
+
+    def _jig_program(self, c, k2) -> tuple:
+        """지그 방식 JOB 200·201·203 → (첫 프로그램, 오류). 이어서 돌릴 것은 c.chain. JOB 200 에 빈 지그가 없으면 ("", "")"""
+        code = str(c.job_code)
+
+        def fn(pre, v):
+            f = f"IndyProg_SEQ_{pre}{PACK_COLORS[v][0]}.py"
+            return f if self._prog_exists(f) else ""
+        if code == "200":
+            v = next((x for x in JIG_ORDER if self._jig_of(c.rid, x) == JIG_EMPTY), 0)
+            if not v:
+                return "", ""
+            f = fn("JOB200_PACK_", v)
+            if not f:
+                return "", f"파워팩 사전조립 {PACK_COLORS[v][1]} 순서 파일 없음"
+            c.jig_job, c.pack_color = {"color": v, "kind": "build"}, PACK_COLORS[v][1]
+            self._log(c, "JIG", f"빈 지그 {PACK_COLORS[v][1]} 에 사전조립 → {f}")
+            return f, ""
+        v, src = self._tank_color(c, k2)
+        if v not in PACK_COLORS:
+            return "", f"색 번호 {v} ({src}) 잘못됨 - 1 흰색 / 2 검정 / 3 파랑"
+        ko = PACK_COLORS[v][1]
+        c.pack_color = ko
+        self._latch_set(c.rid, v)                     # JOB 202 덮개도 이 색
+        st = self._jig_of(c.rid, v)
+        ins = fn("JOB201_TANK_INSERT_", v)
+        if not ins:
+            return "", f"탱크 투입 {ko} 순서 파일 없음"
+        if st == JIG_FULL:
+            c.jig_job = {"color": v, "kind": "insert"}
+            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 팩 있음 → 바로 투입 {ins}")
+            return ins, ""
+        if st == JIG_EMPTY:
+            b = fn("JOB200_PACK_", v)
+            if not b:
+                return "", f"파워팩 사전조립 {ko} 순서 파일 없음"
+            c.jig_job, c.chain = {"color": v, "kind": "build_insert"}, [ins]
+            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 비어 있음 → 먼저 조립 {b} → 투입 {ins}")
+            return b, ""
+        return "", f"지그 {ko} 상태 '{JIG_NAMES.get(st, st)}' - 지그를 눈으로 보고 화면(K2)에서 '팩 있음' 또는 '빔'으로 고르세요"
+
     def _prog_exists(self, fn) -> bool:
         try:
             d = self.m.projects.program_dir()
@@ -803,7 +1001,20 @@ class K2JobGateway:
             return
         st = runner.state
         err = st.get("error", "")
+        if not err and st.get("msg") == "완료" and c.chain:
+            nxt = c.chain.pop(0)                               # 조립 끝 → 같은 JOB 안에서 투입
+            if c.jig_job:
+                self._jig_set(c.rid, c.jig_job["color"], JIG_USE)
+            ok, msg = self.m.run_program_file(c.rid, nxt, False, source="k2")
+            if not ok:
+                return self._to_error(c, _reason_from_start(msg), f"조립 뒤 투입 시작 실패: {msg}")
+            c.detail = nxt
+            self._log(c, "JIG", f"조립 끝 → 이어서 투입 {nxt}")
+            return
         if not err and st.get("msg") == "완료":
+            if c.jig_job:
+                j, c.jig_job = c.jig_job, None
+                self._jig_set(c.rid, j["color"], JIG_FULL if j["kind"] == "build" else JIG_EMPTY)
             c.state = "DONE"
             self._done_set(c, (c.cycle_id, c.job_code))
             self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
@@ -821,6 +1032,7 @@ class K2JobGateway:
 
     # ------------------------------------------------------------ 상태 전환/출력
     def _to_error(self, c, reason, detail):
+        self._jig_abort(c)
         c.state, c.reason, c.detail = "ERROR", reason, detail
         self._log(c, "ERROR", f"{reason} {REASON_NAMES.get(reason, '')}: {detail}", err=True)
 
@@ -848,6 +1060,11 @@ class K2JobGateway:
             self._w(c, k2.robot_clear, 1 if self._robot_clear(k2, robot, runner) else 0)
         if k2.heartbeat:
             self._w(c, k2.heartbeat, self._hb)
+        if self._jig_on(k2):
+            if getattr(k2, "jig_full_word", ""):
+                self._w(c, k2.jig_full_word, 1 if self._jig_full(c.rid) else 0)
+            if getattr(k2, "jig_state_word", ""):
+                self._w(c, k2.jig_state_word, self._jig_bits(c.rid))
 
     def _robot_clear(self, k2, robot, runner) -> bool:
         """로봇이 프로그램 없이 HOME 자세에 정지 = 팔레트·이송 구간에서 벗어난 상태로 간주"""

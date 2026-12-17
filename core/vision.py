@@ -26,6 +26,7 @@ from . import config as _config
 from .config import safe_replace
 from .log import LOG
 from . import vision_guide
+from . import vision_seg
 
 try:
     import cv2
@@ -1488,6 +1489,7 @@ class Vision:
         if f is None:
             m = {"ok": False, "why": self.cam.error or "카메라 화면이 없습니다"}
         else:
+            raw = f                                    # YOLO-seg 는 카메라 맞추기 전 원래 화면으로 (팩·홈 차이만 봄)
             h, w = f.shape[:2]
             rois = self._rois_full_px(w, h)
             refs = ([("정답 사진", self.ref)] if self.ref is not None else []) + \
@@ -1576,6 +1578,8 @@ class Vision:
             m["ref_key"] = key if at_h is not None else self.ref_key(m.get("ref"))
             if combo_same and m.get("ok"):
                 m["combo_same"] = combo_same
+        if f is not None and cfg.get("guide_method", "tpl") in ("both", "seg"):
+            m = self._guide_seg(raw, m, at_h)
         d = vision_guide.correction(m, cfg.get("guide_cal"), cfg.get("guide_rot_on", True))
         if d:
             m.update(dx_mm=round(d[0], 2), dy_mm=round(d[1], 2), dth_deg=round(d[2], 2))
@@ -1588,6 +1592,125 @@ class Vision:
         return m
 
     GUIDE_KEEP = 1000
+    INSERT_KEEP = 2000
+
+    @property
+    def seg_trainer(self):
+        if getattr(self, "_seg_trainer", None) is None:
+            self._seg_trainer = vision_seg.SegTrainer(self.dir)
+        return self._seg_trainer
+
+    def insert_img(self, stamp, width=640) -> str:
+        img = _read_img(os.path.join(self.dir, "insert_check", os.path.basename(str(stamp)) + ".jpg"))
+        return _jpg(img, width, 82) if img is not None else ""
+
+    def insert_mark(self, stamp, ok) -> dict:
+        """넣기 결과 표시. 잘 들어감 + YOLO-seg 기록이 있으면 그 색 조합의 '맞았을 때 값'에 더하고 기준값 다시 계산"""
+        stamp = os.path.basename(str(stamp))
+        p = os.path.join(self.dir, "insert_check", stamp + ".json")
+        with open(p, encoding="utf-8") as fp:
+            d = json.load(fp)
+        before = d.get("label", "")
+        d["label"] = "ok" if ok else "ng"
+        d["label_at"] = datetime.now().isoformat(timespec="seconds")
+        with open(p, "w", encoding="utf-8") as fp:
+            json.dump(d, fp, ensure_ascii=False, default=str)
+        if getattr(self, "insert_last", None) and self.insert_last.get("stamp") == stamp:
+            self.insert_last = dict(self.insert_last, label=d["label"])
+        msg = "안 들어감으로 표시 (기준값에는 안 씀)" if not ok else "잘 들어감으로 표시"
+        if ok and before != "ok" and d.get("seg_samples") and self.cfg.get("guide_cal"):
+            n = vision_seg.add_ok_samples(self.dir, stamp, d.get("combo", ""), d["seg_samples"], self.cfg["guide_cal"])
+            msg += f" · {d.get('combo') or '?'} 기준값 다시 계산 (이 조합 기록 {n}개)"
+        elif ok and not d.get("seg_samples"):
+            msg += " (YOLO-seg 기록이 없어 기준값은 그대로)"
+        LOG.info("VISION", f"넣기 결과 {stamp}: {msg}")
+        return {"ok": True, "msg": msg, "insert_last": getattr(self, "insert_last", None)}
+
+    def insert_shot(self, tag=""):
+        """보정해서 홈에 넣은 직후 사진 → vision_work/insert_check (넣기 성공 판정 학습용, 로봇은 안 기다림)"""
+        def go():
+            try:
+                time.sleep(0.4)
+                f = self.cam.fresh(2, 3.0) if self.cam.running else None
+                if f is None:
+                    return
+                d = os.path.join(self.dir, "insert_check")
+                os.makedirs(d, exist_ok=True)
+                st = _stamp()
+                _write_img(os.path.join(d, f"{st}.jpg"), f)
+                g = self.guide_last or {}
+                pend = getattr(self, "insert_pending", None) or {}
+                # 12/17 13:19 Dan: 한 번 넣기에 사진이 두 번 찍혀(10초 안) 버튼이 두 번 눌려 같은 넣기가 두 번 기록됨
+                # → 같은 넣기의 두 번째 사진은 첫 사진에 딸린 사진으로만 저장 (기록·버튼은 첫 사진 하나)
+                now = time.time()
+                prev = getattr(self, "_ins_prev", None)
+                same = prev is not None and prev[0] == tag and now - prev[1] < 10.0
+                first = prev[2] if same else None
+                with open(os.path.join(d, f"{st}.json"), "w", encoding="utf-8") as fp:
+                    json.dump({"tag": tag, "time": datetime.now().isoformat(timespec="seconds"), "label": "",
+                               "last_measure": {k: g.get(k) for k in ("ok", "ex", "ey", "eth", "ref", "method", "seg")},
+                               "seg_samples": [] if same else (pend.get("samples") or []), "combo": pend.get("combo", ""),
+                               **({"same_run_as": first} if same else {})},
+                              fp, ensure_ascii=False, default=str)
+                if not same:
+                    self._ins_prev = (tag, now, st)
+                    self.insert_last = {"stamp": st, "label": "", "combo": pend.get("combo", ""), "n": len(pend.get("samples") or []),
+                                        "time": datetime.now().strftime("%H:%M:%S"), "tag": tag}
+                names = sorted(x for x in os.listdir(d) if x.endswith(".jpg"))
+                for x in names[:max(0, len(names) - self.INSERT_KEEP)]:
+                    for ext in (".jpg", ".json"):
+                        try:
+                            os.remove(os.path.join(d, x[:-4] + ext))
+                        except OSError:
+                            pass
+            except Exception as e:
+                LOG.warn("VISION", f"넣은 뒤 사진 저장 실패: {e}")
+        threading.Thread(target=go, daemon=True, name="insert-shot").start()
+
+    def _guide_seg(self, raw, m, at_h) -> dict:
+        """12/17 YOLO-seg 넣기 보정. both: 템플릿 값 그대로 쓰고 YOLO-seg 값은 기록만 / seg: YOLO-seg 값으로 (못 찾으면 템플릿 값)"""
+        cfg = self.cfg
+        meth = cfg.get("guide_method", "tpl")
+        if getattr(self, "seg", None) is None:
+            self.seg = vision_seg.SegModel(self.dir)
+        hh = float(at_h) if at_h is not None else float(cfg.get("guide_meas_mm") or 0)
+        try:
+            pk = tk = None
+            try:
+                hgt, wid = raw.shape[:2]
+                rr = self._rois_full_px(wid, hgt)
+                pk, tk = ref_colors(raw, rr[cfg["guide_part"]], rr[cfg["guide_hole"]])[:2]
+            except Exception:
+                pass
+            s = self.seg.measure(raw, at_h=hh, pack=pk, tank=tk)
+            sg = s.get("seg") or {}
+            if "hole" in sg and "pack" in sg:          # 넣기 결과 버튼용: 이 높이에서 잰 값(기준값 빼기 전)과 그때까지 옮긴 양
+                self._seg_run = (getattr(self, "_seg_run", None) or [])[-20:] + [
+                    {"h": hh, "raw": [round(float(x), 2) for x in vision_seg.offsets(sg)],
+                     "tot": [float(x) for x in (getattr(self, "guide_tot", None) or [0.0, 0.0, 0.0])][:2], "pack": pk, "tank": tk}]
+        except Exception as e:
+            s = {"ok": False, "why": f"YOLO-seg 계산 오류: {e}"}
+        cal = cfg.get("guide_cal")
+        def mm(x):
+            d = vision_guide.correction(x, cal, False) if x.get("ok") else None
+            return (f"X {d[0]:+.2f} Y {d[1]:+.2f} mm, 회전 {float(x.get('eth') or 0):+.2f}°" if d else (x.get("why") or "못 잼"))   # 12/17 회전도 같이 비교
+        LOG.info("VISION", f"넣기 보정 비교 ({hh:g} mm): 템플릿 {mm(m)} / YOLO-seg {mm(s)}"
+                 + (f" ({s['ex']:+.1f}, {s['ey']:+.1f}px)" if s.get("ok") else ""))
+        keep = {k: s.get(k) for k in ("ok", "ex", "ey", "eth", "why")}
+        if meth == "seg" and s.get("ok"):
+            out = dict(m)
+            out.pop("why", None)
+            # 회전: YOLO-seg 아래 변 기울기는 ±1° 쯤 흔들려(12/17 검증) 위치만 고침. 회전은 템플릿이 잰 값이 있으면 그것, 없으면 0
+            out.update(ok=True, ex=s["ex"], ey=s["ey"], eth=float(m.get("eth") or 0.0) if m.get("ok") else 0.0, method="seg",
+                       tpl={k: m.get(k) for k in ("ok", "ex", "ey", "eth", "why")})
+            out["seg_draw"] = s.get("seg")
+            return out
+        m["seg"] = keep
+        if s.get("seg"):
+            m["seg_draw"] = s["seg"]
+        if meth == "seg":
+            m["method"] = "tpl(seg 실패)"
+        return m
 
     def guide_auto_reference(self, taught=False, same_h=False) -> dict:
         """자동 설정: 지금 자리(교시점 진입 지점)를 '제대로 맞은 자리'로 보고 정답 사진을 새로 잡음.
@@ -1683,7 +1806,17 @@ class Vision:
                     box = cv2.boxPoints(((p["cx"], p["cy"]), (p["w"], p["h"]), -p.get("ang", 0.0)))
                     cv2.polylines(b, [np.int32(np.round(box))], True, col, 2, cv2.LINE_AA)
                     cv2.drawMarker(b, (int(p["cx"]), int(p["cy"])), col, cv2.MARKER_CROSS, 14, 2)
-            lines = [f"{m['time']}  " + (f"d {m['ex']:+.1f},{m['ey']:+.1f}px {m['eth']:+.2f}deg" if m.get("ok") else "NOT FOUND")]
+            for k, col in (("hole", (0, 140, 255)), ("pack", (255, 255, 0))):          # YOLO-seg 가 찾은 아래 변
+                cr = ((m.get("seg_draw") or {}).get(k) or {}).get("corners")
+                if cr:
+                    cv2.line(b, tuple(int(round(v)) for v in cr[0]), tuple(int(round(v)) for v in cr[1]), col, 2, cv2.LINE_AA)
+                    for q in cr:
+                        cv2.circle(b, tuple(int(round(v)) for v in q), 4, col, -1, cv2.LINE_AA)
+            lines = [f"{m['time']}  " + (f"d {m['ex']:+.1f},{m['ey']:+.1f}px {m['eth']:+.2f}deg" if m.get("ok") else "NOT FOUND")
+                     + ("  [seg]" if m.get("method") == "seg" else "")]
+            sg = m.get("seg")
+            if sg:
+                lines.append("seg " + (f"d {sg['ex']:+.1f},{sg['ey']:+.1f}px" if sg.get("ok") else "not found"))
             a = m.get("align")
             if a:
                 lines.append(f"camera shift {a['dx']:+.0f},{a['dy']:+.0f}px {a['deg']:+.1f}deg (aligned)" if a.get("ok") else "camera align failed (raw)")
@@ -1709,7 +1842,21 @@ class Vision:
     def guide_run(self, robot, abort=None, start=None, steps=None) -> dict:
         r = vision_guide.run(self, robot, abort, log=lambda s: LOG.info(robot.rid, s), start=start, steps=steps)
         LOG.info(robot.rid, f"놓는 위치 보정 끝: X {r['dx']:+.2f} Y {r['dy']:+.2f} mm, {r['dth']:+.2f}° ({r['tries']}번 옮김)")
+        try:                                           # 높이마다 마지막에 잰 값 + 그 뒤 더 옮긴 양 → [잘 들어감] 이면 '맞았을 때 값'
+            last = {}
+            for x in getattr(self, "_seg_run", None) or []:
+                last[int(round(x["h"]))] = x
+            self.insert_pending = {"samples": [dict(x, after=[round(r["dx"] - x["tot"][0], 3), round(r["dy"] - x["tot"][1], 3)]) for x in last.values()],
+                                   "combo": next((f"{x['pack']}/{x['tank']}" for x in last.values()), ""), "rid": robot.rid,
+                                   "final": [r["dx"], r["dy"], r["dth"]]} if last else {"samples": [], "combo": "", "rid": robot.rid}
+        except Exception as e:
+            self.insert_pending = None
+            LOG.warn("VISION", f"넣기 기록 실패: {e}")
         return r
+
+    def seg_run_start(self):
+        self._seg_run = []
+        self.insert_pending = None
 
     def guide_calibrate(self, robot, abort=None) -> dict:
         cal = vision_guide.calibrate(self, robot, abort, log=lambda s: LOG.info(robot.rid, s))
@@ -1723,7 +1870,7 @@ class Vision:
     def state(self) -> dict:
         return {"have_cv": HAVE_CV, "running": self.cam.running, "error": self.cam.error, "cfg": self.cfg,
                 "resolutions": RESOLUTIONS, "has_ref": self.ref is not None, "alt_refs": len(self.alts), "last": self.last,
-                "guide_last": self.guide_last,
+                "guide_last": self.guide_last, "insert_last": getattr(self, "insert_last", None),
                 "counts": self.counts()}
 
     def counts(self):
