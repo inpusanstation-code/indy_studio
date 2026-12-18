@@ -40,6 +40,7 @@ from typing import Dict, List, Optional
 from core.config import K2_JOB_NAMES, K2_STATION_JOBS
 from core.log import LOG
 from core.robot import NEED_RECOVER
+from program import pyfile
 
 # Contract v1.4 reason_codes 중 JOB 경계에서 쓰는 것
 R_NONE = 0
@@ -179,6 +180,11 @@ class _Channel:
         self.jig_job = None          # 지그 방식: 이번 JOB 이 쓰는 지그 {"color": 1~3, "kind": build|insert|build_insert}
         self.chain: List[str] = []   # 이번 JOB 안에서 이어서 돌릴 프로그램 (조립 → 투입)
         self.jig_restored = False    # 켠 뒤 PLC 지그 상태 워드에서 한 번 되살렸는지
+        self.park = None             # JOB 200 이 HOME 안 가고 포켓 위에서 끝남 {"color", "t", "q"} (2026-12-18 홈 건너뛰기)
+        self.park_home = False       # 포켓 위 대기 → Studio 가 HOME 보내는 중
+        self.park_now = False        # 라인 초기화 → 포켓 위 대기 중이면 바로 HOME
+        self.drop = ""               # 이번에 시작할 프로그램에서 뺄 HOME: tail(끝 HOME) / head(첫 HOME) / both
+        self.chain_drop = ""         # c.chain 다음 프로그램에서 뺄 HOME
 
     def snapshot(self):
         return {"state": self.state, "reason": self.reason,
@@ -191,6 +197,8 @@ class _Channel:
 
 
 SKIP_BUSY_S = 0.5   # 했다치고 넘어가기: BUSY 를 이만큼 보여 준 뒤 DONE
+PARK_WAIT_S = 5.0   # JOB 200 포켓 위 대기: 이 안에 같은 색 201 이 안 오면 Studio 가 HOME 으로
+PARK_TOL_DEG = 2.0  # 201 시작 때 로봇이 포켓 위(200 끝 자세)에 있다고 볼 관절 허용 오차
 
 
 class _Check:
@@ -454,7 +462,10 @@ class K2JobGateway:
             if req_rise and c.pause:
                 c.pend = True
                 self._log(c, "WAIT", "정지 중에 JOB 요청 → 정지가 풀리면 시작")
-            elif (req_rise or (c.pend and c.req == 1)) and not c.pause:
+            elif req_rise and c.park_home and runner.running:
+                c.pend = True
+                self._log(c, "WAIT", "포켓 위 대기 → HOME 가는 중에 JOB 요청 → HOME 도착하면 시작")
+            elif (req_rise or (c.pend and c.req == 1)) and not c.pause and not (c.park_home and runner.running):
                 c.pend = False
                 self._start_job(c, k2, robot, runner)
             if c.req == 0:
@@ -536,6 +547,9 @@ class K2JobGateway:
                 h.result = h.pending
                 if h.check_id in ARRIVAL_CHECK_IDS:     # 도착 검사 결과로 이 사이클 JOB 막기/풀기
                     c.asm_ng_cycle = h.cycle_id if h.result == 4 else None
+                    t = self.tank.get(c.rid)
+                    if t and t.get("cycle") == h.cycle_id:
+                        t["pass"] = h.result == 1          # 홈 건너뛰기는 도착 검사 PASS 인 탱크만 (2026-12-18 Dan)
                     if h.result == 4:
                         self._clog(c, "BLOCK", f"도착 검사 조립불량 NG → CYCLE_ID {h.cycle_id} 의 JOB 201·202·203 은 로봇 작업 안 함")
                 self._post_check(c, k2, plc)
@@ -571,11 +585,11 @@ class K2JobGateway:
             r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival, record=h.rec)
         except TypeError:                                  # record 를 모르는 판정기 (시험용 가짜 등)
             r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
-        if arrival:
-            self._remember_tank(c, h.cycle_id)
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
+        if arrival:
+            self._remember_tank(c, h.cycle_id, r.get("color_code"))
         if r["result"] in (1, 2, 4):
             h.detail = r["msg"]
             h.pending = r["result"]
@@ -669,7 +683,7 @@ class K2JobGateway:
             c.skip_job, c.skip_at = True, time.time()
             self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
             return
-        c.jig_job, c.chain = None, []
+        c.jig_job, c.chain, c.drop, c.chain_drop = None, [], "", ""
         prog = self._renamed((k2.job_programs or {}).get(code, "")) or self._default_program(k2, code)
         if self._jig_on(k2) and code in ("200", "201", "203"):
             prog, err = self._jig_program(c, k2)
@@ -689,7 +703,8 @@ class K2JobGateway:
         if not ok:
             c.jig_job, c.chain = None, []
             return self._to_error(c, reason, msg)
-        ok, msg = self.m.run_program_file(c.rid, prog, False, source="k2")
+        ok, msg = self._run(c, prog, c.drop)
+        c.park = None                                       # 포켓 위 대기는 이 JOB 이 이어받음 (또는 HOME 부터 시작)
         if not ok:
             c.jig_job, c.chain = None, []
             return self._to_error(c, _reason_from_start(msg), msg)
@@ -938,24 +953,8 @@ class K2JobGateway:
         self._log(c, "JIG", f"지그 {PACK_COLORS[v][1]} 비어 있었음 → 조립 {b} → 투입 {ins}")
         return True
 
-    def _remember_tank(self, c, cycle):
-        """도착 검사 뒤 같은 카메라로 탱크 색을 봄 (JOB 201·203 이 쓸 지그 색)"""
-        try:
-            from core import vision as V
-            vis = self.m.vision
-            f = vis.cam.fresh(1, 2.0)
-            if f is None:
-                return
-            cfg = vis.icfg
-            h, w = f.shape[:2]
-            R = {r["name"]: V._px(V._roi_full(r["rect"], cfg), w, h) for r in cfg["rois"]}
-            an = cfg.get("anchor") or (cfg["rois"][0]["name"] if cfg["rois"] else "")
-            tk = R.get(an)
-            pk = next((R[r["name"]] for r in cfg["rois"] if r["name"] != an), None)
-            tank = V.ref_colors(f, pk, tk)[1]
-        except Exception as e:
-            self._clog(c, "TANK", f"탱크 색 못 봄: {e}", err=True)
-            return
+    def _remember_tank(self, c, cycle, tank):
+        """선검사에서 기록한 탱크 색을 그대로 JOB 201·203 지그 선택에 사용."""
         v = {"white": 1, "black": 2, "blue": 3}.get(tank, 0)
         if v:
             self.tank[c.rid] = {"cycle": int(cycle), "color": v, "name": PACK_COLORS[v][1], "t": time.time()}
@@ -974,7 +973,10 @@ class K2JobGateway:
             if w in PACK_COLORS:
                 return w
         t = self.tank.get(c.rid)
-        if t and not t.get("used") and time.time() - t["t"] < TANK_COLOR_MAX_AGE_S and t["color"] in PACK_COLORS:
+        # 2026-12-18 Dan: 도착 검사 결과가 PASS 로 게시된 뒤에만 사전조립 색으로 씀 (NG·판정 전이면 D1049 지그 full=1 유지).
+        #   색 자체는 검사 기록(meta.json color_code)과 201 투입 색에 그대로 남음
+        if (t and t.get("pass") is True and not t.get("used") and time.time() - t["t"] < TANK_COLOR_MAX_AGE_S
+                and t["color"] in PACK_COLORS):
             return t["color"]
         return 0
 
@@ -1012,6 +1014,9 @@ class K2JobGateway:
             if not f:
                 return "", f"파워팩 사전조립 {PACK_COLORS[v][1]} 순서 파일 없음"
             c.jig_job, c.pack_color = {"color": v, "kind": "build"}, PACK_COLORS[v][1]
+            if self._fast_ok(c, k2, v):
+                c.jig_job["fast"], c.drop = True, "tail"
+                why += " · 도착 검사 PASS → 끝나고 HOME 안 감"
             self._log(c, "JIG", f"빈 지그 {PACK_COLORS[v][1]}{why} 에 사전조립 → {f}")
             return f, ""
         v, src = self._tank_color(c, k2)
@@ -1029,14 +1034,20 @@ class K2JobGateway:
             return "", f"탱크 투입 {ko} 순서 파일 없음"
         if st == JIG_FULL:
             c.jig_job = {"color": v, "kind": "insert"}
-            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 팩 있음 → 바로 투입 {ins}")
+            parked = self._parked_at(c, v)
+            if parked:
+                c.drop = "head"
+            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 팩 있음 → 바로 투입 {ins}" + (" (포켓 위에서 HOME 안 거치고)" if parked else ""))
             return ins, ""
         if st == JIG_EMPTY:
             b = fn("JOB200_PACK_", v)
             if not b:
                 return "", f"파워팩 사전조립 {ko} 순서 파일 없음"
             c.jig_job, c.chain = {"color": v, "kind": "build_insert"}, [ins]
-            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 비어 있음 → 먼저 조립 {b} → 투입 {ins}")
+            fast = self._fast_ok(c, k2, v, used_ok=True)
+            if fast:
+                c.drop, c.chain_drop = "tail", "head"
+            self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 비어 있음 → 먼저 조립 {b} → 투입 {ins}" + (" (사이 HOME 안 거침)" if fast else ""))
             return b, ""
         # 확인 필요 (처음 켰을 때·도중에 멈췄을 때): 사람이 누르지 않아도 되게, 지그에서 집어 슬라이드에 놓아 봄 (2026-12-17 Dan)
         #   슬라이드 끝 센서(SLIDE_END)가 팩을 보면 → 그대로 투입 → 지그 빔
@@ -1044,6 +1055,73 @@ class K2JobGateway:
         c.jig_job = {"color": v, "kind": "probe"}
         self._log(c, "JIG", f"탱크 {ko} ({src}) · 지그 {ko} 상태 모름 → 집어 보고 슬라이드 센서로 확인 {ins}")
         return ins, ""
+
+    def _fast_ok(self, c, k2, v, used_ok=False) -> bool:
+        """홈 건너뛰기 조건 (2026-12-18 Dan): 켬 + 도착 검사가 이 색 탱크를 보고 PASS"""
+        if not getattr(k2, "fast_pack_insert", False):
+            return False
+        t = self.tank.get(c.rid)
+        return bool(t and t.get("pass") is True and t.get("color") == v and (used_ok or not t.get("used")))
+
+    def _parked_at(self, c, v) -> bool:
+        """JOB 200 이 이 색 포켓 위에서 끝났고, 바로(PARK_WAIT_S 안) 왔고, 로봇이 아직 그 자리 → 201 첫 HOME 건너뜀"""
+        p = c.park
+        if not p or p["color"] != v or time.time() - p["t"] > PARK_WAIT_S or not p["q"]:
+            return False
+        q = self.m.robots[c.rid].current_q()
+        return bool(q) and all(abs(a - b) <= PARK_TOL_DEG for a, b in zip(q, p["q"]))
+
+    def _run(self, c, prog, drop=""):
+        """프로그램 실행. drop: tail = 끝 HOME 빼기, head = 첫 HOME 빼기 (그 앞에 움직임이 없을 때만), both"""
+        if not drop:
+            return self.m.run_program_file(c.rid, prog, False, source="k2")
+        path = pyfile.resolve_program(prog)
+        if not path:
+            return False, f"프로그램 파일 없음: {prog}"
+        try:
+            p = pyfile.load_py(path, self.m.projects.context(c.rid))
+        except Exception as e:
+            return False, f"로드 실패: {e}"
+        cmds = list(p["commands"])
+        quiet = ("comment", "speed", "wait")
+        if drop in ("head", "both"):
+            for i, x in enumerate(cmds):
+                if x.get("type") == "home":
+                    del cmds[i]
+                    break
+                if x.get("type") not in quiet:
+                    break
+        if drop in ("tail", "both"):
+            for i in range(len(cmds) - 1, -1, -1):
+                if cmds[i].get("type") == "home":
+                    del cmds[i]
+                    break
+                if cmds[i].get("type") not in quiet:
+                    break
+        if not any(x.get("type") in ("movej", "movel", "home", "via") for x in cmds):
+            cmds = list(p["commands"])                      # HOME 뿐인 순서는 그대로
+        return self.m.run_program(c.rid, p["name"] + (" (HOME 건너뜀)" if len(cmds) < len(p["commands"]) else ""), cmds)
+
+    def _park_watch(self, c, k2, robot, runner):
+        """포켓 위 대기: 201 이 PARK_WAIT_S 안에 안 오거나 라인 초기화 → HOME (JOB 사이 IDLE 에서만)"""
+        if c.park_home and not runner.running:
+            c.park_home = False
+            st = runner.state
+            self._log(c, "JIG", "포켓 위 대기 → HOME 도착" if not st.get("error") else f"포켓 위 대기 → HOME 실패: {st.get('error')}",
+                      err=bool(st.get("error")))
+        if not c.park:
+            c.park_now = False
+            return
+        if c.state != "IDLE" or c.req != 0 or runner.running or robot.owner:
+            return
+        late = time.time() - c.park["t"] > PARK_WAIT_S
+        if not (late or c.park_now):
+            return
+        why = "라인 초기화" if c.park_now else f"{PARK_WAIT_S:.0f}초 안에 투입 JOB 안 옴"
+        c.park, c.park_now = None, False
+        ok, msg = self.m.run_program(c.rid, "K2 포켓 위 대기 → HOME", [{"type": "home", "label": "포켓 위 대기 → HOME"}])
+        c.park_home = bool(ok)
+        self._log(c, "JIG", f"{why} → 포켓 위에서 HOME 으로" + ("" if ok else f" 실패: {msg}"), err=not ok)
 
     def _prog_exists(self, fn) -> bool:
         try:
@@ -1089,7 +1167,8 @@ class K2JobGateway:
             nxt = c.chain.pop(0)                               # 조립 끝 → 같은 JOB 안에서 투입
             if c.jig_job:
                 self._jig_set(c.rid, c.jig_job["color"], JIG_USE)
-            ok, msg = self.m.run_program_file(c.rid, nxt, False, source="k2")
+            ok, msg = self._run(c, nxt, c.chain_drop)
+            c.chain_drop = ""
             if not ok:
                 return self._to_error(c, _reason_from_start(msg), f"조립 뒤 투입 시작 실패: {msg}")
             c.detail = nxt
@@ -1099,6 +1178,9 @@ class K2JobGateway:
             if c.jig_job:
                 j, c.jig_job = c.jig_job, None
                 self._jig_set(c.rid, j["color"], JIG_FULL if j["kind"] == "build" else JIG_EMPTY)
+                if j["kind"] == "build" and j.get("fast"):
+                    c.park = {"color": j["color"], "t": time.time(), "q": list(robot.current_q() or [])}
+                    self._log(c, "JIG", f"사전조립 {PACK_COLORS[j['color']][1]} 끝 → HOME 안 가고 포켓 위에서 투입 기다림")
             c.state = "DONE"
             self._done_set(c, (c.cycle_id, c.job_code))
             self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
@@ -1153,10 +1235,13 @@ class K2JobGateway:
                 if self._jig_of(c.rid, x) != JIG_EMPTY:
                     self._jig_set(c.rid, x, JIG_EMPTY, who=f"라인 초기화 {bit}")
             self.tank.pop(c.rid, None)
+            if c.park:
+                c.park_now = True
             self._log(c, "JIG", f"라인 초기화({bit}) → 지그 세 개 빔, 탱크 색 잊음")
 
     def _write_outputs(self, c, k2, robot, runner):
         self._jig_clear_watch(c, k2)
+        self._park_watch(c, k2, robot, runner)
         ready = 0
         if c.state == "IDLE" and c.req == 0:
             ready = 1 if (self.skip.get(c.rid, False) or self._robot_ready(robot, runner)[0]) else 0

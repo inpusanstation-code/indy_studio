@@ -2,7 +2,7 @@
 """K2 통합 HMI · 내 PC AI 도우미
 
 이 PC에 로그인된 Claude Code(claude) 또는 Codex(codex)로 시나리오를 자동으로 쓰게 한다.
-실행:  python ai_helper.py            (통합 서버 주소가 다르면  --hmi http://192.168.3.240:8100)
+실행:  python ai_helper.py            (통합 서버 주소가 다르면  --hmi http://192.168.3.245:8100)
 그러면 브라우저가 http://127.0.0.1:8791/#scn 으로 열린다. 이 주소는 통합 HMI를 그대로 보여 주고(중계),
 [AI에게 부탁]을 누르면 이 PC의 AI가 답을 써서 편집기에 넣는다.
 
@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "2026-12-11"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-HMI = "http://192.168.3.240:8100"
+HMI = "http://192.168.3.245:8100"
 LOCK = threading.Lock()
 
 

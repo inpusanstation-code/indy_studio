@@ -242,7 +242,12 @@ STEP_VEL = 10
 STEP_OK_MM = 1.0       # 35·20 mm 에서 이만큼 안이면 그대로 넣음 (팩이 홈 벽에 닿아 더 안 움직일 때)                 # 내려가며 재는 사이 속도 %
 TONE_DIFF_MAX = 70.0      # 파워팩(부품 네모)·탱크(홈 네모 둘레) 평균 색이 정답 사진과 이만큼 넘게 다르면 다른 색 (같은 색 0~25, 흰/검정·파랑/검정 100 넘음)
 SEG_POS_MM = 1.0           # 35·20 mm 에서 템플릿·YOLO 위치가 이만큼 넘게 엇갈리면 YOLO 로 (12/17)
+SEG_FIRST_MM = 3.0         # 재는 높이(첫 단계)에서 템플릿·YOLO 가 이만큼 넘게 엇갈리면 YOLO 로 (12/18 14:28 흰 팩/검정 탱크: 템플릿이 옛 정답 사진에 맞춰
+                           #  3.4 mm 엇갈린 채 템플릿대로 옮겨 안 들어감. 12/17 12:24 이후 잘 들어간 넣기는 첫 단계 차이 2.4 mm 안)
 SEG_DEG_PER_DEG = 0.45      # YOLO-seg 회전 읽기: 로봇을 1° 돌리면 약 0.44° 로 읽힘 (12/16~17 로그 39번 비교)
+# 맞춘 뒤 마지막에 더 옮기는 양 (팩/탱크 색: 로봇 베이스 X, Y mm). 12/18 Dan OK: 검정 탱크 구멍 뒷라인 안쪽 돌출부를 팩이 눌러 탱크가 솟음
+# (14:39 흰 팩, 15:49 검정 팩) → 앞쪽(아래 라인, +Y)으로 1 mm. 기준값 학습에는 안 넣음(넣으면 누를 때마다 쌓임). 끄고 켜기: vision_work/insert_bias.json 의 on (넣을 때마다 읽음, 다시 켤 필요 없음). 파일이 없거나 잘못되면 안 옮김
+INSERT_BIAS_MAX = 2.0       # 파일에 잘못 적어도 이보다 크게는 안 옮김 (mm)
 FIRST_SETTLE_S = 1.2       # 첫 재기 전 기다림: 빠르게 와서 바로 재면 흡착 컵에서 부품이 아직 흔들림 (자동 설정은 1.5초 기다림)
 
 
@@ -474,6 +479,14 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
         if i == 0 and not m.get("combo_same") and max(float(m.get("tone_diff") or 0), float(m.get("tank_diff") or 0)) > TONE_DIFF_MAX and log:
             log(f"놓는 위치 보정: 이 색 조합과 색이 가까운 정답 사진이 없어 가장 비슷한 사진으로 맞춤 (색 차이 파워팩 {float(m.get('tone_diff') or 0):.0f}, 탱크 {float(m.get('tank_diff') or 0):.0f})")
         d = correction(m, cal, cfg.get("guide_rot_on", True))
+        sg0 = m.get("seg") if isinstance(m.get("seg"), dict) else None
+        if sg0 and sg0.get("ok") and sg0.get("ex") is not None and sg0.get("ey") is not None:
+            ds = correction({"ok": True, "ex": float(sg0["ex"]), "ey": float(sg0["ey"]), "eth": 0.0}, cal, False)
+            if ds and math.hypot(d[0] - ds[0], d[1] - ds[1]) > SEG_FIRST_MM:
+                if log:
+                    log(f"놓는 위치 보정 {i + 1}: 템플릿 X {d[0]:+.2f} Y {d[1]:+.2f} / YOLO X {ds[0]:+.2f} Y {ds[1]:+.2f} mm 로 "
+                        f"{SEG_FIRST_MM:g} mm 넘게 엇갈려 YOLO 값으로 옮김")
+                d = (ds[0], ds[1], d[2])
         # 12/16 15:06 검정 팩+검정 탱크: 회전을 -4.5 → -4.5 → +1.0 → +4.2° 로 읽으며 왔다 갔다, 위치도 같이 흔들려 멈춤
         # → 한 번 돌린 뒤에도 회전이 크게 남거나 부호가 바뀌면 회전 읽기를 믿지 않고 그 뒤로는 위치만 고침
         if rot3:      # 12/17: 3장 중간값 + 한 번 상한이라 '덜 줄었다'는 흔들림이 아님 → 돌렸는데 반대로 크게 넘어간 때만 회전 읽기를 그만 믿음

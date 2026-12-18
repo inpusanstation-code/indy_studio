@@ -116,7 +116,7 @@ def main():
     gw = m.k2
     check("READY=1", wait(lambda: rd(k.job_ready) == 1))
     def see(v, cyc):   # 도착 검사가 탱크 색을 봄
-        gw.tank[rid] = {"cycle": cyc, "color": v, "name": "", "t": time.time()}
+        gw.tank[rid] = {"cycle": cyc, "color": v, "name": "", "t": time.time(), "pass": True}
     print("1. 처음: 전부 '빔'. 탱크 색 모름 → 지그 full 1 (200 안 옴)")
     check("처음 빔", all(gw._jig_of(rid, v) == "empty" for v in (1, 2, 3)), gw.jig)
     check("색 모름 → full 1", wait(lambda: rd("D1049") == 1))
@@ -152,7 +152,7 @@ def main():
     check("200 검정", job(m, k, rid, 200, 0) == "DONE" and "JOB200_PACK_BLACK" in last(m, rid), last(m, rid))
     print("7. 도착 검사 탱크 색 (PLC 색 0): 파랑 기억 → 201 파랑 투입")
     m.plc.write("D1043", 0)
-    gw.tank[rid] = {"cycle": 30, "color": 3, "name": "파랑", "t": time.time()}
+    gw.tank[rid] = {"cycle": 30, "color": 3, "name": "파랑", "t": time.time(), "pass": True}
     check("201 파랑", job(m, k, rid, 201, 30) == "DONE" and "JOB201_TANK_INSERT_BLUE" in last(m, rid) and "도착 검사" in last(m, rid, 6), last(m, rid, 6))
     check("지그 파랑 빔", gw._jig_of(rid, 3) == "empty")
     print("8. 투입 중 중단(REQ OFF) → 지그 '빔'")
@@ -215,11 +215,11 @@ def main():
     for v in (1, 2, 3):
         gw._jig_set(rid, v, "empty")
     mk("SEQ_JOB201_TANK_INSERT_WHITE", [{"type": "home"}])
-    gw.tank[rid] = {"cycle": 50, "color": 3, "name": "파랑", "t": time.time()}
+    gw.tank[rid] = {"cycle": 50, "color": 3, "name": "파랑", "t": time.time(), "pass": True}
     check("200 → 파랑 (탱크 색)", job(m, k, rid, 200, 0) == "DONE" and "JOB200_PACK_BLUE" in last(m, rid), last(m, rid))
-    gw.tank[rid] = {"cycle": 51, "color": 3, "name": "파랑", "t": time.time()}
+    gw.tank[rid] = {"cycle": 51, "color": 3, "name": "파랑", "t": time.time(), "pass": True}
     check("파랑 차 있으면 → 조립 안 함, full 1", job(m, k, rid, 200, 0) == "DONE" and "팩 있음" in last(m, rid) and rd("D1049") == 1, last(m, rid))
-    gw.tank[rid] = {"cycle": 52, "color": 1, "name": "흰색", "t": time.time()}
+    gw.tank[rid] = {"cycle": 52, "color": 1, "name": "흰색", "t": time.time(), "pass": True}
     check("201 흰 투입", job(m, k, rid, 201, 52) == "DONE")
     check("투입 뒤 200 → 쓴 탱크 색 안 따라감, 조립 안 함", job(m, k, rid, 200, 0) == "DONE" and "탱크 색 모름" in last(m, rid), last(m, rid, 3))
     check("투입 뒤 full 1", wait(lambda: rd("D1049") == 1))
@@ -262,6 +262,63 @@ def main():
     check("시작 → 전부 빔", wait(lambda: all(gw._jig_of(rid, v) == "empty" for v in (1, 2, 3))), gw.jig[rid])
     gw._jig_set(rid, 2, "full"); time.sleep(0.4)
     check("D7000 1 유지 중엔 안 지움", gw._jig_of(rid, 2) == "full")
+    print("18. 도착 검사 PASS + 색 앎 → 200 끝에 HOME 안 감 → 바로 온 201 은 첫 HOME 건너뜀 (2026-12-18)")
+    for col in ("WHITE", "BLACK", "BLUE"):
+        mk(f"SEQ_JOB200_PACK_{col}", [{"type": "comment", "text": "c"}, {"type": "home"}, {"type": "movej", "jpos": q, "vel": 60}, {"type": "comment", "text": "HOME 복귀"}, {"type": "home"}])
+        mk(f"SEQ_JOB201_TANK_INSERT_{col}", [{"type": "comment", "text": "c"}, {"type": "home"}, {"type": "movej", "jpos": q, "vel": 60}, {"type": "home"}])
+    k.jig_clear_bit = "M3105"; m.plc.write("M3105", 0)
+    robot = m.robots[rid]
+    at = lambda p: all(abs(a - b) < 0.5 for a, b in zip(robot.current_q(), p))
+    def seep(v, cyc, ok=True):
+        gw.tank[rid] = {"cycle": cyc, "color": v, "name": "", "t": time.time(), "pass": ok}
+    for v in (1, 2, 3):
+        gw._jig_set(rid, v, "empty")
+    seep(2, 50)
+    check("200 DONE", job(m, k, rid, 200, 0) == "DONE", last(m, rid))
+    check("200 끝 HOME 안 감 (포켓 위)", at(q) and not at(home), robot.current_q())
+    check("포켓 위 기록", "포켓 위에서 투입 기다림" in last(m, rid, 3), last(m, rid, 3))
+    check("201 DONE", job(m, k, rid, 201, 50) == "DONE", last(m, rid, 5))
+    check("201 HOME 안 거침", "HOME 안 거치고" in last(m, rid, 5), last(m, rid, 5))
+    check("201 끝은 HOME", at(home), robot.current_q())
+    print("19. 포켓 위 대기인데 201 이 5초 안에 안 옴 → Studio 가 HOME")
+    seep(1, 51)
+    check("200 흰색 DONE", job(m, k, rid, 200, 0) == "DONE" and at(q), last(m, rid))
+    check("HOME 으로 감", wait(lambda: at(home) and not m.runners[rid].running, 12), robot.current_q())
+    check("HOME 기록", wait(lambda: "HOME 도착" in last(m, rid, 3), 3), last(m, rid, 3))
+    check("늦은 201 은 HOME 부터 (건너뛰지 않음)", job(m, k, rid, 201, 51) == "DONE" and "HOME 안 거치고" not in last(m, rid, 4), last(m, rid, 4))
+    print("20. 도착 검사 NG(PASS 아님) → 예전처럼 200 끝 HOME")
+    seep(3, 52, ok=False)
+    check("200 파랑 DONE, HOME", job(m, k, rid, 200, 0) == "DONE" and at(home) and "HOME 안 감" not in last(m, rid, 3), last(m, rid, 3))
+    gw._jig_set(rid, 3, "empty")
+    print("21. 포켓 위 대기 중 라인 초기화(M3105) → 바로 HOME")
+    seep(3, 53)
+    check("200 파랑 포켓 위", job(m, k, rid, 200, 0) == "DONE" and at(q), robot.current_q())
+    m.plc.write("M3105", 1)
+    check("초기화 → HOME", wait(lambda: at(home) and not m.runners[rid].running, 4), robot.current_q())
+    check("초기화 기록", "라인 초기화 → 포켓 위에서 HOME" in last(m, rid, 4), last(m, rid, 4))
+    m.plc.write("M3105", 0); time.sleep(0.2)
+    print("22. 201 안에서 조립 → 투입 (도착 검사 PASS) → 사이 HOME 안 거침")
+    seep(2, 54)
+    gw._jig_set(rid, 2, "empty")
+    check("201 DONE", job(m, k, rid, 201, 54, 60) == "DONE", last(m, rid, 6))
+    check("사이 HOME 안 거침 기록", "사이 HOME 안 거침" in last(m, rid, 8), last(m, rid, 8))
+    k.fast_pack_insert = False
+    print("23. 끄면 예전대로")
+    seep(1, 55)
+    gw._jig_set(rid, 1, "empty")
+    check("200 끝 HOME", job(m, k, rid, 200, 0) == "DONE" and at(home), robot.current_q())
+    print("24. 도착 검사 판정 전·NG → 색은 알아도 사전조립 안 함 (D1049 지그 full 1), PASS 게시 뒤에만 0")
+    k.fast_pack_insert = True
+    gw._jig_set(rid, 2, "empty")
+    gw.tank[rid] = {"cycle": 60, "color": 2, "name": "", "t": time.time()}
+    check("판정 전 → full 1", wait(lambda: rd("D1049") == 1))
+    check("판정 전 200 → 조립 안 함", job(m, k, rid, 200, 0) == "DONE" and "JOB200_PACK" not in last(m, rid, 2), last(m, rid, 2))
+    gw.tank[rid]["pass"] = False
+    time.sleep(0.3)
+    check("NG → full 1 유지", rd("D1049") == 1)
+    check("NG 색은 남음", gw.tank[rid]["color"] == 2)
+    gw.tank[rid]["pass"] = True
+    check("PASS → full 0", wait(lambda: rd("D1049") == 0))
     print("10. 지그 방식 끄면 예전대로 (지그 full 안 씀)")
     k.jig_mode = "off"; m.plc.write("D1049", 0)
     check("200 예전 흰색", job(m, k, rid, 200, 0) == "DONE" and "JOB200_PACK_WHITE" in last(m, rid), last(m, rid))

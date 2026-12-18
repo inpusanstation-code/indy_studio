@@ -580,16 +580,33 @@ def _watch_parent(pid):
 
 
 def _push_studio_ip_loop():
-    """Studio PC IP 가 바뀌면(공유기 DHCP) .36·.43 에 적힌 Studio 주소를 새 IP로 (tools/studio_ip/push_studio_ip.py). 10분마다 확인."""
+    """Studio PC IP 가 바뀌면(공유기 DHCP) .36·.43 에 적힌 Studio 주소를 새 IP로 (tools/studio_ip/push_studio_ip.py).
+    자기 IP 는 30초마다 보고, 바뀌면 바로 · 안 바뀌어도 10분마다 한 번 실행 (.36 이 재부팅돼 옛 파일이 남은 경우 대비)."""
+    import socket
     import subprocess
     script = r"D:\HSJ\Project\tools\studio_ip\push_studio_ip.py"
-    while os.path.exists(script):
+
+    def own_ip():
         try:
-            subprocess.run([sys.executable, script], capture_output=True, timeout=120,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(600)
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("192.168.3.1", 9))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except OSError:
+            return ""
+
+    last_ip, last_run = None, 0.0
+    while os.path.exists(script):
+        ip = own_ip()
+        if ip != last_ip or time.time() - last_run >= 600:
+            try:
+                subprocess.run([sys.executable, script], capture_output=True, timeout=120,
+                               creationflags=0x08000000 if os.name == "nt" else 0)
+            except Exception:  # noqa: BLE001
+                pass
+            last_ip, last_run = ip, time.time()
+        time.sleep(30)
 
 
 def main():

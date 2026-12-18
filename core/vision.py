@@ -1032,25 +1032,31 @@ class CheckRecords:
             d = os.path.join(self.root, day, rid_)
             rec = None
             if os.path.exists(os.path.join(d, "meta.json")):
-                try:
-                    with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
-                        rec = json.load(f)
-                except (OSError, ValueError):
-                    rec = None
+                # 읽기 실패 시 기존 이력을 새 검사로 덮어쓰지 않는다.
+                with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
+                    rec = json.load(f)
+                if not isinstance(rec, dict) or not isinstance(rec.get("requests"), list):
+                    raise ValueError(f"검사 기록 형식 오류: {rid_}")
             if rec is None:
                 rec = {"id": rid_, "day": day, "station": station, "robot": rid, "cycle_id": int(cycle_id),
                        "check_id": int(check_id), "check_type": CHECK_TYPES.get(int(check_id), f"CHECK {check_id}"),
                        "attempt": int(attempt), "recovery": int(recovery), "mode": mode, "requests": []}
-            rec["requests"].append({"req_ts": _now_ms()})
+            req = {"req_ts": _now_ms()}
+            if station == "ST2" and int(check_id) == 3:
+                req["color_code"] = None  # 이 촬영의 실측값만 사용. 이전 촬영·지그·기본 색은 사용하지 않음
+            rec["requests"].append(req)
             rec["retransmit"] = len(rec["requests"]) - 1
             self._save(rec, "req")
         return rec
 
-    def add_shot(self, rec, original, annotated, r):
+    def add_shot(self, rec, original, annotated, r, *, judged_ts=None):
         with self._lock:
-            d = self._dir(rec)
-            n = sum(1 for q in rec["requests"] if q.get("shot")) + 1
             cur = rec["requests"][-1]
+            # 늦게 끝난 검사나 동일 요청의 재호출이 기존 촬영·색인을 덮지 않게 한다.
+            if any(key in cur for key in ("judged_ts", "aborted_ts", "posted_ts", "acked_ts")):
+                return
+            d = self._dir(rec)
+            n = max((q.get("shot") or 0 for q in rec["requests"]), default=0) + 1
             files = {}
             if original is not None:
                 files["original"] = f"shot{n}_original.jpg"
@@ -1058,7 +1064,10 @@ class CheckRecords:
             if annotated is not None:
                 files["annotated"] = f"shot{n}_annotated.jpg"
                 _write_img(os.path.join(d, files["annotated"]), annotated)
-            cur.update(shot=n, judged_ts=_now_ms(), vision_result=r.get("result"), vision_text=r.get("text"),
+            if "color_code" in cur:
+                color = r.get("color_code")
+                cur["color_code"] = color if color in COMBO_COLORS and r.get("result") in (PASS, NG, ASM_NG) else None
+            cur.update(shot=n, judged_ts=judged_ts or _now_ms(), vision_result=r.get("result"), vision_text=r.get("text"),
                        vision_msg=r.get("msg", ""), parts=[{"name": p.get("name"), "ok": p.get("ok")} for p in r.get("parts", [])],
                        **files)
             self._save(rec, "judged")
@@ -1080,7 +1089,9 @@ class CheckRecords:
             json.dump(rec, f, ensure_ascii=False, indent=1)
         safe_replace(tmp, os.path.join(d, "meta.json"))
         cur = rec["requests"][-1]
-        line = {"ts": _now_ms(), "what": what, "id": rec["id"], "cycle_id": rec["cycle_id"], "check_id": rec["check_id"],
+        # MAIN은 색인으로 meta.json을 찾는다. 파일 교체가 끝난 뒤 같은 판정 시각을 게시한다.
+        ts = cur["judged_ts"] if what == "judged" and "color_code" in cur else _now_ms()
+        line = {"ts": ts, "what": what, "id": rec["id"], "cycle_id": rec["cycle_id"], "check_id": rec["check_id"],
                 "check_type": rec["check_type"], "attempt": rec["attempt"], "retransmit": rec.get("retransmit", 0),
                 "result": cur.get("result", cur.get("vision_result")), "msg": cur.get("vision_msg", "")}
         with open(os.path.join(self.root, f"index_{rec['day']}.jsonl"), "a", encoding="utf-8") as f:
@@ -1494,6 +1505,11 @@ class Vision:
             rois = self._rois_full_px(w, h)
             refs = ([("정답 사진", self.ref)] if self.ref is not None else []) + \
                 [(f"다른 색 {i}", x) for i, x in enumerate(self.alts, 1)]
+            # 12/18 14:28 Dan OK: 흰 팩/검정 탱크(정답 사진 없는 조합)가 옛 기본 정답 사진(낮은 높이 사진 없음)에 맞춰져
+            # 3 mm 빗나가고 내려가며 다시 재지도 않아 안 들어감 → 낮은 높이 사진이 있는 다른 색 사진이 하나라도 있으면 기본 사진은 후보에서 뺌
+            if at_h is None and self.ref is not None and not self.href_heights("main") \
+                    and any(self.href_heights(n) for n in self.alt_names):
+                refs = [r for r in refs if r[0] != "정답 사진"]
             if at_h is not None:
                 hp = self.href_path(key, at_h)
                 hx = _read_img(hp) if hp and os.path.exists(hp) else None
@@ -1550,7 +1566,8 @@ class Vision:
                     refs = same
                 # 12/16 12:16: 같은 색 사진이 여럿이면 예전 사진(50 mm 한 장)이 0.001 차이로 뽑혀 내려가며 다시 재기가 안 됐음
                 # → 낮은 높이 사진까지 있는(새로 잡은) 정답 사진이 있으면 그것만 (같은 색 안에서만. 다른 색 새 사진으로 넘어가지 않게)
-                if at_h is None and same:
+                # 12/18: 같은 색 사진이 하나도 없을 때도(전부 후보) 낮은 높이 사진이 있는 것만 (옛 사진에 맞춰 다시 재기 없이 넣는 것 막음)
+                if at_h is None:
                     newer = [(n, x) for n, x in refs if self.href_heights(self.ref_key(n))]
                     if newer:
                         refs = newer
@@ -1852,6 +1869,35 @@ class Vision:
         except Exception as e:
             self.insert_pending = None
             LOG.warn("VISION", f"넣기 기록 실패: {e}")
+        return self._insert_bias(robot, r, abort)
+
+    def _insert_bias(self, robot, r, abort=None) -> dict:
+        """색 조합별로 마지막에 조금 더 옮김 (vision_work/insert_bias.json, on=false 면 안 옮김). 비스듬히 내려가지 않게 지금 높이에서 먼저 옆으로 옮긴 뒤 넣음.
+        기준값 기록(insert_pending samples)은 옮기기 전 값 그대로"""
+        combo = (getattr(self, "insert_pending", None) or {}).get("combo", "")
+        bx = by = 0.0
+        try:
+            with open(os.path.join(self.dir, "insert_bias.json"), encoding="utf-8") as fp:
+                b = json.load(fp)
+            if b.get("on") is True and combo in b.get("mm", {}):
+                lim = vision_guide.INSERT_BIAS_MAX
+                bx, by = (max(-lim, min(lim, float(x))) for x in b["mm"][combo])
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            bx = by = 0.0
+            LOG.warn("VISION", f"insert_bias.json 을 못 읽어 더 옮기지 않음: {e}")
+        if not bx and not by:
+            return r
+        p = robot.current_p()
+        if not p:
+            raise vision_guide.GuideError("놓는 위치 보정: 로봇 현재 위치를 못 읽음")
+        ok, msg = robot.movel(vision_guide.shifted(list(p), bx, by, 0.0), vel=vision_guide.STEP_VEL, acc=vision_guide.STEP_VEL, abort=abort)
+        if not ok:
+            raise vision_guide.GuideError(f"놓는 위치 보정: 마지막 옮김 실패: {msg}")
+        r = dict(r, dx=round(r["dx"] + bx, 2), dy=round(r["dy"] + by, 2))
+        self.insert_pending = dict(self.insert_pending, bias=[bx, by], final=[r["dx"], r["dy"], r["dth"]])
+        LOG.info(robot.rid, f"놓는 위치 보정: {combo} 는 X {bx:+.1f} Y {by:+.1f} mm 더 옮겨 넣음 → 최종 X {r['dx']:+.2f} Y {r['dy']:+.2f} mm")
         return r
 
     def seg_run_start(self):
@@ -2054,6 +2100,23 @@ class Vision:
         _write_img(self.ref_path, f)
         self.ref = f
 
+    def _arrival_color(self):
+        """선검사 직후 한 장으로 실측. MAIN 기록과 K2 지그 선택에 같은 색을 사용한다."""
+        try:
+            f = self.cam.fresh(1, 2.0)
+            if f is None:
+                return None
+            cfg = self.icfg
+            h, w = f.shape[:2]
+            boxes = {r["name"]: _px(_roi_full(r["rect"], cfg), w, h) for r in cfg["rois"]}
+            anchor = cfg.get("anchor") or next(iter(boxes), "")
+            pack = next((box for name, box in boxes.items() if name != anchor), None)
+            tank = ref_colors(f, pack, boxes.get(anchor))[1]
+            return tank if tank in COMBO_COLORS else None
+        except Exception as e:
+            LOG.warn("VISION", f"탱크 색 못 봄: {e}")
+            return None
+
     def judge(self, source="화면", asm_only=False, record=None) -> dict:
         """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'.
         asm_only: 도착 검사 - ST1 조립 네모만 보고 PASS / 조립불량 NG"""
@@ -2094,11 +2157,16 @@ class Vision:
                     self._save_result(f, r)
                 except Exception as e:
                     LOG.warn("VISION", f"판정 사진 저장 실패: {e}")
+            # 기존 도착 검사 직후의 색 촬영을 기록 저장 앞으로 옮김. 추가 촬영 대기로 판정 시각을 미루지 않는다.
+            judged_ts = None
+            if asm_only:
+                judged_ts = _now_ms()
+                r["color_code"] = self._arrival_color()
             if record is not None:                  # PLC CHECK 기록: 원본·표시본·시각 (사진이 없어도 판정 시각·결과는 남김)
                 try:
                     raw = locals().get("f_raw")
                     ann = annotate(correct(crop(f, self.cfg), self.cfg), self.icfg, r) if f is not None else None
-                    self.checks.add_shot(record, raw, ann, r)
+                    self.checks.add_shot(record, raw, ann, r, judged_ts=judged_ts)
                     r["check_record"] = record["id"]
                 except Exception as e:
                     LOG.warn("VISION", f"검사 기록 사진 저장 실패: {e}")

@@ -189,6 +189,9 @@ class K2JobConfig:
     jig_mode: str = "off"
     jig_full_word: str = ""      # word 0/1 (→PLC): 1 = 빈 지그 없음 → PLC 가 JOB 200 을 안 보냄. ST2 D1049
     jig_clear_bit: str = ""      # bit (PLC→, 선택): 0→1 이면 지그 상태 전부 빔·탱크 색 잊음 (라인 초기화). ST2 M3105,D7000 (초기화·시작)
+    # 2026-12-18 Dan: 도착 검사 PASS·색 앎 → JOB 200 은 HOME 안 가고 포켓 위에서 끝, 바로 이어 온 201 은 HOME 안 거치고 포켓으로.
+    #   201 이 PARK_WAIT_S 안에 안 오거나 라인 초기화가 오면 Studio 가 HOME 으로 보냄. False = 예전처럼 매번 HOME
+    fast_pack_insert: bool = True
     jig_state_word: str = ""     # word (→PLC), 선택: bit0~2 팩 있음(흰·검·파), bit4~6 확인 필요, bit8~10 조립·꺼내는 중. ST2 D1051 (D1050 은 래더가 오류 상세 코드로 읽음)
     # ST2 색별 지그 기본값을 한 번 넣었는지 (2026-12-17 Dan: 켬·D1049·D1050 을 적용해 두되 화면에서 계속 바꿀 수 있게).
     #   0 = 아직 → 읽을 때 한 번만 켬·D1049·D1050 으로 채우고 1 로 바꿈. 그 뒤로는 화면에서 바꾼 값을 그대로 둠
