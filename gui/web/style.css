@@ -54,6 +54,9 @@ input[type=number]{width:90px}
 input:focus,select:focus{outline:none;border-color:var(--acc)}
 .chk{display:flex;align-items:center;gap:6px;cursor:pointer}
 .note{color:var(--dim);font-size:12px;margin:8px 0}
+/* 주소·경로는 마우스로 긁어 복사할 수 있게 (pywebview 는 body 글자 선택을 막음) */
+.addr,.note,.mono{-webkit-user-select:text;user-select:text;cursor:text}
+.btn.addrcopy{padding:2px 8px;font-size:12px;margin-left:4px}
 .form{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 12px}
 .form label{display:flex;flex-direction:column;gap:3px;color:var(--dim);font-size:12px}
 .form label input,.form label select{color:var(--text);width:100%}

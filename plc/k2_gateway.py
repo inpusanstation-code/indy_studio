@@ -59,6 +59,11 @@ R_PATH_NOT_READY = 5003    # PATH_NOT_READY
 R_DUPLICATE = 3011         # DUPLICATE_REQUEST: 이미 완료한 JOB 과 같은 요청
 R_SLIDE_END = 4101         # SLIDE_END_NOT_DETECTED: 슬라이드 끝 센서 미감지 (재시도 뒤에도)
 
+# 공급 확인(slide_end_mode=supply, 2026-12-21 Dan)
+SUPPLY_WAIT_S = 6.0        # 슬라이드 끝 센서 기다림. 실측: 거의 바로, 가장 늦은 것 약 4초
+SUPPLY_RETRY_NEED_S = 66   # 다시 집기 → 센서 → 투입 → HOME 에 필요한 시간. JOB 제한시간이 이만큼 안 남았으면 다시 집지 않음
+SUPPLY_MAX_PRODUCTS = 2    # 이만큼 연속으로 공급 실패면 슬라이드 막힘으로 보고 오류 4101
+
 REASON_NAMES = {
     0: "NONE", 3001: "PLC_COMM_ERROR", 3002: "ROBOT_COMM_ERROR", 3004: "GATEWAY_ERROR",
     3005: "PATH_SCHEMA_ERROR", 3011: "DUPLICATE_REQUEST", 3006: "PATH_OUT_OF_RANGE", 4001: "ROBOT_TIMEOUT",
@@ -184,6 +189,12 @@ class _Channel:
         self.park_home = False       # 포켓 위 대기 → Studio 가 HOME 보내는 중
         self.park_now = False        # 라인 초기화 → 포켓 위 대기 중이면 바로 HOME
         self.drop = ""               # 이번에 시작할 프로그램에서 뺄 HOME: tail(끝 HOME) / head(첫 HOME) / both
+        self.sup = None              # 공급 확인: 이번 JOB {"tried", "end", "on_slide"}
+        self.sup_miss = None         # 팩을 투입 안 하고 끝낸 제품 {"cycle", "color"} → 비전 PASS 여도 NG, 203 은 새로 안 쌓음
+        self.layers = None           # 투입한 파워팩 3단 색 {"cycle", "colors": {engine, trans, cool}} (작업 카메라)
+        self.color_bad = None        # 색 조합 NG 를 낸 제품 {"cycle", "why"} → 203 은 로봇 안 움직임 (이미 팩이 들어 있음)
+        self.sup_slide = 0           # 슬라이드에 걸려 있을 수 있는 팩 색 (0 = 없음·모름)
+        self.sup_count = 0           # 연속 공급 실패 제품 수
         self.chain_drop = ""         # c.chain 다음 프로그램에서 뺄 HOME
 
     def snapshot(self):
@@ -545,6 +556,12 @@ class K2JobGateway:
                 threading.Thread(target=self._vision_judge, args=(c, h.vis), daemon=True).start()
             if h.pending:
                 h.result = h.pending
+                if h.check_id in ARRIVAL_CHECK_IDS:
+                    c.sup_miss = c.layers = c.color_bad = None   # 새 제품
+                elif h.result == 1 and self._sup_missed(c, h.cycle_id):
+                    h.result = 2
+                    h.detail = f"파워팩 투입 안 한 제품 → NG (판정은 PASS 였음: {h.detail})"
+                    self._clog(c, "SUPPLY", h.detail, err=True)
                 if h.check_id in ARRIVAL_CHECK_IDS:     # 도착 검사 결과로 이 사이클 JOB 막기/풀기
                     c.asm_ng_cycle = h.cycle_id if h.result == 4 else None
                     t = self.tank.get(c.rid)
@@ -581,15 +598,34 @@ class K2JobGateway:
         """카메라 판정 (별도 스레드). PASS·NG·조립불량 NG, 그리고 제품이 안 멈추면 ERROR 게시. 그 밖의 판정 불가는 사람이 고를 때까지 기다림"""
         h = c.chk
         arrival = h.check_id in ARRIVAL_CHECK_IDS
+        k2, cyc, found = self.m.robots[c.rid].cfg.k2, h.cycle_id, {}
+
+        def verdict(r):
+            """카메라 판정 직후 (사진·화면·기록에 남기 전): NG 로 바꿀 이유, 없으면 "" """
+            bad = self._color_check(c, k2, r)
+            if bad:
+                found["color"] = bad
+            elif r["result"] == 1 and self._same_cycle(c.color_bad, cyc):
+                bad = c.color_bad["why"] + " (앞 검사)"
+            elif r["result"] == 1 and self._sup_missed(c, cyc):
+                bad = "파워팩 투입 안 한 제품"
+            return bad
+        src = f"CHECK {h.check_id}" + (" 도착" if arrival else "")
         try:
-            r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival, record=h.rec)
-        except TypeError:                                  # record 를 모르는 판정기 (시험용 가짜 등)
-            r = self.m.vision.judge(f"CHECK {h.check_id}" + (" 도착" if arrival else ""), asm_only=arrival)
+            r = self.m.vision.judge(src, asm_only=arrival, record=h.rec, **({} if arrival else {"verdict": verdict}))
+        except TypeError:                                  # record·verdict 를 모르는 판정기 (시험용 가짜 등)
+            r = self.m.vision.judge(src, asm_only=arrival)
         mode = self.m.robots[c.rid].cfg.k2.check_mode      # 판정 중에 설정이 바뀌었을 수 있음
         if h.vis is not token or h.state != "JUDGING" or h.pending or mode != "vision":
             return                                         # 취소됐거나, 사람이 먼저 골랐거나, 수동으로 바꿈
         if arrival:
             self._remember_tank(c, h.cycle_id, r.get("color_code"))
+        if not arrival and not r.get("checked"):           # verdict 를 모르는 판정기
+            bad = verdict(r)
+            if bad:
+                r = {**r, "result": 2, "text": "NG", "msg": bad + (f" · {r['msg']}" if r["result"] == 2 else "")}
+        if found.get("color"):
+            c.color_bad = {"cycle": h.cycle_id, "why": found["color"]}
         if r["result"] in (1, 2, 4):
             h.detail = r["msg"]
             h.pending = r["result"]
@@ -678,12 +714,18 @@ class K2JobGateway:
             # 했다치고(가짜 완료)도 하지 않음: 오류로 답해 PLC·MAIN 이 알게
             return self._to_error(c, R_INVALID_SEQ, f"조립불량 NG(4) 판정 사이클 {c.cycle_id} - JOB {code} 로봇 작업 안 함 "
                                                     "(도착 검사에서 조립불량. 래더가 이 제품은 건너뛰어야 함)")
+        if code == "203" and self._same_cycle(c.color_bad, c.cycle_id):
+            # 색 조합 NG: 탱크에 팩이 이미 들어 있어 다시 넣으면 부딪힘 → 로봇 안 움직이고 DONE, 재검사도 NG → 래더가 NG 보류
+            c.state, c.reason, c.detail = "DONE", R_NONE, "색 조합 NG - 재작업 안 함 (팩이 이미 들어 있음)"
+            self._log(c, "COLOR", f"JOB 203: {c.color_bad['why']} → 팩이 이미 들어 있어 로봇 안 움직이고 DONE, 재검사에서 다시 NG")
+            return
         if self.skip.get(c.rid, False):
             c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, "했다치고 넘어가기 (로봇 실행 안 함)"
             c.skip_job, c.skip_at = True, time.time()
             self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
             return
         c.jig_job, c.chain, c.drop, c.chain_drop = None, [], "", ""
+        c.sup = {"tried": False, "end": False, "prog": ""} if self._sup_on(k2) and code in ("201", "203") else None
         prog = self._renamed((k2.job_programs or {}).get(code, "")) or self._default_program(k2, code)
         if self._jig_on(k2) and code in ("200", "201", "203"):
             prog, err = self._jig_program(c, k2)
@@ -710,7 +752,7 @@ class K2JobGateway:
             return self._to_error(c, _reason_from_start(msg), msg)
         if c.jig_job:                                       # 로봇이 움직이기 시작한 뒤에만 지그 상태를 바꿈
             j = c.jig_job
-            self._jig_set(c.rid, j["color"], JIG_USE if j["kind"] == "insert" else JIG_BUILD)
+            self._jig_set(c.rid, j["color"], JIG_USE if j["kind"] in ("insert", "resupply") else JIG_BUILD)
         c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, prog
         tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
         if tmo <= 0:
@@ -936,7 +978,8 @@ class K2JobGateway:
         """지그에서 집어 투입했는데 슬라이드 끝 센서가 못 봄 = 지그가 비어 있었음(팩 있음으로 알았거나 모름)
         → 빔으로 고치고 같은 JOB 안에서 그 색 조립 → 투입 (슬라이드 센서 방식 stop 이어도 이걸 먼저 함)"""
         j = c.jig_job
-        if not j or j.get("kind") not in ("probe", "insert") or "SLIDE_END ON 대기 타임아웃" not in err:
+        kinds = ("probe",) if c.sup is not None else ("probe", "insert")     # 공급 확인이면 '팩 있음'은 다시 집기로
+        if not j or j.get("kind") not in kinds or "SLIDE_END ON 대기 타임아웃" not in err:
             return False
         v = j["color"]
         b = f"IndyProg_SEQ_JOB200_PACK_{PACK_COLORS[v][0]}.py"
@@ -1032,6 +1075,11 @@ class K2JobGateway:
         ins = fn("JOB201_TANK_INSERT_", v)
         if not ins:
             return "", f"탱크 투입 {ko} 순서 파일 없음"
+        if code == "203" and self._sup_on(k2) and self._sup_missed(c, c.cycle_id):
+            # 앞 201 에서 팩이 안 옴: 슬라이드에 걸려 있을 수 있어 새 팩을 쌓지 않고, 늦게 온 팩을 쓰거나 포켓에서 다시 집기만
+            c.jig_job = {"color": v, "kind": "resupply", "was": st}
+            self._log(c, "SUPPLY", f"재작업 {ko}: 앞에서 공급 안 된 제품 → 새로 안 쌓고 슬라이드 확인·다시 집기 {ins}")
+            return ins, ""
         if st == JIG_FULL:
             c.jig_job = {"color": v, "kind": "insert"}
             parked = self._parked_at(c, v)
@@ -1073,7 +1121,9 @@ class K2JobGateway:
 
     def _run(self, c, prog, drop=""):
         """프로그램 실행. drop: tail = 끝 HOME 빼기, head = 첫 HOME 빼기 (그 앞에 움직임이 없을 때만), both"""
-        if not drop:
+        if c.sup is not None:
+            c.sup["prog"] = prog
+        if not drop and c.sup is None:
             return self.m.run_program_file(c.rid, prog, False, source="k2")
         path = pyfile.resolve_program(prog)
         if not path:
@@ -1083,6 +1133,9 @@ class K2JobGateway:
         except Exception as e:
             return False, f"로드 실패: {e}"
         cmds = list(p["commands"])
+        if c.sup is not None:                               # 공급 확인: 센서 기다림 짧게 (다시 집을 시간을 남김)
+            cmds = [{**x, "timeout": min(float(x.get("timeout") or SUPPLY_WAIT_S), SUPPLY_WAIT_S)}
+                    if _is_slide_wait(x, True) else x for x in cmds]
         quiet = ("comment", "speed", "wait")
         if drop in ("head", "both"):
             for i, x in enumerate(cmds):
@@ -1101,6 +1154,128 @@ class K2JobGateway:
         if not any(x.get("type") in ("movej", "movel", "home", "via") for x in cmds):
             cmds = list(p["commands"])                      # HOME 뿐인 순서는 그대로
         return self.m.run_program(c.rid, p["name"] + (" (HOME 건너뜀)" if len(cmds) < len(p["commands"]) else ""), cmds)
+
+    # ------------------------------------------------------------ 공급 확인 (slide_end_mode=supply, 2026-12-21 Dan)
+    #   슬라이드 끝 센서(DI3)는 팩이 투입 위치에 왔는지만 봄. 안 오면 같은 JOB 안에서 한 번 다시 집고, 그래도 없으면
+    #   투입 없이 HOME → DONE. 불량 판정은 비전(D1074)만 함. 래더는 그대로
+    @staticmethod
+    def _sup_on(k2) -> bool:
+        return str(getattr(k2, "slide_end_mode", "stop")) == "supply"
+
+    @staticmethod
+    def _same_cycle(m, cycle) -> bool:
+        return bool(m) and (m["cycle"] == cycle or 0 in (m["cycle"], cycle))
+
+    def _sup_missed(self, c, cycle) -> bool:
+        return self._same_cycle(c.sup_miss, cycle)
+
+    # ------------------------------------------------------------ 색 조합 (2026-12-21 Dan)
+    def _remember_layers(self, c):
+        """투입한 JOB 이 끝남 → 넣기 직전 작업 카메라가 본 세 부품 색을 이 제품 것으로 기억"""
+        c.layers = c.color_bad = None
+        if c.sup is not None and c.sup["end"]:
+            return
+        try:
+            v = getattr(self.m, "vision2", None)
+            col = v.pack_layers(c.started) if v is not None and hasattr(v, "pack_layers") else {}
+        except Exception as e:
+            col = {}
+            LOG.warn("K2", f"{c.rid} 파워팩 색 못 읽음: {e}")
+        if col:
+            c.layers = {"cycle": c.cycle_id, "colors": col}
+        self._log(c, "COLOR", "투입한 파워팩 색: " + (_color_text(col) if col else "못 봄 (검사 카메라의 냉각팩·탱크 색만 비교)"))
+
+    def _color_check(self, c, k2, r) -> str:
+        """조립 후 검사: 엔진·변속기·냉각팩·탱크 색이 다르면 이유, 같으면 "". 못 읽은 색(?)은 비교에서 뺌"""
+        if not int(getattr(k2, "color_ng", 1) or 0) or r.get("result") not in (1, 2) or self._sup_missed(c, c.chk.cycle_id):
+            return ""
+        cam = r.get("colors") or {}
+        seen = dict(c.layers["colors"]) if self._same_cycle(c.layers, c.chk.cycle_id) else {}
+        if r["result"] == 1:                                # NG 면 팩이 없을 수 있어 검사 카메라의 냉각팩 색은 안 믿음
+            top = cam.get("cool", "?")
+            if seen.get("cool", "?") == "?":
+                seen["cool"] = top
+            elif top != "?" and top != seen["cool"]:
+                seen["cool"] = top                          # 실제로 들어가 있는 것을 본 값이 우선
+        if not any(v != "?" for v in seen.values()):
+            return ""
+        seen["tank"] = cam.get("tank", "?")
+        if len({v for v in seen.values() if v != "?"}) < 2:
+            return ""
+        return "색 조합 다름: " + _color_text(seen)
+
+    def _sup_fail(self, c, k2, robot, err) -> bool:
+        """팩이 슬라이드 끝에 안 옴 / 시작할 때 이미 팩이 있음 → 이어 갈 동작을 시작했으면 True"""
+        s = c.sup
+        if s is None or s["end"]:
+            return False
+        late = "SLIDE_END OFF 대기 타임아웃" in err           # 시작할 때 이미 슬라이드 끝에 팩이 있음
+        if not late and "SLIDE_END ON 대기 타임아웃" not in err:
+            return False
+        color = (c.jig_job or {}).get("color", 0)
+        if late:
+            if c.jig_job:                                   # 포켓은 안 건드렸음
+                c.jig_job["pocket"] = {"insert": JIG_FULL, "build_insert": JIG_FULL, "resupply": c.jig_job.get("was")}.get(
+                    c.jig_job["kind"], JIG_CHECK)
+            if color and c.sup_slide == color:
+                return self._sup_go(c, robot, "end", "늦게 내려온 같은 색 팩이 슬라이드 끝에 있음 → 그 팩으로 투입")
+            return self._sup_finish(c, "슬라이드 끝에 색을 모르는 팩이 남아 있음")
+        c.sup_slide = color
+        if s["tried"]:
+            return self._sup_finish(c, "다시 집어도 팩이 안 옴")
+        left = self._sup_left(c, k2)
+        if left < SUPPLY_RETRY_NEED_S:
+            return self._sup_finish(c, f"팩이 안 옴, 제한시간이 {left:.0f}초 남아 다시 집지 않음")
+        s["tried"] = True
+        return self._sup_go(c, robot, "pick", "팩이 안 옴 → 포켓에서 한 번 다시 집기")
+
+    @staticmethod
+    def _sup_left(c, k2) -> float:
+        tmo = int((k2.job_timeouts_ms or {}).get(str(c.job_code), 0) or 0)
+        return tmo / 1000.0 - (time.time() - c.started) if tmo > 0 else 1e9
+
+    def _sup_go(self, c, robot, where, why) -> bool:
+        """투입 순서의 뒷부분만 실행: pick = 포켓 집기부터, end = 슬라이드 끝 집기부터"""
+        path = pyfile.resolve_program(c.sup["prog"])
+        try:
+            cmds = list(pyfile.load_py(path, self.m.projects.context(c.rid))["commands"])
+            tail = _supply_tail(cmds, where, robot)
+        except Exception as e:
+            return self._sup_finish(c, f"{why} 준비 실패: {e}")
+        if not tail:
+            return self._sup_finish(c, f"{why} 할 순서를 못 찾음")
+        ok, msg = self.m.run_program(c.rid, f"공급 확인 {c.pack_color} ({'다시 집기' if where == 'pick' else '늦게 온 팩'})", tail)
+        if not ok:
+            return self._sup_finish(c, f"{why} 시작 실패: {msg}")
+        self._slide_log(c, why)
+        return True
+
+    def _sup_finish(self, c, why) -> bool:
+        """투입 없이 HOME. HOME 이 끝나면 _check_busy 가 DONE"""
+        c.sup["end"], c.chain = True, []
+        self._slide_log(c, f"{why} → 투입 없이 HOME, JOB 완료 (판정은 비전)")
+        c.detail = "공급 안 됨 → 투입 없이 HOME"
+        ok, msg = self.m.run_program(c.rid, "공급 안 됨 → HOME", [{"type": "home", "label": "공급 안 됨 → HOME"}])
+        if not ok:
+            self._to_error(c, _reason_from_start(msg), f"공급 안 됨 → HOME 실패: {msg}")
+        return True
+
+    def _sup_done(self, c) -> bool:
+        """JOB 이 오류 없이 끝남. 투입 안 한 제품 기록. 연속이면 오류로 끝내고 True"""
+        if c.sup is None:
+            return False
+        if not c.sup["end"]:                                # 투입함
+            c.sup_miss, c.sup_slide, c.sup_count = None, 0, 0
+            return False
+        again = self._sup_missed(c, c.cycle_id) and str(c.job_code) == "203"      # 같은 제품의 재작업은 새로 세지 않음
+        c.sup_miss = {"cycle": c.cycle_id, "color": (c.jig_job or {}).get("color", 0)}
+        c.sup_count += 0 if again else 1
+        if c.sup_count >= SUPPLY_MAX_PRODUCTS:
+            n, c.sup_count = c.sup_count, 0
+            self._slide_log(c, f"{n}개 제품 연속 공급 안 됨 → 슬라이드 막힘으로 보고 멈춤")
+            self._to_error(c, R_SLIDE_END, f"파워팩이 {n}개 제품 연속 슬라이드 끝에 안 옴 - 슬라이드 확인")
+            return True
+        return False
 
     def _park_watch(self, c, k2, robot, runner):
         """포켓 위 대기: 201 이 PARK_WAIT_S 안에 안 오거나 라인 초기화 → HOME (JOB 사이 IDLE 에서만)"""
@@ -1175,18 +1350,25 @@ class K2JobGateway:
             self._log(c, "JIG", f"조립 끝 → 이어서 투입 {nxt}")
             return
         if not err and st.get("msg") == "완료":
+            if self._sup_done(c):
+                return
             if c.jig_job:
                 j, c.jig_job = c.jig_job, None
-                self._jig_set(c.rid, j["color"], JIG_FULL if j["kind"] == "build" else JIG_EMPTY)
+                self._jig_set(c.rid, j["color"], j.get("pocket") or (JIG_FULL if j["kind"] == "build" else JIG_EMPTY))
                 if j["kind"] == "build" and j.get("fast"):
                     c.park = {"color": j["color"], "t": time.time(), "q": list(robot.current_q() or [])}
                     self._log(c, "JIG", f"사전조립 {PACK_COLORS[j['color']][1]} 끝 → HOME 안 가고 포켓 위에서 투입 기다림")
+            if str(c.job_code) in ("201", "203"):
+                self._remember_layers(c)
             c.state = "DONE"
             self._done_set(c, (c.cycle_id, c.job_code))
-            self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)")
+            self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)"
+                      + (" - 파워팩 투입 안 함" if c.sup and c.sup["end"] else ""))
         elif not err:
             self._to_error(c, R_ROBOT_SAFETY, "프로그램이 외부에서 중단됨 (STOP/E-STOP/HOME)")
         elif self._jig_probe_fail(c, err):
+            return
+        elif self._sup_fail(c, k2, robot, err):
             return
         elif self._slide_retry(c, err):
             return
@@ -1235,6 +1417,8 @@ class K2JobGateway:
                 if self._jig_of(c.rid, x) != JIG_EMPTY:
                     self._jig_set(c.rid, x, JIG_EMPTY, who=f"라인 초기화 {bit}")
             self.tank.pop(c.rid, None)
+            c.sup_miss, c.sup_slide, c.sup_count = None, 0, 0
+            c.layers = c.color_bad = None
             if c.park:
                 c.park_now = True
             self._log(c, "JIG", f"라인 초기화({bit}) → 지그 세 개 빔, 탱크 색 잊음")
@@ -1358,6 +1542,37 @@ class K2JobGateway:
     def _plc(self, k2):
         """이 채널이 핸드셰이크하는 PLC (빈칸 = 기본 PLC)"""
         return self.m.plc.view(getattr(k2, "plc", ""))
+
+
+def _is_slide_wait(x, state) -> bool:
+    return x.get("type") == "wait_di" and x.get("label") == "SLIDE_END" and bool(x.get("state")) == state
+
+
+def _supply_tail(cmds, where, robot):
+    """투입 순서 → 뒷부분. 슬라이드 끝 센서 ON 대기를 기준으로 end = 그 다음부터, pick = 포켓 집기 이동부터.
+    pick 은 시작할 때 센서가 이미 켜졌으면(그 사이 내려옴) end 로"""
+    i = next((k for k in range(len(cmds) - 1, -1, -1) if _is_slide_wait(cmds[k], True)), None)
+    if i is None:
+        return []
+    speed = [x for x in cmds[:i] if x.get("type") == "speed"][-1:]
+    if where == "end" or robot.di(cmds[i]["addr"]):
+        return speed + cmds[i + 1:]
+    on = next((k for k in range(i - 1, -1, -1) if cmds[k].get("type") == "vacuum" and _vac_on(cmds[k])), None)
+    j = None if on is None else next((k for k in range(on - 1, -1, -1) if cmds[k].get("type") == "movej"), None)
+    if j is None:
+        return []
+    return speed + cmds[j:i] + [{**cmds[i], "timeout": SUPPLY_WAIT_S}] + cmds[i + 1:]
+
+
+def _color_text(col) -> str:
+    ko = {"white": "흰", "black": "검정", "blue": "파랑", "?": "모름"}
+    names = (("engine", "엔진"), ("trans", "변속기"), ("cool", "냉각팩"), ("tank", "탱크"))
+    return " · ".join(f"{n} {ko.get(col[k], col[k])}" for k, n in names if k in col)
+
+
+def _vac_on(x) -> bool:
+    v = x.get("action", x.get("mode", x.get("state")))
+    return v is True or str(v).lower() == "on"
 
 
 def _reason_from_start(msg: str) -> int:

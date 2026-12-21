@@ -377,11 +377,13 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
                         if lost > RETRY_TOP:          # 12/16 Dan: 멈추지 말 것 → 지금까지 맞춘 대로 넣음
                             if log:
                                 log(f"놓는 위치 보정 {hh:g} mm: 다시 해도 {mh.get('why', '못 잼')} → 지금까지 맞춘 대로 넣음")
-                            return res()
+                            return dict(res(), gave_up=True)
                         if log:
                             log(f"놓는 위치 보정 {hh:g} mm: {mh.get('why', '못 잼')} → 위로 올라가 처음부터 다시")
                         again = True
                         break
+                    if mh.get("tpl_why") and log:
+                        log(f"놓는 위치 보정 {hh:g} mm: 정답 사진으로 못 찾음({mh['tpl_why']}) → YOLO 위치로 맞춤")
                     if rot3 and hh == low_h:           # 12/17 12:24 흰 팩/파랑 탱크: 20 mm 에서 템플릿이 한 장씩 튀어(Y -0.9→+2.8) 따라가다 어긋남 → 3장 중간값
                         mh = _med3(mh, at_h=hh, key=key)
                         if not rot_done[0]:            # 가까이(가장 낮은 높이)서 회전 다시 확인: 도착 바로 (위치가 안 맞아도)
@@ -449,7 +451,7 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
             if top == RETRY_TOP:
                 if log:
                     log(f"놓는 위치 보정: {RETRY_TOP}번 다시 올라가 맞춰도 내려가며 어긋남 → 지금까지 맞춘 대로 넣음")
-                return res()
+                return dict(res(), gave_up=True)      # 못 맞춘 채 넣음 → [잘 들어감]을 눌러도 기준값으로 안 배움
             ok, msg = robot.movel(shifted(list(p0), *tot), vel=STEP_VEL, acc=STEP_VEL, abort=abort)   # 재는 높이로 되돌아감
             if not ok:
                 raise GuideError(f"놓는 위치 보정: 위로 못 올라감: {msg}")
@@ -472,6 +474,8 @@ def run(vision, robot, abort=None, log=None, start=None, steps=None) -> dict:
             if log:
                 log(f"놓는 위치 보정: 세 번 재도 {m.get('why', '못 잼')} → 지금까지 맞춘 대로 넣음 (X {tot[0]:+.2f} Y {tot[1]:+.2f} mm)")
             return {"dx": round(tot[0], 2), "dy": round(tot[1], 2), "dth": round(tot[2], 2), "tries": i}
+        if m.get("tpl_why") and log:
+            log(f"놓는 위치 보정 {i + 1}: 정답 사진으로 못 찾음({m['tpl_why']}) → YOLO 위치로 맞춤")
         if rot3 and not rot_off:
             m = _med3(m)
             if log and m.get("eths"):

@@ -200,10 +200,14 @@ class K2JobConfig:
     #   stop   = 지금처럼 정해진 시간 기다리고 없으면 멈춤 (JOB 오류)
     #   retry  = JOB 201·203 에서 한 번 더 '사전조립+투입'(JOB203_REWORK_<색>), 그래도 없으면 멈춤 + MAIN 알림 + 로그
     #   ignore = 센서를 보지 않음: 슬라이드에 놓은 뒤 slide_ignore_wait_s 만 기다리고 계속 (빈 슬라이드 확인도 안 함)
+    #   supply = 공급 확인 (2026-12-21 Dan): JOB 201·203 에서 안 오면 같은 JOB 안에서 한 번 다시 집기, 그래도 없으면
+    #            투입 없이 HOME → DONE. 불량 판정은 비전(CHECK 1)만, 투입 안 한 제품은 PASS 여도 NG. 두 제품 연속이면 오류 4101
     slide_end_mode: str = "stop"
     # 도착 검사(CHECK_ID 3)에서 조립불량 NG(4)를 보낸 사이클(CYCLE_ID)에는 JOB 201·202·203 을 실행하지 않고 오류로 답함 (2026-12-15 Dan:
     # "조립불량으로 4를 보내면 indy 가 작동하면 안 된다"). 1 = 켬(기본), 0 = 끔. JOB 200(사전조립, 사이클 없음)은 막지 않음
     asm_ng_block: int = 1
+    # 조립 후 검사(CHECK_ID 1)에서 파워팩 세 부품·탱크 색이 서로 다르면 NG(2) (2026-12-21 Dan). 1 = 켬(기본), 0 = 끔. 카메라 판정(vision)일 때만
+    color_ng: int = 1
     # 이미 완료(DONE)한 JOB 과 같은 요청(CYCLE_ID·JOB_CODE 같고, 그 사이에 CHECK 요청 없음)이 다시 오면 (2026-12-16 MAIN 지시 'JOB 1회 처리'):
     #   done  = 로봇은 다시 안 움직이고 앞 완료를 DONE 으로 다시 알림 (MAIN 이 DONE 을 놓쳐 다시 요청한 경우)
     #   error = 로봇 안 움직이고 오류 3011 DUPLICATE_REQUEST
@@ -278,7 +282,7 @@ def default_k2(rid: str) -> K2JobConfig:
         return K2JobConfig()
     jobs = K2_STATION_JOBS[st]
     if st == "ST2":
-        return K2JobConfig(enabled=False, station=st, **K2_ST2_ADDR, jig_rev=5,   # 새 설정은 지그 끔 그대로 (시험들이 예전 방식 기준)
+        return K2JobConfig(enabled=False, station=st, **K2_ST2_ADDR, jig_rev=6,   # 새 설정은 지그 끔 그대로 (시험들이 예전 방식 기준)
                            job_programs={c: "" for c in jobs}, job_timeouts_ms={c: 0 for c in jobs})
     b = int(st[-1]) * 100        # ST1=100, ST3=300  (M/D 구획 시작, 임시 후보)
     return K2JobConfig(
@@ -475,6 +479,11 @@ def _robot_from_dict(d: dict) -> RobotConfig:
             if k2.jig_clear_bit in ("", "M3105"):
                 k2.jig_clear_bit = K2_ST2_ADDR["jig_clear_bit"]
             k2.jig_rev = 5
+        if k2.station == "ST2" and int(getattr(k2, "jig_rev", 0) or 0) < 6 and k2.job_req == K2_ST2_ADDR["job_req"]:
+            # 2026-12-21 한 번만 (Dan): DI3(슬라이드 끝)는 공급 확인용 → supply. '멈춤'이던 것만 바꿈, 이후 화면에서 바꾼 값은 그대로
+            if k2.slide_end_mode == "stop":
+                k2.slide_end_mode = "supply"
+            k2.jig_rev = 6
         k2.job_programs = {str(k): str(v or "") for k, v in (k2.job_programs or {}).items()}
         k2.job_timeouts_ms = {str(k): int(v or 0) for k, v in (k2.job_timeouts_ms or {}).items()}
         rc.k2 = k2

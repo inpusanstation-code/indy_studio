@@ -37,10 +37,26 @@ def _self_ip():
 
 
 SELF_IP = _self_ip()
-GATEWAYS = [("http://192.168.3.41:8080", ".41 (ST3 작업 PC)"),
-            ("http://192.168.3.181:8080", ".181 (ST3 PC)"),
-            ("http://%s:8080" % SELF_IP, "Studio PC 대기 (.%s)" % SELF_IP.rsplit(".", 1)[-1])]
+# 12/21 Dan: IP 가 자주 바뀌니 화면엔 PC 이름만(지금 IP 는 옆에 작게). 앞 두 주소는 MAC 으로 찾는 PC 의 이름표(키)일 뿐.
+GATEWAYS = [("http://192.168.3.41:8080", "ST3 작업 PC"),
+            ("http://192.168.3.181:8080", "ST3 PC"),
+            ("http://%s:8080" % SELF_IP, "Studio PC 대기")]
+STUDIO_KEY = "studio"   # 화면·선택 파일에서 Studio PC 를 가리키는 고정 이름 (IP 는 실행할 때 SELF_IP)
 LOCAL = "http://%s:8080" % SELF_IP
+_SELF_T = [time.time()]
+
+
+def refresh_self(max_age=5.0):
+    """프로그램이 켜져 있는 동안 이 PC IP 가 바뀌어도(DHCP) Studio PC 주소를 따라가게 함 (12/21).
+    네트워크가 잠깐 끊겨 IP 를 모르면 마지막으로 알던 주소를 그대로 씀."""
+    global SELF_IP, LOCAL
+    if time.time() - _SELF_T[0] < max_age:
+        return
+    _SELF_T[0] = time.time()
+    ip = _self_ip()
+    if ip != SELF_IP and ip != "127.0.0.1":
+        SELF_IP, LOCAL = ip, "http://%s:8080" % ip
+        GATEWAYS[2] = (LOCAL, GATEWAYS[2][1])
 REQ_KEYS = {"req_assemble": "조립", "req_load": "적재", "req_inspect": "검사", "req_sort_pass": "합격 분류",
             "req_sort_ng": "불량 분류", "req_mark": "마킹", "req_elev_receive": "엘리베이터 수취", "req_elev_home": "엘리베이터 원위치"}
 
@@ -98,24 +114,26 @@ def _read(path):
 
 
 def status():
+    refresh_self()
     gws = []
     for base, label in GATEWAYS:
         now = resolve(base)
         j = _state(now)
-        if now != base:
-            label = "%s → 지금 .%s" % (label, now.split(":")[1].rsplit(".", 1)[-1])
-        gws.append({"base": base, "label": label, "answer": j is not None, "holding": _holding(j),
+        gws.append({"base": base, "key": _key(base), "label": label, "ip": now.split("//")[1].split(":")[0], "answer": j is not None, "holding": _holding(j),
                     "plc": bool(j and (j.get("main") or {}).get("ok")),
                     "robot": bool(j and (j.get("robot") or {}).get("connected")),
                     "busy": busy_reason(j), "estop": bool(j and j.get("estop"))})
     st = _read(STATE_FILE)
-    return {"gateways": gws, "mode": _read(MODE_FILE).get("mode", "auto"), "pick": get_pick(),
+    pick = get_pick()
+    return {"gateways": gws, "mode": _read(MODE_FILE).get("mode", "auto"), "pick": pick, "pick_key": _key(pick),
+            "pick_name": dict(GATEWAYS).get(pick, "자동"),
             "standby_running": standby_running(), "standby_role": st.get("role", ""), "standby_t": st.get("t", ""),
             "t": time.strftime("%H:%M:%S")}
 
 
 def set_mode(mode):
     """(성공, 메시지)"""
+    refresh_self()
     if mode not in ("auto", "now", "off"):
         return False, "모르는 선택: %s" % mode
     if mode in ("off", "auto"):
@@ -124,23 +142,47 @@ def set_mode(mode):
             # auto 로 바꿔도 .41·.181 이 살아 있으면 .42 가 꺼질 수 있음
             others = [b for b, _ in GATEWAYS[:2] if _holding(_state(resolve(b)))]
             if mode == "off" or others:
-                return False, ".42 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
+                return False, "Studio PC 대기 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
     if mode == "now":
         others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(resolve(b)))]
         if others:
-            return False, others[0] + " Gateway가 PLC·로봇을 잡고 있어 .42를 켜지 않습니다"
+            return False, others[0] + " Gateway가 PLC·로봇을 잡고 있어 Studio PC를 켜지 않습니다"
     MODE_FILE.write_text(json.dumps({"mode": mode, "t": time.strftime("%H:%M:%S")}), encoding="utf-8")
-    msg = {"auto": "자동으로 바꿨습니다 (.41 → .181 → .42)", "now": ".42 Gateway를 켭니다 (몇 초 걸림)",
-           "off": ".42 Gateway를 끕니다 (쓰던 비트를 끄고 정상 종료)"}[mode]
+    msg = {"auto": "자동으로 바꿨습니다", "now": "Studio PC 대기 Gateway를 켭니다 (몇 초 걸림)",
+           "off": "Studio PC 대기 Gateway를 끕니다 (쓰던 비트를 끄고 정상 종료)"}[mode]
     if mode != "off" and not standby_running():
         start_standby()
         msg += " · 대기 실행기 다시 켬"
     return True, msg
 
 
+def _key(base):
+    return STUDIO_KEY if base == LOCAL else base
+
+
+def _norm(pick):
+    """선택 값 → 내부 주소. "studio"·SELF·예전 Studio IP 로 저장된 값은 지금 Studio PC 로."""
+    refresh_self()
+    if pick in (STUDIO_KEY, "http://SELF:8080"):
+        return LOCAL
+    if pick == "auto" or pick in [b for b, _ in GATEWAYS[:2]]:
+        return pick
+    if pick.startswith("http://192.168.3.") and pick.endswith(":8080"):
+        return LOCAL            # IP 가 바뀌기 전에 저장된 Studio PC 주소
+    return ""
+
+
 def get_pick():
-    p = _read(PICK_FILE).get("pick", "auto")
-    return p if p == "auto" or p in [b for b, _ in GATEWAYS] else "auto"
+    return _norm(str(_read(PICK_FILE).get("pick", "auto"))) or "auto"
+
+
+def name_of(url):
+    """지금 쓰는 Gateway 주소 → PC 이름 (모르면 빈칸)"""
+    refresh_self()
+    for base, label in GATEWAYS:
+        if url and url in (base, resolve(base)):
+            return label
+    return ""
 
 
 # 12/16: 공유기 DHCP 로 ST3 PC IP 도 바뀜(.181 → .197). 원래 주소 → 그 PC 랜카드 MAC, ARP 표에서 지금 IP 를 찾아 씀.
@@ -175,25 +217,26 @@ def resolve(base):
 
 def bases_for(pick=None):
     """화면·통합 HMI·시나리오가 볼 주소 목록 (IP 가 바뀐 PC 는 지금 주소로)"""
+    refresh_self()
     pick = pick or get_pick()
     return [resolve(b) for b, _ in GATEWAYS] if pick == "auto" else [resolve(pick)]
 
 
 def set_pick(pick):
     """.41 / .181 / .42 / auto 중 하나를 고름. (성공, 메시지)"""
-    bases = [b for b, _ in GATEWAYS]
-    if pick != "auto" and pick not in bases:
-        return False, "모르는 선택: %s" % pick
-    label = dict(GATEWAYS).get(pick, "자동 (.41 → .181 → .42)")
+    raw, pick = pick, _norm(pick)
+    if not pick:
+        return False, "모르는 선택: %s" % raw
+    label = dict(GATEWAYS).get(pick, "자동 (ST3 작업 PC → ST3 PC → Studio PC)")
     local = _state(LOCAL)
     if pick != LOCAL and pick != "auto" and _holding(local):
         why = busy_reason(local)
         if why:
-            return False, ".42 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
+            return False, "Studio PC 대기 Gateway가 지금 " + why + " → 끝난 뒤 바꾸세요"
     if pick == LOCAL:
         others = [lbl for b, lbl in GATEWAYS[:2] if _holding(_state(resolve(b)))]
         if others:
-            return False, others[0] + " Gateway가 장비를 잡고 있어 .42를 켤 수 없습니다 (그 PC에서 먼저 끄세요)"
+            return False, others[0] + " Gateway가 장비를 잡고 있어 Studio PC를 켤 수 없습니다 (그 PC에서 먼저 끄세요)"
         ok, msg = set_mode("now")
     elif pick == "auto":
         ok, msg = set_mode("auto")
@@ -201,8 +244,8 @@ def set_pick(pick):
         ok, msg = set_mode("off")
     if not ok:
         return ok, msg
-    PICK_FILE.write_text(json.dumps({"pick": pick, "t": time.strftime("%H:%M:%S")}), encoding="utf-8")
+    PICK_FILE.write_text(json.dumps({"pick": _key(pick), "t": time.strftime("%H:%M:%S")}), encoding="utf-8")
     note = ""
-    if pick not in (LOCAL, "auto") and not _holding(_state(pick)):
+    if pick not in (LOCAL, "auto") and not _holding(_state(resolve(pick))):
         note = " · 주의: %s 에 Gateway가 돌고 있지 않습니다. 그 PC에서 켜야 합니다" % label
     return True, label + " 선택. " + msg + note

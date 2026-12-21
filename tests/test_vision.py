@@ -458,6 +458,7 @@ def gateway():
     for key, val in config.K2_ST2_ADDR.items():
         setattr(k, key, val)
     k.enabled, k.check_mode = True, "vision"
+    k.color_ng = 0                            # 시험 그림은 부품 색이 원래 다름 (색 조합 NG 는 test_k2_color.py)
     m.vision = v = vision.Vision(os.path.join(TMP, "비전"), opener)
     m.connect(rid)
     m.k2.refresh()

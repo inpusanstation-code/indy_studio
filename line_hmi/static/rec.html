@@ -1,0 +1,145 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>비전 검사 녹화</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#14202a;color:#e8eef2;font-family:"Malgun Gothic",sans-serif}
+button{font-family:inherit}
+#top{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#1d2a33;border-bottom:1px solid #33454f}
+#top h1{font-size:19px;margin:0 12px 0 0}
+.tab,.b{font-size:16px;padding:8px 16px;border:0;border-radius:8px;background:#3a4f5c;color:#fff;cursor:pointer}
+.tab.on{background:#2d6da3;outline:2px solid #9fd0ff}
+.b{font-size:15px;padding:9px 14px;text-decoration:none;display:inline-block}.b.red{background:#c0392b}.b.blue{background:#2d6da3}.b:disabled{opacity:.4;cursor:default}
+#wrap{display:flex;height:calc(100% - 56px)}
+#left{width:300px;display:flex;flex-direction:column;border-right:1px solid #33454f}
+#list{flex:1;overflow-y:auto}
+#sel{padding:8px;border-top:1px solid #33454f;display:flex;gap:6px}#sel .b{padding:9px 10px;font-size:14px}
+.day{padding:8px 12px 4px;font-size:13px;color:#9ab;background:#182630;position:sticky;top:0}
+.it{padding:11px 12px;border-bottom:1px solid #26363f;cursor:pointer;font-size:16px;display:flex;align-items:center}
+.it:hover{background:#22343f}.it.on{background:#2d4f6b}
+.it input{width:20px;height:20px;margin:0 10px 0 0}
+.au{font-size:12px;color:#ffd479;margin-left:6px}.mb{font-size:12px;color:#9ab;margin-left:auto}
+#view{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px;min-width:0}
+video{max-width:100%;max-height:calc(100% - 150px);background:#000}
+#info{margin:8px 0;font-size:14px;color:#9ab}#act{display:flex;gap:8px}
+#spd{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:14px;color:#9ab}#spd .b{min-width:52px}#spd .b.on{background:#2d6da3;outline:2px solid #9fd0ff}
+.sy{color:#6fdc9a;font-size:13px;margin-left:6px}#sync.ok{background:#1f6b45}
+.empty{color:#9ab;font-size:17px;padding:30px 16px}
+#toast{display:none;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;background:#0b141b;border-top:1px solid #4a6170;font-size:14px;line-height:1.4}
+#toast .b{padding:7px 12px;flex:none}
+#dim{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.6);display:none;z-index:10}
+#dlg{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);width:460px;max-width:90%;box-sizing:border-box;background:#1d2a33;border:1px solid #4a6170;border-radius:12px;padding:20px;font-size:16px;line-height:1.6}
+#dlg input{width:100%;box-sizing:border-box;font-size:14px;padding:8px;margin:8px 0;background:#0d1a24;color:#fff;border:1px solid #4a6170;border-radius:6px}
+#dlg .r{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+</style></head><body>
+<div id="top"><h1>비전 검사 녹화</h1>
+<button class="tab" data-st="st3">ST3 최종 검사</button><button class="tab" data-st="st2">ST2 파워팩 조립</button>
+<button class="b" id="bin">휴지통</button>
+<button class="b" id="sync" style="display:none"></button>
+<span id="cnt" style="margin-left:auto;margin-right:150px;font-size:13px;color:#9ab"></span></div>
+<div id="wrap"><div id="left"><div id="list"></div>
+<div id="toast"></div>
+<div id="sel"><button class="b" id="all">모두 선택</button><button class="b red" id="delsel" disabled>선택 삭제</button></div></div>
+<div id="view"></div></div>
+<div id="dim"><div id="dlg"></div></div>
+<script>
+// 확인창은 화면 안에 직접 그림: 다른 주소의 iframe(Studio 탭, .36 웹) 안에서는 크롬이 confirm()을 막음
+var EMPTY = "<div class='empty'>왼쪽에서 녹화를 고르면 여기서 재생됩니다.</div>";
+var st = (location.search.match(/[?&]st=(st[23])/) || [0, "st3"])[1], items = [], base = location.origin, cur = "", picked = {}, tt = 0, ready = true, rate = 1, bin = false, old = false, sy = null, ask = false;   // ready=false: 서버가 아직 옛 코드(공유·삭제 없음)
+var want = ""; try { want = decodeURIComponent((location.search.match(/[?&]f=([^&]+)/) || [0, ""])[1]) } catch(e){}
+if (/^st[23]\//.test(want)) st = want.slice(0, 3);
+function $(i){return document.getElementById(i)}
+function fdate(d){ return d.slice(0,4) + "-" + d.slice(4,6) + "-" + d.slice(6) }
+function furl(p){ return "/rec/file/" + p.split("/").map(encodeURIComponent).join("/") }
+function toast(t, label, fn){ var e = $("toast"); e.textContent = t; clearTimeout(tt);
+  if (label) { var b = document.createElement("button"); b.className = "b blue"; b.textContent = label; b.onclick = function(){ e.style.display = "none"; fn(); }; e.appendChild(b); }
+  e.style.display = "flex"; tt = setTimeout(function(){ e.style.display = "none"; }, label ? 12000 : 4000); }
+function post(u, list, cb){ var x = new XMLHttpRequest(); x.open("POST", u);
+  x.onload = function(){ var r = null; try { r = JSON.parse(x.responseText) } catch(e){} cb(r) }; x.onerror = function(){ cb(null) }; x.send(JSON.stringify({items: list})); }
+function load(){
+  Array.prototype.forEach.call(document.querySelectorAll(".tab"), function(b){ b.className = "tab" + (b.getAttribute("data-st") == st ? " on" : ""); });
+  var s0 = st + bin, x = new XMLHttpRequest(); x.open("GET", (bin ? "/rec/trash?st=" : "/rec/list?st=") + st + "&t=" + Date.now());
+  x.onload = function(){ if (s0 != st + bin) return; old = false; try { var r = JSON.parse(x.responseText); if (bin) items = r.trash; else { items = r.items; ready = !!r.base; base = r.base || base } } catch(e){ items = []; old = bin } draw();
+    if (want) { var w = want; want = ""; if (find(w)) play(w); else toast("링크의 녹화가 없습니다. 삭제되었을 수 있습니다."); } };
+  x.onerror = function(){ $("list").innerHTML = "<div class='empty'>통합 HMI 응답 없음</div>"; };
+  x.send(); if (!sy || !sy.running) syncGet(); else syncDraw();
+}
+function find(p){ return items.filter(function(i){ return i.path == p })[0] }
+function chosen(){ return items.filter(function(i){ return picked[i.path] }).map(function(i){ return i.path }) }
+function bar(){ var n = chosen().length; $("delsel").disabled = !n; $("delsel").className = bin ? "b blue" : "b red"; $("delsel").textContent = (bin ? "선택 되돌리기" : "선택 삭제") + (n ? " (" + n + ")" : "");
+  $("all").textContent = n && n == items.length ? "선택 해제" : "모두 선택"; $("all").disabled = !items.length; }
+function draw(){
+  var L = $("list"), top = L.scrollTop, day = ""; L.innerHTML = "";
+  items.forEach(function(it){
+    var d;
+    if (it.day != day) { day = it.day; d = document.createElement("div"); d.className = "day"; d.textContent = fdate(day); L.appendChild(d); }
+    d = document.createElement("div"); d.className = "it" + (it.path == cur ? " on" : "");
+    d.innerHTML = "<input type='checkbox'><span>" + it.time + "<span class='au'" + (it.auto ? ">자동" : " style='color:#8fd6be'>수동") + "</span>" + (!bin && sy && sy.done.indexOf(it.path.slice(4)) >= 0 ? "<span class='sy' title='팀장 PC에 동기화됨'>✓</span>" : "") + "</span><span class='mb'>" + (bin ? it.left_days + "일 남음" : it.mb + " MB") + "</span>";
+    var c = d.firstChild; c.checked = !!picked[it.path];
+    c.onclick = function(e){ e.stopPropagation(); picked[it.path] = c.checked; bar(); };
+    d.onclick = function(){ play(it.path); }; L.appendChild(d);
+  });
+  $("bin").textContent = bin ? "← 녹화 목록" : "휴지통"; $("bin").className = "b" + (bin ? " blue" : ""); $("bin").style.display = ready ? "" : "none";
+  if (!items.length && bin) L.innerHTML = "<div class='empty'>" + (old ? "휴지통 목록은 Studio [통합 HMI] → [서버 다시 켜기] 후 볼 수 있습니다. 지금 지운 것은 삭제 직후 아래에 뜨는 [되돌리기]로 되살릴 수 있습니다." : "휴지통이 비어 있습니다.<br><br>지운 녹화는 7일 동안 여기 있다가 완전히 지워집니다.") + "</div>";
+  else if (!items.length) L.innerHTML = "<div class='empty'>녹화가 없습니다.<br><br>검사 화면의 [● 녹화] 버튼, 또는 [자동 녹화]를 켜 두면 검사할 때마다 저절로 녹화됩니다.</div>";
+  L.scrollTop = top; $("cnt").textContent = !ready ? "공유·삭제는 Studio [통합 HMI] → [서버 다시 켜기] 후 사용" : items.length ? items.length + "개" : ""; $("sel").style.display = ready ? "flex" : "none"; bar();
+}
+function stop(){ var v = document.querySelector("video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } cur = ""; $("view").innerHTML = EMPTY; }
+function play(p){
+  var it = find(p); if (!it) return; stop(); cur = p; draw();
+  $("view").innerHTML = "<video controls autoplay></video><div id='spd'>배속</div><div id='info'></div><div id='act'><button class='b blue' id='share'>링크 복사</button><a class='b' id='dl'>내려받기</a><button class='b red' id='del'>삭제</button></div>";
+  var v = document.querySelector("video"); v.src = furl(p);
+  [0.5, 1, 2, 4, 8].forEach(function(r){ var b = document.createElement("button"); b.className = "b"; b.textContent = r + "×"; b.setAttribute("data-r", r);
+    b.onclick = function(){ rate = r; speed(v); if (v.paused && !v.ended) v.play(); }; $("spd").appendChild(b); });
+  speed(v); $("dl").href = furl(p) + "?dl=1";
+  $("info").textContent = fdate(it.day) + " " + it.time + " · " + (it.auto ? "자동" : "수동") + " · " + it.mb + " MB";
+  if (bin) { $("info").textContent += " · " + it.deleted + " 삭제 · " + it.left_days + "일 뒤 완전히 지워짐"; $("share").textContent = "되돌리기"; $("share").onclick = function(){ back([it.trash]); }; $("dl").style.display = $("del").style.display = "none"; return; }
+  if (!ready) $("share").style.display = $("del").style.display = "none";
+  $("share").onclick = function(){ share(p); }; $("del").onclick = function(){ askDel([p]); };
+}
+function speed(v){   // 고른 배속은 다음 영상에도 그대로
+  v.defaultPlaybackRate = v.playbackRate = rate;
+  Array.prototype.forEach.call(document.querySelectorAll("#spd .b"), function(b){ b.className = "b" + (b.getAttribute("data-r") == rate ? " on" : ""); });
+}
+// ST2 녹화 → 팀장 PC(05_ST2/Vision_Results/녹화영상). ask = 이 화면에서 버튼을 눌러 결과를 기다리는 중
+function syncDraw(){ var b = $("sync"); b.style.display = st == "st2" && sy && !bin ? "" : "none"; if (!sy) return;
+  b.disabled = sy.running; b.className = "b" + (sy.running || sy.left ? " blue" : sy.count ? " ok" : "");
+  b.textContent = sy.running ? "동기화 중" + (sy.total ? " " + Math.min(sy.n + 1, sy.total) + "/" + sy.total : "…") : sy.left ? "동기화 (" + sy.left + "개)" : sy.count ? "동기화됨 ✓" : "동기화"; }
+function syncGet(){ if (st != "st2") { syncDraw(); return; } var x = new XMLHttpRequest(); x.open("GET", "/rec/sync?t=" + Date.now());
+  x.onload = function(){ try { syncGot(JSON.parse(x.responseText).sync) } catch(e){ sy = null; syncDraw() } }; x.send(); }
+function syncGot(s){ var k = sy ? sy.done.length : -1; sy = s; syncDraw(); if (!s) return; if (s.done.length != k && !bin && st == "st2") draw();
+  if (s.running) setTimeout(syncGet, 1000);
+  else if (ask) { ask = false; toast((s.level == "err" ? "동기화 실패: " : "") + s.msg); } }
+function copy(t){ var a = document.createElement("textarea"), ok = false; a.value = t; a.style.cssText = "position:fixed;left:-999px;top:0"; document.body.appendChild(a); a.select();
+  try { ok = document.execCommand("copy") } catch(e){} document.body.removeChild(a); return ok; }
+function dlg(html){ $("dlg").innerHTML = html; $("dim").style.display = "block"; $("no").onclick = shut; }
+function shut(){ $("dim").style.display = "none"; }
+// 공유 링크는 IP가 고정인 .36 을 거침(rec.html 이 지금 Studio 주소로 넘김). .36 이 꺼져 있으면 지금 IP로
+var FIX = "http://192.168.3.36:8102/rec.html", fixOk = false;
+function fixChk(){ var x = new XMLHttpRequest(); x.open("GET", FIX + "?t=" + Date.now()); x.timeout = 4000;
+  x.onload = function(){ fixOk = x.status == 200 }; x.onerror = x.ontimeout = function(){ fixOk = false }; x.send(); }
+fixChk(); setInterval(fixChk, 60000);
+function share(p){
+  var u = (fixOk ? FIX : base + "/rec/") + "?st=" + p.slice(0, 3) + "&f=" + encodeURIComponent(p), ok = copy(u);
+  dlg("<b>" + (ok ? "링크를 복사했습니다" : "아래 링크를 복사해 주세요") + "</b><input id='lk' readonly>같은 공장 네트워크(192.168.3.x)의 PC에서 열립니다. " + (fixOk ? "Studio PC의 IP가 바뀌어도 그대로 열립니다." : "지금 .36 HMI PC에 연결되지 않아 임시 주소입니다. Studio PC의 IP가 바뀌면 링크를 다시 복사해야 합니다.") + " 네트워크 밖으로 보낼 때는 [내려받기]한 파일을 보내세요.<div class='r'><button class='b' id='no'>닫기</button></div>");
+  $("lk").value = u; $("lk").select();
+}
+function back(names){ stop(); setTimeout(function(){ post("/rec/restore", names, function(r){   // 재생 중이면 파일을 놓은 뒤 옮김
+  picked = {}; toast(r && r.ok ? (r.restored ? r.restored + "개를 녹화 목록으로 되돌림" : "") + (r.restored < names.length ? " " + (names.length - r.restored) + "개는 못 되돌림" : "") : "되돌리지 못했습니다. 통합 HMI 응답 없음"); load(); }); }, 400); }
+function askDel(list){
+  var one = list.length == 1 && find(list[0]);
+  dlg("<b>" + (one ? fdate(one.day) + " " + one.time + " 녹화를 삭제할까요?" : "녹화 " + list.length + "개를 삭제할까요?") + "</b><br>목록에서 사라지고, 7일 동안 휴지통 폴더에 있다가 완전히 지워집니다.<div class='r'><button class='b' id='no'>취소</button><button class='b red' id='yes'>삭제</button></div>");
+  $("yes").onclick = function(){ shut(); if (list.indexOf(cur) >= 0) stop(); setTimeout(function(){ del(list) }, 400); };
+}
+function del(list){ post("/rec/delete", list, function(r){
+  if (!r || !r.done) { toast("삭제하지 못했습니다. " + (r && r.msg || "통합 HMI 응답 없음")); return; }
+  r.done.forEach(function(d){ delete picked[d.path] }); load();
+  var t = r.done.length + "개 삭제함" + (r.bad.length ? " · " + r.bad.length + "개 못 지움 (" + r.bad[0].msg + ")" : "");
+  if (!r.done.length) toast(t);
+  else toast(t, "되돌리기", function(){ post("/rec/restore", r.done.map(function(d){ return d.trash }), function(q){ toast(q && q.ok ? q.restored + "개 되살림" : "되살리지 못했습니다"); load(); }); });
+}); }
+$("all").onclick = function(){ var on = chosen().length != items.length; picked = {}; if (on) items.forEach(function(i){ picked[i.path] = true }); draw(); };
+$("delsel").onclick = function(){ if (bin) back(items.filter(function(i){ return picked[i.path] }).map(function(i){ return i.trash })); else askDel(chosen()); };
+$("sync").onclick = function(){ ask = true; this.disabled = true; this.textContent = "동기화 중…"; post("/rec/sync", [], function(r){ if (r && r.sync) syncGot(r.sync); else { ask = false; toast("동기화를 시작하지 못했습니다. 통합 HMI 응답 없음"); syncDraw(); } }); };
+$("bin").onclick = function(){ bin = !bin; picked = {}; stop(); items = []; load(); };
+Array.prototype.forEach.call(document.querySelectorAll(".tab"), function(b){ b.onclick = function(){ st = b.getAttribute("data-st"); picked = {}; stop(); items = []; load(); }; });
+$("view").innerHTML = EMPTY; load(); setInterval(load, 10000);
+</script></body></html>

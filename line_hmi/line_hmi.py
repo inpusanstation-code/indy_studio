@@ -47,6 +47,8 @@ ST1 = None  # main()에서 켬
 RUN = None  # 시나리오 실행기, main()에서 켬
 WEB = None  # 브라우저에서 시나리오 쓰기·실행
 STUDIO = None
+SYNC = None   # ST2 녹화 → 팀장 PC 공유 동기화 (rec_sync.py)
+REC = None    # 비전 녹화 (vision_rec.py), main()에서 켬
 from line_log import LogHub, StudioTail  # noqa: E402
 LOG = LogHub()
 
@@ -186,94 +188,23 @@ def _holding(j):
                 or (j.get("robot") or {}).get("connected"))
 
 
-ST3_FOLLOW_SRC = r'''<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ST3 패널</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:sans-serif}iframe{border:0;width:100%;height:100%;display:block}
-#tag{z-index:5;position:fixed;left:384px;top:46px;font-size:11px;color:rgba(220,232,240,.38);padding:2px 6px;cursor:pointer;white-space:nowrap}
-#pn{z-index:6;position:fixed;left:380px;top:66px;width:440px;background:#1d2a33;color:#e8eef2;border:1px solid #4a6170;border-radius:10px;padding:14px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none}
-#pn h3{margin:0 0 10px;font-size:18px}#pn table{width:100%;border-collapse:collapse;font-size:15px}#pn td{padding:6px 4px;border-bottom:1px solid #33454f}
-.dot{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:6px;vertical-align:middle}
-.bt{font-size:16px;padding:10px 12px;margin:8px 6px 0 0;border:0;border-radius:8px;color:#fff;cursor:pointer}
-.bt:disabled{opacity:.4}.pk{background:#3a4f5c}.pk.on{background:#2d6da3;outline:2px solid #9fd0ff}#msg{margin-top:10px;font-size:14px;min-height:18px;color:#ffd479}.sub{font-size:12px;color:#9ab}</style></head>
-<body><iframe id="f"></iframe>
-<div id="nogw" style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:#14202a;color:#e8eef2;padding:120px 40px 0;font-size:22px">
-<div id="nogw-t" style="font-size:28px;font-weight:700;margin-bottom:14px">ST3 Gateway가 응답하지 않습니다</div>
-<div>그 PC에서 Gateway가 켜져 있는지 확인하거나, 위 선택 창에서 다른 Gateway([.42] 또는 [자동])를 고르세요.<br>Gateway가 다시 응답하면 화면이 자동으로 돌아옵니다.</div></div><div id="tag">ST3 Gateway 찾는 중…</div>
-<div id="pn"><h3>ST3 Gateway 선택</h3><table id="tb"></table>
-<div class="sub" id="md"></div>
-<div><button class="bt pk" data-p="auto">자동 (.41→.181→.42)</button>
-<button class="bt pk" data-p="http://192.168.3.41:8080">.41</button>
-<button class="bt pk" data-p="http://192.168.3.181:8080">.181</button>
-<button class="bt pk" data-p="http://SELF:8080">Studio PC</button>
-<button class="bt" style="background:#5f7581" id="cl">닫기</button></div>
-<div id="msg"></div><div class="sub">.41·.181은 여기서 켜고 끌 수 없습니다. 고르면 화면이 그쪽을 보고 .42는 내려갑니다.</div></div>
-<script>
-// ST3 Gateway 가 지금 있는 PC(.41 → .181 → .42 순, PLC·로봇을 잡고 있는 곳)의 /panel 을 띄우고, 바뀌면 따라감
-var cur = "", f = document.getElementById("f"), tag = document.getElementById("tag"), pn = document.getElementById("pn");
-function $(i){return document.getElementById(i)}
-function req(m, u, body, cb){ var x = new XMLHttpRequest(); x.open(m, u); x.timeout = 15000;
-  x.onload = function(){ try { cb(JSON.parse(x.responseText)) } catch(e){} };
-  x.onerror = x.ontimeout = function(){ cb(null) };
-  if (body) { x.setRequestHeader("Content-Type","application/json"); x.send(JSON.stringify(body)) } else x.send() }
-var down = false;
-function poll(){
-  // 고른 Gateway 가 응답할 때만 그 패널을 띄움. 응답 없으면 빈 화면(시간 초과) 대신 안내 + 선택 창
-  req("GET", "/api/summary?t=" + Date.now(), null, function(d){
-    if (!d || !d.st3) return;
-    var st = d.st3, b = st.base, ok = st.ok && (st.age_s == null || st.age_s < 10);
-    tag.textContent = "Gateway " + (b || "?").replace("http://", "") + (ok ? "" : " (응답 없음)") + " ▾";
-    if (!ok) {
-      if (!down) { down = true; cur = ""; f.src = "about:blank"; $("nogw").style.display = "block";
-                   pn.style.display = "block"; show(); }
-      $("nogw-t").textContent = "ST3 Gateway " + (b || "").replace("http://", "") + " 이(가) 응답하지 않습니다";
-      return;
-    }
-    if (down) { down = false; $("nogw").style.display = "none"; }
-    if (b && b != cur) { cur = b; f.src = b + "/panel"; }
-  });
-}
-var MODE = {auto:"자동 (.41 → .181 → .42)", now:".42 켜는 중", off:".42 쓰지 않음"};
-function show(){
-  req("GET", "/api/st3gw?t=" + Date.now(), null, function(s){
-    if (!s) { $("msg").textContent = "통합 HMI 응답 없음"; return; }
-    var h = "";
-    s.gateways.forEach(function(g){
-      var col = g.holding ? "#2ecc71" : (g.answer ? "#e0a030" : "#6b7b85");
-      var txt = g.holding ? ("잡고 있음" + (g.plc ? " · PLC" : "") + (g.robot ? " · 로봇" : "")) : (g.answer ? "켜짐 · 장비 연결 없음" : "꺼짐");
-      if (g.busy) txt += " · " + g.busy;
-      var on = cur && g.base == cur ? " ◀ 화면" : "";
-      h += "<tr><td><span class='dot' style='background:" + col + "'></span>" + g.label + "</td><td>" + txt + on + "</td></tr>";
-    });
-    $("tb").innerHTML = h;
-    var pl = s.pick == "auto" ? "자동 (.41 → .181 → .42)" : s.pick.replace("http://", "").replace(":8080", "");
-    $("md").textContent = "지금 선택: " + pl + (s.standby_running ? "" : " · .42 대기 실행기 꺼짐");
-    Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){ b.className = "bt pk" + (b.getAttribute("data-p") == s.pick ? " on" : ""); });
-  });
-}
-tag.onclick = function(){ pn.style.display = pn.style.display == "block" ? "none" : "block"; $("msg").textContent = ""; show(); };
-$("cl").onclick = function(){ pn.style.display = "none"; };
-var ASK = {"auto":"자동으로 바꿀까요?\n.41 → .181 → .42 순서로, PLC·로봇을 잡고 있는 Gateway를 따라갑니다. .42는 .41·.181이 20초 넘게 없을 때만 켜집니다.",
-  "http://192.168.3.41:8080":".41 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .41은 여기서 켤 수 없으니, .41에서 Gateway가 돌고 있어야 합니다.",
-  "http://192.168.3.181:8080":".181 Gateway로 바꿀까요?\n.42가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. .181은 여기서 켤 수 없으니, .181에서 Gateway가 돌고 있어야 합니다.",
-  "http://SELF:8080":"Studio PC(대기) Gateway로 바꿀까요?\n.41·.181이 장비를 잡고 있으면 켜지지 않습니다. 켜지면 PLC40·50과 로봇 3을 .42가 맡습니다."};
-Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){
-  b.onclick = function(){
-    var m = b.getAttribute("data-p");
-    if (!confirm(ASK[m])) return;
-    $("msg").textContent = "보내는 중…";
-    req("POST", "/api/st3gw", {pick: m}, function(r){ $("msg").textContent = r ? r.msg : "응답 없음"; cur = ""; poll(); setTimeout(show, 3000); setTimeout(show, 8000); });
-  };
-});
-poll(); setInterval(poll, 3000); setInterval(function(){ if (pn.style.display == "block") show(); }, 5000);
-if (location.search.indexOf("open=1") >= 0) tag.onclick();
-</script></body></html>'''
-ST3_FOLLOW = ST3_FOLLOW_SRC.replace("http://SELF:", "http://%s:" % SELF_IP)
+# /st3 화면은 static/st3.html (12/21 파일로 옮김: 고치면 서버를 다시 안 켜도 반영)
 
 _SCN_URLS = {}
 
 
+def _fresh(key, max_age=15.0):
+    """마지막으로 읽은 역 상태. 오래 못 읽었으면 None (옛 단계로 녹화가 켜져 있지 않게)"""
+    r = _raw.get(key) or {}
+    return r.get("data") if time.time() - r.get("t", 0) < max_age else None
+
+
 def poller():
+    pick_t = time.time()
     while True:
+        if time.time() - pick_t > 15:      # 켜져 있는 동안 PC IP(Studio·ST3)가 바뀌면 Gateway 주소 목록을 지금 IP 로 (12/21)
+            pick_t = time.time()
+            apply_st3_pick()
         for s in CFG["stations"]:
             if not s.get("state") and not s.get("bases"):
                 continue
@@ -285,6 +216,12 @@ def poller():
                 info.update(ok=True, err="", ms=int((time.time() - t0) * 1000))
                 if s.get("bases"):
                     info["base"] = ACTIVE.get(s["key"], "")
+                    if s["key"] == "st3":
+                        try:
+                            import st3_gw_ctl
+                            info["base_name"] = st3_gw_ctl.name_of(info["base"])
+                        except Exception:  # noqa: BLE001
+                            pass
                 with _lock:
                     _raw[s["key"]] = {"ok": True, "t": time.time(), "data": j}
                 LOG.from_raw(s["key"], j)
@@ -423,7 +360,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(st3_gw_ctl.status(), ensure_ascii=False).encode("utf-8"),
                               "application/json; charset=utf-8")
         if p in ("/st3", "/st3/"):         # ST3 HMI PC(.43) 키오스크용: 지금 Gateway 를 잡고 있는 PC 의 패널을 따라감
-            return self._send(200, ST3_FOLLOW.encode("utf-8"), "text/html; charset=utf-8")
+            with open(os.path.join(STATIC, "st3.html"), encoding="utf-8") as fh:
+                page = fh.read().replace("http://SELF:", "http://%s:" % _self_ip())   # 켜진 뒤 IP 가 바뀌어도 지금 주소
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         if p.startswith("/go/"):           # 주소가 바뀌는 역 화면: 지금 응답하는 PC 로 보냄
             s = next((x for x in CFG["stations"] if x["key"] == p[4:]), None)
             if not s or not s.get("url"):
@@ -436,6 +375,8 @@ class H(BaseHTTPRequestHandler):
             return
         if p.startswith("/vision/"):       # Studio 비전 화면 중계 (ST2 웹 HMI 의 [비전] 칸)
             return self._vision(p)
+        if p.startswith("/st3v/") or p.startswith("/rec/") or p == "/rec":   # 12/21 ST3 비전 지금 화면·비전 녹화
+            return self._rec_get(p)
         if p.startswith("/api/raw/"):
             with _lock:
                 r = dict(_raw.get(p[9:]) or {"ok": False, "t": 0, "data": {}})
@@ -451,10 +392,128 @@ class H(BaseHTTPRequestHandler):
         if not f.startswith(STATIC) or not os.path.isfile(f):
             return self._send(404, b"not found", "text/plain")
         ct = {"html": "text/html; charset=utf-8", "js": "application/javascript; charset=utf-8",
-              "css": "text/css; charset=utf-8", "json": "application/json; charset=utf-8", "png": "image/png", "jpg": "image/jpeg"}.get(f.rsplit(".", 1)[-1], "application/octet-stream")
+              "css": "text/css; charset=utf-8", "json": "application/json; charset=utf-8", "png": "image/png", "jpg": "image/jpeg", "woff2": "font/woff2"}.get(f.rsplit(".", 1)[-1], "application/octet-stream")
         with open(f, "rb") as fh:
             return self._send(200, fh.read(), ct)
 
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _json(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self._cors()
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _rec_get(self, p):
+        """ST3 비전 지금 화면(/st3v/live.mjpg·live.jpg), 녹화 상태·목록·파일·화면(/rec/)"""
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        if REC is None:
+            return self._json(503, {"ok": False, "msg": "녹화 기능 꺼짐"})
+        if p == "/st3v/live.jpg":
+            REC.st3.want()
+            j = REC.st3.jpeg if REC.st3.t and time.time() - REC.st3.t < 10 else None
+            if j is None:
+                REC.st3.wait_next(REC.st3.seq, 3.0)
+                j = REC.st3.jpeg
+            if not j:
+                return self._send(503, (REC.st3.err or "화면 없음").encode("utf-8"), "text/plain; charset=utf-8")
+            return self._send(200, j, "image/jpeg")
+        if p == "/st3v/live.mjpg":        # img 태그에 그대로 넣으면 움직이는 화면. 창을 닫으면 끊김
+            w = int((q.get("w") or ["0"])[0] or 0)
+            fps = min(10.0, float((q.get("fps") or ["8"])[0] or 8))
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frm")
+            self.send_header("Cache-Control", "no-store")
+            self._cors()
+            self.end_headers()
+            import vision_rec as VR
+            seq, last = -1, 0.0
+            try:
+                while True:
+                    REC.st3.want()
+                    seq, j = REC.st3.wait_next(seq, 2.0)
+                    if not j:
+                        continue
+                    if time.time() - last < 1.0 / fps - 0.01:
+                        continue
+                    last = time.time()
+                    if w and VR.cv2 is not None:
+                        img = VR.cv2.imdecode(VR.np.frombuffer(j, VR.np.uint8), VR.cv2.IMREAD_COLOR)
+                        if img is not None and img.shape[1] > w:
+                            img = VR.cv2.resize(img, (w, int(img.shape[0] * w / img.shape[1])), interpolation=VR.cv2.INTER_AREA)
+                            j = VR.cv2.imencode(".jpg", img, [VR.cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+                    self.wfile.write(b"--frm\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(j) + j + b"\r\n")
+                    self.wfile.flush()
+            except (OSError, ConnectionError):
+                return
+        if p == "/rec/state":
+            return self._json(200, REC.state())
+        if p == "/rec/list":
+            st = (q.get("st") or ["st3"])[0]
+            return self._json(200, {"items": REC.listing(st) if st in ("st2", "st3") else [],
+                                    "base": "http://%s:%d" % (_self_ip(), self.server.server_address[1])})   # base = 공유 링크용 지금 IP
+        if p == "/rec/sync":
+            return self._json(200, {"sync": SYNC.state() if SYNC else None})
+        if p == "/rec/trash":
+            st = (q.get("st") or ["st3"])[0]
+            return self._json(200, {"trash": REC.trash(st) if st in ("st2", "st3") else []})
+        if p.startswith("/rec/file/"):
+            f = REC.file_path(p[len("/rec/file/"):])
+            if not f:
+                return self._send(404, b"not found", "text/plain")
+            size = os.path.getsize(f)
+            a, b, code = 0, size - 1, 200
+            rng = self.headers.get("Range") or ""
+            if rng.startswith("bytes="):
+                s, _, e = rng[6:].split(",")[0].partition("-")
+                try:
+                    if s:
+                        a, b = int(s), (int(e) if e else size - 1)
+                    else:
+                        a, b = max(0, size - int(e)), size - 1
+                    b = min(b, size - 1)
+                    code = 206
+                except ValueError:
+                    a, b = 0, size - 1
+            self.send_response(code)
+            self.send_header("Content-Type", "video/mp4" if f.endswith(".mp4") else "video/webm")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(b - a + 1))
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, size))
+            if "dl=1" in self.path:
+                self.send_header("Content-Disposition", "attachment; filename=\"%s\"" % urllib.parse.quote(os.path.basename(f)))
+            self._cors()
+            self.end_headers()
+            try:
+                with open(f, "rb") as fh:
+                    fh.seek(a)
+                    left = b - a + 1
+                    while left > 0:
+                        c = fh.read(min(262144, left))
+                        if not c:
+                            break
+                        self.wfile.write(c)
+                        left -= len(c)
+            except (OSError, ConnectionError):
+                pass
+            return
+        with open(os.path.join(STATIC, "rec.html"), "rb") as fh:     # /rec/ 녹화 목록·재생 화면
+            return self._send(200, fh.read(), "text/html; charset=utf-8")
 
     def do_POST(self):
         p = self.path.split("?")[0]
@@ -463,6 +522,22 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
         except ValueError:
             body = {}
+        if p == "/rec/sync" and SYNC is not None:       # [동기화]: 뒤에서 한 번 돌고 진행은 GET /rec/sync
+            SYNC.start()
+            return self._json(200, {"sync": SYNC.state()})
+        if p.startswith("/rec/") and REC is not None:   # /rec/st3/start · stop · auto {"on":true}
+            if p in ("/rec/delete", "/rec/restore"):      # 녹화 지우기(휴지통) · 되살리기
+                items = body.get("items") if isinstance(body, dict) else None
+                if not isinstance(items, list) or not items:
+                    return self._json(400, {"ok": False, "msg": "고른 녹화가 없음"})
+                if p == "/rec/restore":
+                    return self._json(200, {"ok": True, "restored": REC.restore(items)})
+                done, bad = REC.delete(items)
+                return self._json(200, {"ok": not bad, "done": done, "bad": bad})
+            parts = p.strip("/").split("/")
+            if len(parts) == 3:
+                ok, msg = REC.command(parts[1], parts[2], body if isinstance(body, dict) else {})
+                return self._json(200 if ok else 400, {"ok": ok, "msg": msg, "state": REC.state()})
         if p == "/api/st3gw":             # ST3 HMI 에서 .42 대기 Gateway 모드 바꾸기 (auto / now / off)
             import st3_gw_ctl
             if "pick" in body:
@@ -643,6 +718,22 @@ def main():
     STUDIO = StudioTail(LOG, d if os.path.isabs(d) else os.path.normpath(os.path.join(HERE, d)))
     LOG.add("line", "통합 서버", "통합 HMI 서버 시작")
     threading.Thread(target=poller, daemon=True).start()
+    global REC, SYNC
+    try:                                   # 12/21 ST3 비전 지금 화면 중계 + ST2·ST3 비전 검사 녹화
+        import vision_rec
+        rd = CFG.get("rec_dir") or ("../../vision_recordings" if os.path.basename(os.path.dirname(HERE)) == "indy_studio" else "../vision_recordings")  # = D:\HSJ\Project\vision_recordings
+        REC = vision_rec.VisionRec(
+            rd if os.path.isabs(rd) else os.path.normpath(os.path.join(HERE, rd)),
+            st3_base_fn=lambda: ACTIVE.get("st3", ""),
+            st3_state_fn=lambda: _fresh("st3"),
+            st2_state_fn=lambda: (_fresh("st2") or {}).get("values"),
+            vision_url=CFG.get("vision_url", "http://127.0.0.1:8103"),
+            log=lambda lv, text: LOG.add("line", "비전 녹화", text, level=lv))
+        import rec_sync
+        SYNC = rec_sync.RecSync(REC.root, busy_file=lambda: REC.rec["st2"].file if REC.rec["st2"].on else "",
+                                log=lambda lv, text: LOG.add("line", "비전 녹화", text, level=lv))
+    except Exception as e:  # noqa: BLE001  녹화가 안 돼도 통합 HMI 는 그대로
+        LOG.add("line", "비전 녹화", "녹화 기능 시작 실패: %s" % e, level="warn")
     srv = ThreadingHTTPServer((host, port), H)
     print("K2 통합 HMI: http://%s:%d  (끄려면 Ctrl+C)" % ("127.0.0.1" if host == "0.0.0.0" else host, port))
     srv.serve_forever()

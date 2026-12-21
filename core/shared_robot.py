@@ -46,25 +46,27 @@ def _self_ip():
         return "127.0.0.1"
 
 
-SELF_IP = _self_ip()
-
-
 # ST3 Gateway 가 돌 수 있는 PC (앞쪽 우선). 12/14 Dan: .41 → .181 → .42(Studio PC 대기 Gateway)
-ST3_GATEWAYS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % SELF_IP]
 try:  # 12/16 ST3 PC IP 가 DHCP 로 바뀜(.181 → .197): MAC 으로 지금 주소도 같이 봄
     import sys as _sys, os as _os
     _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "line_hmi"))
     from st3_gw_ctl import resolve as _gw_resolve
-    ST3_GATEWAYS = list(dict.fromkeys([_gw_resolve(u) for u in ST3_GATEWAYS] + ST3_GATEWAYS))
 except Exception:  # noqa: BLE001
-    pass
+    def _gw_resolve(u):
+        return u
+
+
+def st3_gateways():
+    """Studio 를 켜 둔 동안 이 PC·ST3 PC 의 IP 가 바뀌어도 따라가게 쓸 때마다 구함 (12/21)"""
+    base = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % _self_ip()]
+    return list(dict.fromkeys([_gw_resolve(u) for u in base] + base))
 
 
 def _gw_urls(url: str):
     """설정값(쉼표로 여러 개 가능). 예전 기본값(.181 하나)이면 세 곳 목록으로 봄"""
     urls = [u.strip().rstrip("/") for u in (url or "").split(",") if u.strip()]
     if urls == ["http://192.168.3.181:8080"]:
-        return list(ST3_GATEWAYS)
+        return st3_gateways()
     return urls
 
 

@@ -19,6 +19,8 @@ except Exception:                 # pragma: no cover
 
 CLASSES = ("hole", "pack")
 CONF = 0.4
+CONF_USE = 0.72      # 12/21 10:14 검정 팩/흰 탱크: 35 mm 에서 팩 아래 변을 홈 아래 변으로 잘못 읽음(신뢰도 0.52~0.69, 제대로 읽을 때는 0.78 이상)
+                     # → 이보다 낮으면 못 잰 것으로 보고 템플릿 값을 씀
 
 
 def _sig(x):
@@ -145,6 +147,9 @@ class SegModel:
         for k, ko in (("pack", "파워팩"), ("hole", "홈")):
             if k not in r:
                 return {"ok": False, "why": f"YOLO-seg: {ko}을(를) 못 찾음", "seg": r}
+        low = min(r["pack"]["conf"], r["hole"]["conf"])
+        if low < CONF_USE:                          # seg 를 안 돌려줌 → 기준값 학습에도 안 들어감
+            return {"ok": False, "why": f"YOLO-seg: 흐릿하게 찾음 (신뢰도 {low:.2f} < {CONF_USE}) → 안 씀"}
         dx, dy, dth = offsets(r)
         tg = target(self.info, at_h, pack, tank)
         if tg is None:
@@ -239,6 +244,20 @@ SEG_MODELS = (("", "지금 넣기 모델에서 이어 학습 (기본)"), ("yolo2
               ("yolo26s-seg.pt", "YOLO26s-seg 처음부터 (더 큼·느림)"), ("yolo11n-seg.pt", "YOLO11n-seg 처음부터"))
 
 
+def model_version(seg_dir, info) -> tuple:
+    """넣기 모델 버전과 바꿔 넣은 시각 → (1, "") / (2, "2026-12-21T14:42:10"). 처음 모델(12/17)이 v1, 다시 학습해 바꿀 때마다 +1.
+    시각 기록이 없는 모델(12/21 첫 재학습)은 옛 모델을 보관한 폴더 시각"""
+    import time as _t
+    at = str(info.get("applied_at") or "")
+    mf = str(info.get("model_from") or "")
+    if not at and mf:
+        try:
+            at = _t.strftime("%Y-%m-%dT%H:%M:%S", _t.localtime(os.path.getmtime(os.path.join(seg_dir, "이전_" + mf))))
+        except OSError:
+            pass
+    return int(info.get("model_ver") or (2 if mf else 1)), at
+
+
 class SegTrainer:
     def __init__(self, vision_dir):
         self.vd = vision_dir
@@ -325,8 +344,8 @@ class SegTrainer:
             return {"pct": round(3 + 82 * done), "stage": f"학습 에폭 {e}/{E} ({b}/{B})", "eta_min": round(eta), "alive": alive}
         return {"pct": 2, "stage": "학습 사진 모으기·준비", "alive": alive}
 
-    def counts(self) -> dict:
-        """넣기 결과 버튼 기록: 색 조합별 잘 들어감·안 들어감 수"""
+    def counts(self, since="") -> dict:
+        """넣기 결과 버튼 기록: 색 조합별 잘 들어감·안 들어감 수. since 가 있으면 그 시각부터 넣은 것은 new_ok·new_ng 에도 셈"""
         out = {}
         d = os.path.join(self.vd, "insert_check")
         for n in os.listdir(d) if os.path.isdir(d) else []:
@@ -338,9 +357,11 @@ class SegTrainer:
             except Exception:
                 continue
             lab = j.get("label")
-            if lab in ("ok", "ng") and not j.get("same_run_as"):      # 같은 넣기의 두 번째 사진은 안 셈
-                c = out.setdefault(j.get("combo") or "색 모름", {"ok": 0, "ng": 0})
+            if lab in ("ok", "ng") and not j.get("same_run_as") and not j.get("mixed"):      # 같은 넣기의 두 번째 사진은 안 셈
+                c = out.setdefault(j.get("combo") or "색 모름", {"ok": 0, "ng": 0, "new_ok": 0, "new_ng": 0})
                 c[lab] += 1
+                if since and str(j.get("time") or "") >= since:
+                    c["new_" + lab] += 1
         return out
 
     def state(self) -> dict:
@@ -351,7 +372,70 @@ class SegTrainer:
         except Exception:
             pass
         prog = self.progress()
-        return {"running": self.running() or prog.get("alive", False), "progress": prog, "log": self.tail(), "counts": self.counts(),
+        ver, at = model_version(self.dir, info)
+        return {"model_ver": ver, "applied_at": at, "running": self.running() or prog.get("alive", False), "progress": prog, "log": self.tail(), "counts": self.counts(at),
                 "models": [list(x) for x in SEG_MODELS],
                 "model_from": info.get("model_from", "12/17 오전 (Claude 학습)"), "model_eval": info.get("model_eval"),
                 "combo_n": info.get("targets_combo_n") or {}}
+
+
+# ---------------------------------------------------------------- 파워팩 3단 색 (2026-12-21 Dan: 색이 섞이면 비전 NG)
+# 넣기 직전 작업 카메라에는 세 부품의 앞면이 계단처럼 다 보임 (검사 카메라는 위에서 봐서 맨 위 냉각팩만 보임)
+LAYER_KO = {"engine": "엔진", "trans": "변속기", "cool": "냉각팩"}
+LAYER_BANDS = {"engine": (-18, -6), "trans": (-53, -40), "cool": (-92, -72)}   # 팩 아래 변에서 위로 몇 px (폭 LAYER_W 일 때)
+LAYER_W = 165.0
+LAYER_CONF = CONF_USE        # 이보다 흐릿하게 찾으면 색도 안 읽음
+
+
+def paint(c, dark=100, light=140) -> str:
+    """플라스틱 색 (B,G,R) → white / black / blue / ?. dark·light = 이보다 어두우면 검정 / 밝으면 흰색 (카메라마다 다름).
+    파란 탱크 안의 흰 팩은 푸르게 비쳐도 빨강이 남음(B/R 1.6) → 진짜 파랑은 B/R 4 이상"""
+    b, g, r = [float(x) for x in c]
+    m = (b + g + r) / 3.0
+    if b - r > 25 and b > 2.5 * r and b > 1.25 * g:
+        return "blue"
+    if max(b, g, r) - min(b, g, r) > 45:
+        return "?"
+    return "white" if m > light else "black" if m < dark else "?"
+
+
+def layer_colors(img, pack) -> dict:
+    """작업 카메라 원본 사진 + find() 의 pack → {"engine","trans","cool": 색}. 팩을 확실히 못 찾았으면 {}"""
+    cr = (pack or {}).get("corners")
+    if not cr or float((pack or {}).get("conf", 0)) < LAYER_CONF:
+        return {}
+    (x0, y0), (x1, y1) = cr
+    w = float(np.hypot(x1 - x0, y1 - y0))
+    if not 0.8 * LAYER_W < w < 1.25 * LAYER_W or abs(y1 - y0) > 0.15 * w:
+        return {}
+    k = w / LAYER_W
+    out = {}
+    for name, (a, b) in LAYER_BANDS.items():
+        pts = []
+        for t in np.linspace(0.32, 0.68, 40):                 # 가운데만 (옆 단·배경 안 섞이게)
+            x, yb = int(round(x0 + (x1 - x0) * t)), y0 + (y1 - y0) * t
+            ya, yz = int(round(yb + a * k)), int(round(yb + b * k))
+            if 0 <= ya < yz <= img.shape[0] and 0 <= x < img.shape[1]:
+                pts.append(img[ya:yz, x])
+        out[name] = paint(np.median(np.concatenate(pts), 0)) if len(pts) == 40 else "?"
+    return out
+
+
+def mixed_text(layers) -> str:
+    """세 부품 색이 서로 다르면 "엔진 검정 · 변속기 검정 · 냉각팩 파랑", 같으면 "" (못 읽은 색은 비교에서 뺌)"""
+    seen = {k: v for k, v in (layers or {}).items() if v != "?"}
+    if len(set(seen.values())) < 2:
+        return ""
+    ko = {"white": "흰", "black": "검정", "blue": "파랑"}
+    return " · ".join(f"{n} {ko.get(seen[k], seen[k])}" for k, n in LAYER_KO.items() if k in seen)
+
+
+def vote_layers(rows) -> dict:
+    """여러 장의 layer_colors → 부품마다 과반이 같은 색이면 그 색, 아니면 ?"""
+    rows = [r for r in rows if r]
+    out = {}
+    for name in LAYER_BANDS:
+        v = [r.get(name, "?") for r in rows]
+        best = max(set(v), key=v.count) if v else "?"
+        out[name] = best if v and best != "?" and v.count(best) * 2 > len(v) else "?"
+    return out

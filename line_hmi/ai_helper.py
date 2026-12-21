@@ -2,7 +2,7 @@
 """K2 통합 HMI · 내 PC AI 도우미
 
 이 PC에 로그인된 Claude Code(claude) 또는 Codex(codex)로 시나리오를 자동으로 쓰게 한다.
-실행:  python ai_helper.py            (통합 서버 주소가 다르면  --hmi http://192.168.3.245:8100)
+실행:  python ai_helper.py            (통합 서버 주소가 다르면  --hmi http://192.168.3.8:8100)
 그러면 브라우저가 http://127.0.0.1:8791/#scn 으로 열린다. 이 주소는 통합 HMI를 그대로 보여 주고(중계),
 [AI에게 부탁]을 누르면 이 PC의 AI가 답을 써서 편집기에 넣는다.
 
@@ -13,6 +13,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,8 +27,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "2026-12-11"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-HMI = "http://192.168.3.245:8100"
+HMI = "http://192.168.3.8:8100"
 LOCK = threading.Lock()
+STUDIO_JSON = "http://192.168.3.36:8102/studio.json"   # 고정 IP 인 ST2 HMI PC 가 알려 주는 Studio PC 지금 주소
+
+
+def follow_studio():
+    """통합 서버(Studio PC) IP 가 바뀌었으면(DHCP) 새 주소로 바꿈. 바뀌었으면 True"""
+    global HMI
+    try:
+        with urllib.request.urlopen(STUDIO_JSON, timeout=3) as r:
+            new = str(json.loads(r.read().decode("utf-8"))["vision"]).rstrip("/")
+    except Exception:  # noqa: BLE001
+        return False
+    if not re.fullmatch(r"http://192\.168\.3\.\d{1,3}:8100", new) or new == HMI:
+        return False
+    print("  통합 HMI 주소가 바뀜: %s -> %s" % (HMI, new))
+    HMI = new
+    return True
 
 
 def clean_env():
@@ -167,6 +184,8 @@ class H(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             code, hdrs, data = e.code, e.headers, e.read()
         except Exception as e:  # noqa: BLE001
+            if follow_studio() and method == "GET":      # 조작(POST)은 두 번 눌리지 않게 다시 보내지 않음
+                return self._proxy(method)
             data = ("통합 HMI 서버(%s)에 연결 안 됨: %s" % (HMI, e)).encode("utf-8")
             self.send_response(502)
             self.send_header("Content-Type", "text/plain; charset=utf-8")

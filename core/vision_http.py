@@ -6,6 +6,8 @@
     GET /vision/live2.jpg   작업 자리 카메라(두 번째 USB) 지금 화면 (켜져 있을 때만)
     GET /vision/boxes.json  ?cam=2 면 작업 자리 카메라. Studio 비전 탭에 그려진 네모 목록 (live.jpg 기준 0~1)
     GET /vision/last.jpg    마지막 판정 사진 (판정 표시 그려진 것)
+    GET /vision/overlay.json 녹화 영상에 그릴 것: 두 카메라 네모, 놓는 위치 보정 값·선, 마지막 판정
+    GET /vision/align       작업 카메라를 손으로 맞출 때 보는 화면 (align.json·align_ref.jpg, core/cam_align.py)
     GET /vision/state.json  마지막 판정, CHECK 채널 상태, 최근 판정 10개
     POST /vision/judge      시험 판정 1회 (ST2 HMI [비전 검사]). PLC 에 결과를 보내지 않음. CHECK 진행 중이면 거절(409)
 """
@@ -91,6 +93,62 @@ class VisionHttp:
                 out.append({"rot": [cx, cy, bw, bh, -bx[4]], "col": c, "w": 2, "dash": True, "cross": True, "label": ""})
         return out
 
+    @staticmethod
+    def guide(v):
+        """작업 자리 카메라에서 마지막으로 잰 놓는 위치 보정: 글자 줄 + YOLO-seg 아래 변 (live2.jpg 기준 0~1). 없으면 None"""
+        m = getattr(v, "guide_last", None)
+        if not isinstance(m, dict) or not m.get("time"):
+            return None
+        from . import vision as V
+        segs = []
+        f, _ = v.cam.frame()
+        if f is not None:
+            h, w = f.shape[:2]
+            z = (v.cfg or {}).get("zoom") or [0, 0, 1, 1]
+            for k, c in (("hole", "#ff8c00"), ("pack", "#00ffff")):
+                cr = ((m.get("seg_draw") or {}).get(k) or {}).get("corners")
+                if cr is not None and len(cr) >= 2:
+                    segs.append({"pts": [[(float(q[0]) / w - z[0]) / z[2], (float(q[1]) / h - z[1]) / z[3]] for q in cr[:2]], "col": c})
+        return {"time": m["time"], "id": m.get("photo", ""), "ok": bool(m.get("ok")), "lines": V.guide_lines(m), "segs": segs}
+
+    def cam_move(self):
+        """작업 카메라 움직임 알림 (core/cam_watch.py)"""
+        w = getattr(self.m, "cam_watch", None)
+        return w.state() if w is not None else None
+
+    def aligner(self):
+        if getattr(self, "_al", None) is None:
+            from .cam_align import Aligner
+
+            def src():
+                v = self.m.vision2
+                f = v.cam.frame()[0]
+                if f is None:
+                    raise RuntimeError("카메라 꺼짐")
+                return f, v.ref, [r["rect"] for r in v.cfg.get("rois") or []], float((v.cfg.get("guide_cal") or {}).get("px_per_mm") or 4.87)
+            self._al = Aligner(src)
+        return self._al
+
+    def warn_boxes(self, guide=True):
+        """작업 카메라 화면에 겹쳐 보일 빨간 테두리·글 (.36 현장 HMI·웹 카메라 창은 boxes.json 을 그대로 그림)"""
+        c = self.cam_move() or {}
+        if guide and c.get("warn"):                    # 알림 중이면 어느 쪽으로 얼마나 움직일지도
+            try:
+                b = self.aligner().boxes()
+                if b:
+                    return b
+            except Exception:  # noqa: BLE001
+                pass
+        return [{"pts": [[0.005, 0.01], [0.995, 0.01], [0.995, 0.99], [0.005, 0.99]], "col": "#f0514a", "w": 5,
+                 "label": c["text"]}] if c.get("warn") else []
+
+    def overlay(self):
+        """비전 녹화(line_hmi/vision_rec.py)가 영상에 그릴 것 한 번에: 두 카메라 네모 + 보정 값 + 판정"""
+        v2 = getattr(self.m, "vision2", None)
+        s = self.state()
+        return {"ok": True, "boxes": [self.boxes(self.m.vision), self.boxes(v2) + self.warn_boxes(False)], "guide": self.guide(v2) if v2 is not None else None,
+                "last": s["last"], "judging": s["judging"], "check": s["check"]}
+
     def live(self, work=False):
         v = getattr(self.m, "vision2", None) if work else self.m.vision
         from . import vision as V
@@ -131,7 +189,7 @@ class VisionHttp:
         return {"ok": True, "judge": True, "judging": self.judging, "camera": v.cam.running, "error": v.cam.error, "fps": round(v.cam.fps, 1),
                 "camera2": bool(getattr(getattr(self.m, "vision2", None), "cam", None) and self.m.vision2.cam.running), "live2": True,
                 "last": {k: last.get(k) for k in ("result", "text", "msg", "time", "source")} if last else None,
-                "check": checks, "recent": recent_results(os.path.join(v.dir, "results"))}
+                "cam_move": self.cam_move(), "check": checks, "recent": recent_results(os.path.join(v.dir, "results"))}
 
     def judge_once(self, who=""):
         """HMI [비전 검사]: 사진 1장 찍어 판정만 (결과는 판정 사진 폴더·state.json 으로만, PLC 로 안 보냄)"""
@@ -189,10 +247,21 @@ class VisionHttp:
                         if b is None:
                             return self._send(404, "text/plain; charset=utf-8", "없음".encode())
                         return self._send(200, "image/jpeg", b)
+                    if p == "/vision/align":
+                        from .cam_align import PAGE
+                        return self._send(200, "text/html; charset=utf-8", PAGE.encode())
+                    if p == "/vision/align.json":
+                        return self._send(200, "application/json; charset=utf-8", outer.aligner().json())
+                    if p == "/vision/align_ref.jpg":
+                        b = outer.aligner().ref_jpg()
+                        return self._send(200 if b else 404, "image/jpeg", b)
                     if p == "/vision/boxes.json":
                         v = getattr(outer.m, "vision2", None) if "cam=2" in qs else outer.m.vision
                         return self._send(200, "application/json; charset=utf-8",
-                                          json.dumps({"ok": True, "boxes": outer.boxes(v)}, ensure_ascii=False).encode())
+                                          json.dumps({"ok": True, "boxes": outer.boxes(v) + (outer.warn_boxes() if "cam=2" in qs else [])}, ensure_ascii=False).encode())
+                    if p == "/vision/overlay.json":
+                        return self._send(200, "application/json; charset=utf-8",
+                                          json.dumps(outer.overlay(), ensure_ascii=False, default=str).encode())
                     if p == "/vision/state.json":
                         return self._send(200, "application/json; charset=utf-8",
                                           json.dumps(outer.state(), ensure_ascii=False, default=str).encode())

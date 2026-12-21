@@ -124,6 +124,7 @@ class Api:
                 "vplc": bool(getattr(m.plc, "is_virtual", False)),
                 "project": {"id": m.projects.active, "name": m.projects.active_name()},
                 "plog": _plog_brief(m.plog),
+                "cam_move": self._m.cam_watch.state() if getattr(self._m, "cam_watch", None) else None,
                 "logs": LOG.since(int(log_since or 0))}
 
     # ================================================================ 안전 동작
@@ -833,7 +834,8 @@ class Api:
 
     @_safe
     def vision_refs(self):
-        return {"ok": True, "refs": self._vis.ref_list()}
+        v = self._vis                      # cam = 어느 카메라의 사진인지 (화면이 카메라마다 새 사진을 따로 가려냄)
+        return {"ok": True, "refs": v.ref_list(), "cam": "work" if v is self._m.vision2 else "main"}
 
     @_safe
     def vision_ref_combos(self):

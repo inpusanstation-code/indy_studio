@@ -440,7 +440,8 @@ async function visInsert(r) {                     // 12/17 방금 넣기 결과 
   box.hidden = !il;
   if (!il) return;
   const lab = il.label === "ok" ? "✓ 잘 들어감" : il.label === "ng" ? "✗ 안 들어감" : "결과를 눌러 주세요";
-  $("#vgInsInfo").textContent = `${il.time} · ${il.tag || ""} · ${il.combo || "색 모름"} · YOLO 기록 ${il.n}개 · ${lab}`;
+  $("#vgInsInfo").textContent = `${il.time} · ${il.tag || ""} · ${il.combo || "색 모름"} · ${il.mixed ? `색 혼합 NG · 학습 제외 (${il.mixed})` : `YOLO 기록 ${il.n}개`} · ${lab}`;
+  $("#vgInsInfo").style.color = il.mixed ? "#ff6b6b" : "";
   $("#vgInsOk").disabled = il.label === "ok"; $("#vgInsNg").disabled = il.label === "ng";
   if (il.stamp !== VIS.insKey) {
     VIS.insKey = il.stamp; $("#vgInsMsg").textContent = "";
@@ -452,31 +453,40 @@ async function visInsertMark(ok) {
   const r = await act("vision_insert_mark", il.stamp, ok);
   if (r.ok) { VIS.st.insert_last = r.insert_last; $("#vgInsMsg").textContent = r.msg; visInsert(VIS.st); }
 }
-function segCountTable(c) {                       // 팩 색 × 탱크 색 표. 칸 색: 회색 = 모으는 중, 노랑 = 절반 넘음, 초록 = 학습할 때 됨
+function segCountTable(c, r) {                    // 팩 색 × 탱크 색 표
+  // 12/21 Dan: 새 모델로 바뀌면 막대를 0부터 다시 채움 (새 모델로 넣은 것만). 파랑 = 새 모델 직후, 노랑 = 절반, 초록 = 다시 학습할 때
   const COL = [["white", "흰"], ["black", "검정"], ["blue", "파랑"]], OK_GOAL = 20, NG_GOAL = 10;
-  const ST = { ready: ["#14301c", "#3fb950", "✔ 학습할 때 됨"], half: ["#2e2810", "#d29922", "절반 넘음"], low: ["#161b22", "#6e7681", "모으는 중"] };
+  const ver = (r && r.model_ver) || 1, at = (r && r.applied_at) || "", nw = ver > 1 && !!at, e = r && r.model_eval;
+  const ST = { ready: ["#14301c", "#3fb950", "✔ 학습할 때 됨"], half: ["#2e2810", "#d29922", nw ? "새로 절반 넘음" : "절반 넘음"], low: ["#161b22", "#6e7681", "모으는 중"],
+    some: ["#10284a", "#4c9dff", "새로 모으는 중"], zero: ["#0d1b30", "#2f6fc4", "새 모델 · 아직 0개"] };
   const bar = (n, goal, col) => `<div style="height:6px;background:#2a3440;border-radius:3px;margin:2px 0 4px"><div style="height:6px;width:${Math.min(100, n / goal * 100)}%;background:${col};border-radius:3px"></div></div>`;
-  let ready = 0, h = `<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><tr><th style="padding:4px 8px;text-align:left" class="dim">팩 ＼ 탱크</th>` +
+  let ready = 0, sok = 0, sng = 0, h = `<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><tr><th style="padding:4px 8px;text-align:left" class="dim">팩 ＼ 탱크</th>` +
     COL.map(([, t]) => `<th style="padding:4px 10px;min-width:120px">${t} 탱크</th>`).join("") + "</tr>";
   for (const [pk, pt] of COL) {
     h += `<tr><th style="padding:4px 8px;text-align:left">${pt} 팩</th>`;
     for (const [tk] of COL) {
-      const v = c[`${pk}/${tk}`] || { ok: 0, ng: 0 };
-      const k = v.ok >= OK_GOAL ? "ready" : v.ok >= OK_GOAL / 2 ? "half" : "low", [bg, fg, label] = ST[k];
-      ready += k === "ready";
+      const v = c[`${pk}/${tk}`] || { ok: 0, ng: 0 }, ok = nw ? v.new_ok || 0 : v.ok, ng = nw ? v.new_ng || 0 : v.ng;
+      const k = ok >= OK_GOAL ? "ready" : ok >= OK_GOAL / 2 ? "half" : !nw ? "low" : ok + ng ? "some" : "zero", [bg, fg, label] = ST[k];
+      ready += k === "ready"; sok += ok; sng += ng;
       h += `<td style="padding:6px 10px;border:2px solid ${fg};background:${bg}">` +
         `<div style="color:${fg};font-weight:bold;font-size:12px">${label}</div>` +
-        `<b style="font-size:15px">잘 ${v.ok}</b><span class="dim">/${OK_GOAL}</span>${bar(v.ok, OK_GOAL, fg)}` +
-        `<span>안 ${v.ng}</span><span class="dim">/${NG_GOAL}</span>${bar(v.ng, NG_GOAL, fg)}</td>`;
+        `<b style="font-size:15px">${nw ? "새로 " : ""}잘 ${ok}</b><span class="dim">/${OK_GOAL}</span>${bar(ok, OK_GOAL, fg)}` +
+        `<span>${nw ? "새로 " : ""}안 ${ng}</span><span class="dim">/${NG_GOAL}</span>${bar(ng, NG_GOAL, nw && ng ? "#f85149" : fg)}` +
+        (nw ? `<div class="dim" style="font-size:11px">전체 잘 ${v.ok} · 안 ${v.ng}</div>` : "") + `</td>`;
     }
     h += "</tr>";
   }
   h += "</table>";
-  const unk = c["색 모름"];
-  const head = ready ? `<div style="padding:6px 10px;border-radius:6px;background:#14301c;color:#3fb950;font-weight:bold">✔ ${ready}개 조합이 학습할 때가 됐습니다 · 라인을 안 돌릴 때 [넣기 보정 학습 시작]</div>`
-    : `<div style="padding:6px 10px;border-radius:6px;background:#161b22;color:#8b949e">아직 학습할 때가 된 조합이 없습니다 (칸이 초록이 되면 학습)</div>`;
+  const unk = c["색 모름"], chip = (col, t) => `<span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:${col};vertical-align:-1px"></span> ${t}`;
+  const better = e && e.before ? ` · 오차 ${e.before.median_mm} → <b>${e.median_mm} mm</b>` + (e.before.miss !== e.miss ? ` · 못 찾음 ${e.before.miss} → ${e.miss}장` : "") : "";
+  const badge = nw ? `<div style="padding:7px 10px;margin-bottom:6px;border-radius:6px;background:#10284a;border:1px solid #4c9dff;color:#cfe3ff"><span style="background:#2f81f7;color:#fff;font-weight:bold;border-radius:10px;padding:2px 10px;margin-right:6px">새 모델 v${ver}</span>` +
+    `${+at.slice(5, 7)}/${+at.slice(8, 10)} ${at.slice(11, 16)} 적용${better}<div style="margin-top:3px">이 모델로 새로 모은 기록: <b>잘 ${sok}개 · 안 ${sng}개</b>${sok + sng ? ` (성공 ${Math.round(sok / (sok + sng) * 100)} %)` : ""}</div></div>` : "";
+  const head = ready ? `<div style="padding:6px 10px;border-radius:6px;background:#14301c;color:#3fb950;font-weight:bold">✔ ${ready}개 조합이 ${nw ? "다시 " : ""}학습할 때가 됐습니다 · 라인을 안 돌릴 때 [넣기 보정 학습 시작]</div>`
+    : `<div style="padding:6px 10px;border-radius:6px;background:#161b22;color:#8b949e">${nw ? "지금은 다시 학습하지 않아도 됩니다" : "아직 학습할 때가 된 조합이 없습니다"} (칸이 초록이 되면 학습)</div>`;
   $("#segTrain") && $("#segTrain").classList.toggle("run", !!ready);
-  return head + h + `<div class="small dim">회색 = 모으는 중 · <span style="color:#d29922">노랑 = 잘 들어감 절반(10) 넘음</span> · <span style="color:#3fb950">초록 = 잘 ${OK_GOAL} 모임, 학습할 때 (안 들어감은 나중 성공 판정용이라 학습 조건 아님)</span>${unk ? ` · 색 모름 잘 ${unk.ok}·안 ${unk.ng} (예전 기록, 학습에는 씀)` : ""}</div>`;
+  const leg = nw ? [chip("#2f6fc4", "새 모델 직후"), chip("#4c9dff", "새로 모으는 중"), chip("#d29922", "새로 잘 10개"), chip("#3fb950", `새로 잘 ${OK_GOAL}개, 다시 학습할 때`)]
+    : [chip("#6e7681", "모으는 중"), chip("#d29922", "잘 10개"), chip("#3fb950", `잘 ${OK_GOAL}개, 학습할 때`)];
+  return badge + head + h + `<div class="small dim">${leg.join(" · ")}<br>안 들어감은 성공 판정용이라 학습 조건이 아닙니다${unk ? ` · 색 모름 잘 ${unk.ok}·안 ${unk.ng} (예전 기록, 학습에는 씀)` : ""}</div>`;
 }
 async function segTrainState() {                  // 12/17 넣기 보정(YOLO-seg) 학습
   const box = $("#segTrainBox"); if (!box || box.offsetParent === null) return;
@@ -484,9 +494,9 @@ async function segTrainState() {                  // 12/17 넣기 보정(YOLO-se
   const sel = $("#segBase");
   if (!sel.options.length) r.models.forEach(([v, t]) => sel.add(new Option(t, v)));
   const c = r.counts || {}, ks = Object.keys(c).sort();
-  $("#segCounts").innerHTML = segCountTable(c);
+  $("#segCounts").innerHTML = segCountTable(c, r);
   const e = r.model_eval;
-  $("#segModel").textContent = `지금 모델: ${r.model_from}` + (e ? ` · 정답 세트 오차 중앙 ${e.median_mm} mm / 90% ${e.p90_mm} mm (바꾸기 전 ${e.before.median_mm} / ${e.before.p90_mm})` : "");
+  $("#segModel").textContent = `지금 모델: ${r.model_ver > 1 ? "v" + r.model_ver + " · " : ""}${r.model_from}` + (e ? ` · 정답 세트 오차 중앙 ${e.median_mm} mm / 90% ${e.p90_mm} mm (바꾸기 전 ${e.before.median_mm} / ${e.before.p90_mm})` : "");
   $("#segTrainLog").textContent = r.log || "";
   const pg = r.progress || {};                     // 학습 진행 게이지
   $("#segProg").hidden = pg.pct === undefined;
@@ -614,8 +624,9 @@ async function visRefs() {
   $("#visRefMoreN").textContent = `(${prevs.length}장)`;
   $("#visRefs").innerHTML = prevs.length ? prevs.map(fig).join("") : `<span class="small dim">없습니다</span>`;
   // 방금 새로 생긴 사진은 초록 테두리
-  const ids = r.refs.map(x => x.id), old = VIS.refIdsSeen;
-  VIS.refIdsSeen = ids;
+  // 12/21 카메라마다 따로 기억함: 한 목록으로 비교해서 검사 ↔ 놓는 위치 보정 탭을 바꿀 때마다 "추가됨" 이 떴음
+  const ids = r.refs.map(x => x.id), seen = VIS.refIdsSeen = VIS.refIdsSeen || {}, cam = r.cam || "main", old = seen[cam];
+  seen[cam] = ids;
   const fresh = old ? ids.filter(i => !old.includes(i) && !i.startsWith("prev:")) : [];
   if (fresh.length) {
     $$("#visRefMain [data-ref]").forEach(f => f.classList.toggle("new", fresh.includes(f.dataset.ref)));

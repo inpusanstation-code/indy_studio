@@ -138,13 +138,14 @@ function showTab(t) {
   S.tab = t;
   $$("#nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
   $$(".tab").forEach(s => s.classList.toggle("active", s.id === "tab-" + t));
-  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log", "ladder", "linehmi"].includes(t));
+  $("#robotBar").classList.toggle("hidden", ["conn", "vision", "plc", "log", "ladder", "linehmi", "rec"].includes(t));
   if (!PAD_TABS.includes(t)) jogStopAll();
   renderRobotTab();
   if (t === "log") plgLoad(!PLG.loaded);
   if (t === "vision") visOpen();
   if (t === "ladder") ladOpen();
   if (t === "linehmi" && typeof lhOpen === "function") lhOpen();
+  if (t === "rec" && typeof recOpen === "function") recOpen();
 }
 function buildRidSeg() {
   $("#ridSeg").innerHTML = RIDS.map(r => `<button data-v="${r}">${r}</button>`).join("");
@@ -171,6 +172,14 @@ async function poll() {
   }).join("");
   renderPlcState(r);
   renderAlarmPill(r);
+  const cm = r.cam_move, cp = $("#camPill");          // 작업 카메라가 많이 움직이면 (알림만, 라인은 안 멈춤)
+  if (cp) {
+    const on = !!(cm && cm.warn);
+    cp.style.display = on ? "" : "none";
+    if (on) { cp.textContent = cm.ok ? `⚠ 작업 카메라 움직임 ${cm.mm} mm · ${cm.deg}°` : "⚠ 작업 카메라 확인"; cp.title = cm.text; }
+    if (on && !S.camWarn) toast(cm.text, "err");
+    S.camWarn = on;
+  }
   try { seqProgPoll(); } catch (e) { }
   if (r.project) { $("#projPill").textContent = "프로젝트: " + r.project.name; $("#projPill").className = "pill" + (r.project.id ? " on" : ""); }
   // robot bar
@@ -990,13 +999,15 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
     "켬: 200 = 빈 지그 하나(흰→검→파 순)에 조립. 201·203 = 탱크 색(PLC 색 값 → 도착 검사 카메라 → 아래 기본 색) 지그에 팩 있으면 바로 투입, 없으면 그 색 먼저 조립하고 투입. 지그 상태는 아래 실시간 칸에서 고침"],
   ["jig_clear_bit", "지그 처음부터 (라인 초기화)", "신호 0/1", "0→1 이면 지그 세 개 전부 '빔', 기억한 탱크 색도 지움. 여러 개는 쉼표. ST2 = M3105,D7000 (초기화, MAIN 통합 시작·단독 시작). 비우면 안 씀"],
   ["pack_color", "제품 색 (Studio에서 고름)", [[1, "흰색"], [2, "검정"], [3, "파랑"]], "PLC 색 값이 없을 때 JOB 200 이 이 색으로 쌓음. 201·202·203 은 마지막 200 이 쌓은 색을 따라감 (중간에 바꿔도 포켓의 팩과 안 섞임)"],
-  ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["ignore", "센서 무시하고 계속"]],
+  ["slide_end_mode", "슬라이드 끝 센서 없을 때", [["stop", "멈춤 (정해진 시간 기다리고 없으면 멈춤)"], ["retry", "1회 다시 조립+투입, 그래도 없으면 멈춤·MAIN 알림·로그"], ["supply", "공급 확인: 한 번 다시 집고, 그래도 없으면 투입 없이 완료 → 비전이 NG 판정"], ["ignore", "센서 무시하고 계속"]],
     "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
+  ["color_ng", "색 조합 다르면 NG", [[1, "켬 (엔진·변속기·냉각팩·탱크 색이 다르면 NG)"], [0, "끔"]],
+    "조립 후 검사(CHECK 1, 카메라 판정)에서만 봄. 세 부품 색은 넣기 직전 작업 카메라, 탱크 색은 검사 카메라. 못 읽은 색은 비교에서 뺌. 색 NG 제품의 JOB 203 은 팩이 이미 들어 있어 로봇을 움직이지 않음"],
   ["asm_ng_block", "조립불량 제품 로봇 막기", [[1, "켬 (도착 검사 4 → 그 사이클 JOB 201·202·203 안 함)"], [0, "끔"]],
     "도착 검사(CHECK 3)에서 조립불량 NG(4)를 보낸 제품(같은 CYCLE_ID)에 JOB 이 오면 로봇을 움직이지 않고 오류로 답함. JOB 200 사전조립은 그대로"],
   ["slide_ignore_wait_s", "센서 무시 때 기다릴 초", "값", "센서 무시일 때 슬라이드에 놓은 뒤 이만큼 기다리고 집으러 감 (기본 1.5)"]];
 // ② JOB 신호 표에 섞여 있던 운전 방식 선택 칸 (주소가 아님) → 화면에서 따로 묶음. 저장 키는 그대로
-const K2_JOB_OPT_KEYS = ["jig_mode", "pack_color", "slide_end_mode", "asm_ng_block", "slide_ignore_wait_s"];
+const K2_JOB_OPT_KEYS = ["jig_mode", "pack_color", "slide_end_mode", "color_ng", "asm_ng_block", "slide_ignore_wait_s"];
 const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 수 있음"],
   ["job_busy", "실행 중", "신호 0/1", "1 = 로봇 동작 중"],
   ["job_done", "완료", "신호 0/1", "1 = JOB 끝남. PLC 가 REQ 를 내리면 0"],

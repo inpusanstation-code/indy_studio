@@ -78,7 +78,8 @@
 </style>
 </head>
 <body>
-<header><h1>K2 라인 통합 HMI</h1><span id="hint" style="color:var(--sub);font-size:13px">전체 보기는 보기만 됩니다 · 조작은 역 탭에서 (각 역 HMI 규칙 그대로)</span><span class="clock" id="clock"></span></header>
+<header><h1>K2 라인 통합 HMI</h1><span id="hint" style="color:var(--sub);font-size:13px">전체 보기는 보기만 됩니다 · 조작은 역 탭에서 (각 역 HMI 규칙 그대로)</span><button id="camAlignBtn" style="margin-left:auto;font:inherit;font-size:14px;padding:6px 12px;border-radius:5px;border:1px solid var(--line);background:#26343d;color:var(--ink);cursor:pointer" title="ST2 작업 자리 카메라를 손으로 맞출 때 보는 화면 (보기만)">작업 카메라 맞추기</button><span class="clock" id="clock" style="margin-left:14px"></span></header>
+<div id="camWarn" style="display:none;margin:6px 10px;padding:8px 14px;border-radius:8px;background:#7a1f1b;color:#fff;font-weight:600"></div>
 <div id="cards"></div>
 <nav id="tabs"></nav>
 <div id="stage"><div id="scn">
@@ -142,6 +143,8 @@ async function init() {
   window.onresize = layout;
   show(location.hash.slice(1) || "all");
   poll(); setInterval(poll, 1000);
+  camPoll(); setInterval(camPoll, 5000);
+  $("#camAlignBtn").onclick = $("#camWarn").onclick = camAlign; $("#camWarn").style.cursor = "pointer"; $("#camWarn").title = "누르면 맞춤 화면";
   setInterval(() => $("#clock").textContent = new Date().toLocaleString("ko-KR", {hour12:false}), 1000);
 }
 
@@ -183,6 +186,24 @@ function layout() {
   if (!Object.keys(frames).length) stage.insertAdjacentHTML("beforeend", `<div class="empty">line_hmi.json에 역 HMI 주소가 없습니다.</div>`);
 }
 
+async function camAlign() {   // 작업 카메라 맞춤 화면 (Studio /vision/align 중계, 보기만)
+  let ok = false;
+  try { ok = (await fetch("/vision/align.json", {cache:"no-store"})).ok; } catch (e) { }
+  const w = document.createElement("div"); w.style.cssText = "position:fixed;inset:0;z-index:100;background:#14171c;display:flex;flex-direction:column";
+  w.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 12px;color:#fff"><b>ST2 작업 카메라 맞추기</b><button style="background:#c0392b;color:#fff;border:0;border-radius:6px;font-size:16px;padding:8px 18px;cursor:pointer">닫기 ✕</button></div>' +
+    (ok ? '<iframe style="flex:1;border:0" src="/vision/align"></iframe>' : '<div style="flex:1;display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px">맞춤 화면을 못 받았습니다. Studio가 켜져 있는지 확인하고, 켜져 있으면 한 번 다시 켜세요.</div>');
+  w.querySelector("button").onclick = () => w.remove(); document.body.appendChild(w);
+}
+
+async function camPoll() {   // ST2 작업 카메라가 많이 움직이면 띠로 알림 (Studio 비전 state.json, 읽기만)
+  let c = null;
+  try { c = (await (await fetch("/vision/state.json", {cache:"no-store"})).json()).cam_move; } catch (e) { }
+  const el = $("#camWarn"), on = !!(c && c.warn), was = el.style.display !== "none";
+  el.textContent = on ? `⚠ ST2 ${c.text}${c.since ? " · " + c.since + "부터" : ""}` : "";
+  el.style.display = on ? "" : "none";
+  if (on !== was) layout();
+}
+
 async function poll() {
   let d = {};
   try { d = await (await fetch("/api/summary", {cache:"no-store"})).json(); }
@@ -200,13 +221,14 @@ async function poll() {
     c.querySelector(".al").textContent = v.alarm || "";
     c.title = `읽은 시각 ${v.at} · 응답 ${v.ms || "-"} ms`;
     if (v.base !== undefined) {                       // 주소가 바뀌는 역(ST3 .181/.41): 지금 쓰는 PC 표시, 바뀌면 화면 다시 불러옴
-      const host = (v.base || "").replace(/^https?:\/\//, "");
-      if (v.ok) c.querySelector(".det").textContent = (v.detail ? v.detail + " · " : "") + "Gateway " + host;
-      const b = document.querySelector(`#tabs button[data-k="${s.key}"]`); if (b) b.title = "지금 주소 " + host;
+      const host = (v.base || "").replace(/^https?:\/\//, "").replace(":8080", "");
+      const nm = v.base_name ? v.base_name + " (" + host + ")" : host;
+      if (v.ok) c.querySelector(".det").textContent = (v.detail ? v.detail + " · " : "") + "Gateway " + nm;
+      const b = document.querySelector(`#tabs button[data-k="${s.key}"]`); if (b) b.title = "지금 Gateway " + nm;
       const cell = frames[s.key];
       if (cell && v.base && cell.dataset.base !== v.base) {
         if (cell.dataset.base) cell.querySelector("iframe").src = "/go/" + s.key + "?t=" + Date.now();
-        cell.dataset.base = v.base; cell.querySelector(".cap").textContent = s.name + " · " + host;
+        cell.dataset.base = v.base; cell.querySelector(".cap").textContent = s.name + " · " + nm;
       }
     }
   }

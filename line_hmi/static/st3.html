@@ -1,0 +1,202 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>ST3 패널</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:Pretendard,"Malgun Gothic",sans-serif;word-break:keep-all}
+@font-face{font-family:Pretendard;src:url(/PretendardVariable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+button{font-family:inherit}
+/* 패널(1024x768)과 같은 배율·자리에 겹치는 판. 빈 곳은 눌러도 아래 패널로 감 */
+#stage{position:fixed;left:50%;top:50%;width:1024px;height:768px;transform:translate(-50%,-50%) scale(var(--k,1));pointer-events:none;z-index:5}#stage>*{pointer-events:auto}iframe{border:0;width:100%;height:100%;display:block}
+#tag{z-index:5;position:absolute;left:384px;top:46px;font-size:11px;color:rgba(220,232,240,.38);padding:2px 6px;cursor:pointer;white-space:nowrap}
+#pn{z-index:9;position:absolute;left:380px;top:66px;width:440px;background:#1d2a33;color:#e8eef2;border:1px solid #4a6170;border-radius:10px;padding:14px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none}
+#pn h3{margin:0 0 10px;font-size:18px}#pn table{width:100%;border-collapse:collapse;font-size:15px}#pn td{padding:6px 4px;border-bottom:1px solid #33454f}
+.dot{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:6px;vertical-align:middle}
+.bt{font-size:16px;padding:10px 12px;margin:8px 6px 0 0;border:0;border-radius:8px;color:#fff;cursor:pointer}
+.bt:disabled{opacity:.4}.pk{background:#3a4f5c}.pk.on{background:#2d6da3;outline:2px solid #9fd0ff}#msg{margin-top:10px;font-size:14px;min-height:18px;color:#ffd479}.sub{font-size:12px;color:#9ab}</style></head>
+<body><iframe id="f"></iframe>
+<div id="nogw" style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:#14202a;color:#e8eef2;padding:120px 40px 0;font-size:22px">
+<div id="nogw-t" style="font-size:28px;font-weight:700;margin-bottom:14px">ST3 Gateway가 응답하지 않습니다</div>
+<div>그 PC에서 Gateway가 켜져 있는지 확인하거나, 위 선택 창에서 다른 Gateway([Studio PC] 또는 [자동])를 고르세요.<br>Gateway가 다시 응답하면 화면이 자동으로 돌아옵니다.</div></div><div id="stage"><div id="tag">ST3 Gateway 찾는 중…</div>
+<div id="pn"><h3>ST3 Gateway 선택</h3><table id="tb"></table>
+<div class="sub" id="md"></div>
+<div><button class="bt pk" data-p="auto">자동</button>
+<button class="bt pk" data-p="http://192.168.3.41:8080">ST3 작업 PC</button>
+<button class="bt pk" data-p="http://192.168.3.181:8080">ST3 PC</button>
+<button class="bt pk" data-p="studio">Studio PC (대기)</button>
+<button class="bt" style="background:#5f7581" id="cl">닫기</button></div>
+<div id="msg"></div><div class="sub">ST3 작업 PC·ST3 PC는 여기서 켜고 끌 수 없습니다. 고르면 화면이 그쪽을 보고 Studio PC 대기 Gateway는 내려갑니다. PC는 랜카드 MAC으로 찾아서 IP가 바뀌어도 그대로 고르면 됩니다.</div></div>
+</div>
+<script>
+// 파일을 바로 열었을 때(/st3.html)도 Studio PC 주소를 채움
+var SELFH = "http://SE" + "LF:", HERE = "http://" + location.hostname + ":";
+Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){ b.setAttribute("data-p", b.getAttribute("data-p").replace(SELFH, HERE)); });
+function fit(){ document.getElementById("stage").style.setProperty("--k", Math.min(innerWidth / 1024, innerHeight / 768)); }
+fit(); addEventListener("resize", fit);
+// ST3 Gateway 가 지금 있는 PC(.41 → .181 → .42 순, PLC·로봇을 잡고 있는 곳)의 /panel 을 띄우고, 바뀌면 따라감
+var cur = "", f = document.getElementById("f"), tag = document.getElementById("tag"), pn = document.getElementById("pn");
+function $(i){return document.getElementById(i)}
+function req(m, u, body, cb){ var x = new XMLHttpRequest(); x.open(m, u); x.timeout = 15000;
+  x.onload = function(){ try { cb(JSON.parse(x.responseText)) } catch(e){} };
+  x.onerror = x.ontimeout = function(){ cb(null) };
+  if (body) { x.setRequestHeader("Content-Type","application/json"); x.send(JSON.stringify(body)) } else x.send() }
+var down = false;
+function poll(){
+  // 고른 Gateway 가 응답할 때만 그 패널을 띄움. 응답 없으면 빈 화면(시간 초과) 대신 안내 + 선택 창
+  req("GET", "/api/summary?t=" + Date.now(), null, function(d){
+    if (!d || !d.st3) return;
+    var st = d.st3, b = st.base, ok = st.ok && (st.age_s == null || st.age_s < 10);
+    var nm = st.base_name || "", ip = (b || "?").replace("http://", "").replace(":8080", "");
+    tag.innerHTML = "Gateway " + (nm ? nm + " <span style='font-size:9px;opacity:.7'>" + ip + "</span>" : ip) + (ok ? "" : " (응답 없음)") + " ▾";
+    if (!ok) {
+      if (!down) { down = true; cur = ""; f.src = "about:blank"; $("nogw").style.display = "block";
+                   pn.style.display = "block"; show(); }
+      $("nogw-t").textContent = "ST3 Gateway " + (nm || ip) + " 이(가) 응답하지 않습니다";
+      return;
+    }
+    if (down) { down = false; $("nogw").style.display = "none"; }
+    if (b && b != cur) { cur = b; f.src = b + "/panel"; }
+  });
+}
+var MODE = {auto:"자동 (ST3 작업 PC → ST3 PC → Studio PC)", now:"Studio PC 켜는 중", off:"Studio PC 쓰지 않음"};
+function show(){
+  req("GET", "/api/st3gw?t=" + Date.now(), null, function(s){
+    if (!s) { $("msg").textContent = "통합 HMI 응답 없음"; return; }
+    var h = "";
+    s.gateways.forEach(function(g){
+      var col = g.holding ? "#2ecc71" : (g.answer ? "#e0a030" : "#6b7b85");
+      var txt = g.holding ? ("잡고 있음" + (g.plc ? " · PLC" : "") + (g.robot ? " · 로봇" : "")) : (g.answer ? "켜짐 · 장비 연결 없음" : "꺼짐");
+      if (g.busy) txt += " · " + g.busy;
+      var on = cur && g.base == cur ? " ◀ 화면" : "";
+      h += "<tr><td><span class='dot' style='background:" + col + "'></span>" + g.label + (g.ip ? " <span style='font-size:11px;color:#8fa3ae'>" + g.ip + "</span>" : "") + "</td><td>" + txt + on + "</td></tr>";
+    });
+    $("tb").innerHTML = h;
+    var pl = s.pick == "auto" ? "자동 (ST3 작업 PC → ST3 PC → Studio PC)" : (s.pick_name || s.pick);
+    $("md").textContent = "지금 선택: " + pl + (s.standby_running ? "" : " · Studio PC 대기 실행기 꺼짐");
+    Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){ b.className = "bt pk" + (b.getAttribute("data-p") == (s.pick_key || s.pick) ? " on" : ""); });
+  });
+}
+tag.onclick = function(){ pn.style.display = pn.style.display == "block" ? "none" : "block"; $("msg").textContent = ""; show(); };
+$("cl").onclick = function(){ pn.style.display = "none"; };
+var ASK = {"auto":"자동으로 바꿀까요?\nST3 작업 PC → ST3 PC → Studio PC 순서로, PLC·로봇을 잡고 있는 Gateway를 따라갑니다. Studio PC는 두 ST3 PC가 20초 넘게 없을 때만 켜집니다.",
+  "http://192.168.3.41:8080":"ST3 작업 PC Gateway로 바꿀까요?\nStudio PC 대기 Gateway가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. ST3 작업 PC는 여기서 켤 수 없으니, 그 PC에서 Gateway가 돌고 있어야 합니다.",
+  "http://192.168.3.181:8080":"ST3 PC Gateway로 바꿀까요?\nStudio PC 대기 Gateway가 켜져 있으면 쓰던 비트를 끄고 내려갑니다. ST3 PC는 여기서 켤 수 없으니, 그 PC에서 Gateway가 돌고 있어야 합니다.",
+  "studio":"Studio PC(대기) Gateway로 바꿀까요?\nST3 PC들이 장비를 잡고 있으면 켜지지 않습니다. 켜지면 PLC40·50과 로봇 3을 Studio PC가 맡습니다."};
+Array.prototype.forEach.call(document.querySelectorAll(".pk"), function(b){
+  b.onclick = function(){
+    var m = b.getAttribute("data-p");
+    if (!confirm(ASK[m] || ASK[SELFH + "8080"])) return;
+    $("msg").textContent = "보내는 중…";
+    req("POST", "/api/st3gw", {pick: m}, function(r){ $("msg").textContent = r ? r.msg : "응답 없음"; cur = ""; poll(); setTimeout(show, 3000); setTimeout(show, 8000); });
+  };
+});
+poll(); setInterval(poll, 3000); setInterval(function(){ if (pn.style.display == "block") show(); }, 5000);
+if (location.search.indexOf("open=1") >= 0) tag.onclick();
+</script>
+<style>/* 12/21 비전 지금 화면 + 녹화 (라인 흐름 칸 위에 겹쳐 띄움, 운전 조작 버튼은 안 가림) */
+/* 머리줄 칸: 시계·종료 칸과 같은 모양 (높이 36, #33505f 테두리, 모서리 4) */
+.hb{position:absolute;top:14px;height:36px;box-sizing:border-box;border:1px solid #33505f;border-radius:4px;color:#e6eef2;font-weight:700;display:flex;align-items:center;white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;padding:0}
+.hb:focus{outline:none}
+#vbtn{left:695px;width:83px;background:#0f1c24;font-size:12px;justify-content:center;gap:5px}  /* 패널의 '카메라 ●' 자리를 같은 등이 달린 버튼으로 덮음 */
+#vbtn i{width:14px;height:14px;border-radius:50%;background:#4b5f6b;flex:none}#vbtn.ok i{background:#2fc06e}#vbtn.rec i{background:#e5484d!important}
+#vbtn:active,#vbtn.open{border-color:#45c9aa;background:#1b3a3c}
+#vw{z-index:7;position:absolute;left:16px;top:128px;width:992px;height:320px;background:#1b2a35;border-radius:8px;display:none;color:#e6eef2}
+#vbox{position:absolute;left:8px;top:8px;width:540px;height:304px;background:#000;border-radius:6px;overflow:hidden}
+#vbox img{width:100%;height:100%;object-fit:contain;display:block}
+#vtag{position:absolute;left:8px;top:8px;font-size:14px;padding:3px 8px;border-radius:5px;background:rgba(0,0,0,.7);color:#61e4b3}
+#vrd{position:absolute;right:8px;top:8px;font-size:14px;padding:3px 8px;border-radius:5px;background:rgba(192,57,43,.9);color:#fff;display:none}
+#vmsg{position:absolute;left:0;right:0;top:45%;text-align:center;font-size:16px;color:#9ab}
+#vside{position:absolute;left:562px;top:10px;right:10px;bottom:10px}
+#vside h3{margin:2px 0 6px;font-size:19px}#vst{font-size:15px;color:#9fd0ff;min-height:40px}
+.vb{font-size:17px;font-weight:700;padding:0 10px;height:50px;border:0;border-radius:6px;color:#fff;cursor:pointer;position:absolute}
+#vrec{left:0;top:84px;width:230px;background:#c8372d}#vrec.on{background:#7b1d14;outline:3px solid #ff8c7a}
+#vauto{left:240px;top:84px;width:178px;background:#3d5362;font-size:15px}#vauto.on{background:#2d6da3}
+#vlist{left:0;top:146px;width:230px;background:#3d5362}
+#vcl{left:240px;top:146px;width:178px;background:#3d5362}
+#vnote{position:absolute;left:0;top:210px;right:0;font-size:12.5px;color:#8fa3ae;line-height:1.5}
+#rl{z-index:9;position:fixed;left:0;top:0;right:0;bottom:0;background:#14202a;display:none}
+#rl iframe{width:100%;height:100%;border:0}#rlx{position:fixed;right:10px;top:8px;z-index:10;font-size:16px;padding:8px 16px;border:0;border-radius:8px;background:#c0392b;color:#fff;display:none}
+</style>
+<button id="vbtn" class="hb" title="카메라 지금 화면"><span>카메라</span><i></i>›</button>
+<div id="vw"><div id="vbox"><div id="vmsg">연결 중…</div><span id="vtag">지금 화면</span><span id="vrd">● REC</span></div>
+<div id="vside"><h3>ST3 비전 · 지금 화면</h3><div id="vst">-</div>
+<button class="vb" id="vrec">● 녹화 시작</button><button class="vb" id="vauto">자동 녹화</button>
+<button class="vb" id="vlist">녹화 목록 보기</button><button class="vb" id="vcl">닫기 ✕</button>
+<div id="vnote">검사하는 동안 이 창이 저절로 뜨고, 끝나면 몇 초 뒤 닫힙니다.<br>자동 녹화가 켜져 있으면 검사할 때마다 저절로 녹화됩니다.<br>촬영·판정하는 몇 초 동안은 카메라가 판정에 쓰여 화면이 잠깐 멈춥니다.</div></div></div>
+<div id="rl"></div><button id="rlx">녹화 목록 닫기 ✕</button>
+<script>
+["vbtn", "vw"].forEach(function(i){ $("stage").appendChild($(i)) });
+(function(){
+  var vw = $("vw"), box = $("vbox"), open = false, byAuto = false, closedInsp = false, lastInsp = 0, S = null, img = null, imgT = 0;
+  function stream(on){
+    if (img) { img.onerror = img.onload = null; img.src = "about:blank"; box.removeChild(img); img = null; }
+    if (!on) return;
+    img = document.createElement("img"); imgT = Date.now();
+    img.onerror = function(){ $("vmsg").textContent = "카메라 화면 연결 안 됨 · 다시 붙는 중…"; setTimeout(function(){ if (open && Date.now() - imgT > 2500) stream(true); }, 3000); };
+    img.src = "/st3v/live.mjpg?w=640&fps=8&t=" + Date.now(); box.insertBefore(img, box.firstChild);
+  }
+  function showV(on, auto){
+    open = on; byAuto = on && auto; vw.style.display = on ? "block" : "none"; stream(on);
+    $("vbtn").classList.toggle("open", on);
+  }
+  function post(u, b){ req("POST", u, b || {}, function(r){ if (r && r.state) draw(r.state); else if (r) $("vst").textContent = r.msg || ""; }); }
+  function mmss(s){ s = Math.floor(s); return Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2); }
+  function draw(all){
+    S = all; var s = all.st3; if (!s) return;
+    var t = s.inspecting ? (s.busy ? "촬영·판정 중" : "검사 중") : "대기";
+    if (s.live_err && open) t += " · " + s.live_err;
+    $("vst").textContent = t + (s.error && !s.recording ? " · 지난 녹화: " + s.error : "");
+    $("vtag").textContent = s.busy ? "촬영·판정 중 (화면 잠깐 멈춤)" : "지금 화면"; $("vtag").style.color = s.busy ? "#ffca7b" : "#61e4b3";
+    $("vrec").className = "vb" + (s.recording ? " on" : "");
+    $("vrec").textContent = s.recording ? "■ 녹화 정지  " + mmss(s.elapsed_s) + (s.reason == "auto" ? " (자동)" : "") : "● 녹화 시작";
+    $("vrec").disabled = !s.can_record;
+    $("vrd").style.display = s.recording ? "block" : "none";
+    $("vauto").className = "vb" + (s.auto ? " on" : ""); $("vauto").textContent = "자동 녹화: " + (s.auto ? "켬" : "끔");
+    $("vbtn").classList.toggle("rec", s.recording); $("vbtn").firstChild.textContent = s.recording ? "녹화 중" : "카메라";
+    if (open && img && s.live_age_s != null && s.live_age_s < 2) $("vmsg").textContent = "";
+    var now = Date.now();
+    if (s.inspecting) { lastInsp = now; if (!open && !closedInsp) showV(true, true); }
+    else { closedInsp = false; if (open && byAuto && now - lastInsp > 6000) showV(false); }
+  }
+  function tick(){ req("GET", "/rec/state?t=" + Date.now(), null, function(r){ if (r) draw(r); }); }
+  $("vbtn").onclick = function(){ if (open) { showV(false); if (S && S.st3 && S.st3.inspecting) closedInsp = true; } else showV(true, false); };
+  $("vcl").onclick = function(){ showV(false); if (S && S.st3 && S.st3.inspecting) closedInsp = true; };
+  $("vrec").onclick = function(){ post(S && S.st3 && S.st3.recording ? "/rec/st3/stop" : "/rec/st3/start"); };
+  $("vauto").onclick = function(){ var on = !(S && S.st3 && S.st3.auto);
+    if (!confirm("자동 녹화를 " + (on ? "켤까요?\n검사할 때마다 저절로 녹화합니다." : "끌까요?\n[● 녹화 시작]을 누를 때만 녹화합니다."))) return;
+    post("/rec/st3/auto", {on: on}); };
+  $("vlist").onclick = function(){ $("rl").innerHTML = "<iframe src='/rec/?st=st3'></iframe>"; $("rl").style.display = "block"; $("rlx").style.display = "block"; };
+  $("rlx").onclick = function(){ $("rl").innerHTML = ""; $("rl").style.display = "none"; $("rlx").style.display = "none"; };
+  tick(); setInterval(tick, 1000);
+  if (location.search.indexOf("vision=1") >= 0) showV(true, false);
+})();
+</script>
+<style>/* 12/21 자동(MAIN) / 수동 표시 (머리줄 역 이름 오른쪽). 값은 ST3 Gateway 상태(main.remote = PLC40 M382, main.manual_on = M374)를 읽기만 함 */
+#md0{left:246px;width:98px;background:#0f1c24;font-size:14px;justify-content:center;gap:7px}   /* 역 이름과 구분선 사이 (모든 탭에서 빈자리) */
+#md0 i{width:12px;height:12px;border-radius:50%;background:#4b5f6b;flex:none}
+#md0:active{border-color:#45c9aa}
+#md0.main i{background:#2fc06e}#md0.man i{background:#f2c230}
+#mdp{z-index:8;position:absolute;left:246px;top:56px;width:430px;background:#1b2a35;color:#e6eef2;border:1px solid #33505f;border-radius:8px;padding:14px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none;font-size:14.5px;line-height:1.55}
+#mdp h3{margin:0 0 8px;font-size:18px}#mdp table{width:100%;border-collapse:collapse;margin:6px 0}#mdp td{padding:4px;border-bottom:1px solid #33454f}
+</style>
+<button id="md0" class="hb" title="누르면 자세히"><i></i><span>확인 중</span></button>
+<div id="mdp"><h3 id="mdp-t">자동 / 수동</h3><div id="mdp-x"></div>
+<table><tr><td>MAIN 원격 모드 M382</td><td id="mdp-r">-</td></tr><tr><td>개별 조작 모드 M374</td><td id="mdp-m">-</td></tr></table>
+<div style="font-size:12.5px;color:#9ab">PLC40 래더(ST3_HS): M382 = MAIN RUN 허가 D7000 ≠ 0 이고 개별 조작 모드(M374) 아님. M382 켜지면 패널 [시작](M340)을 받지 않고 MAIN 명령으로만 돕니다. 개별 조작 모드 M374는 대기·보류일 때 [수동 모드 켜기]로 켜지고, 그동안은 MAIN이 잡을 수 없습니다. 이 표시는 읽기만 합니다.</div>
+<button class="bt" style="background:#5f7581" onclick="document.getElementById('mdp').style.display='none'">닫기</button></div>
+<script>
+["md0", "mdp"].forEach(function(i){ $("stage").appendChild($(i)) });
+(function(){
+  var el = $("md0"), pp = $("mdp");
+  el.onclick = function(){ pp.style.display = pp.style.display == "block" ? "none" : "block"; };
+  function set(cls, a, t, x, r, m){ el.className = "hb " + cls; el.lastChild.textContent = a;
+    $("mdp-t").textContent = t; $("mdp-x").textContent = x; $("mdp-r").textContent = r; $("mdp-m").textContent = m; }
+  function tick(){ req("GET", "/api/raw/st3?t=" + Date.now(), null, function(d){
+    var m = d && d.ok && d.data && d.data.main, v = m && d.data.vision;
+    $("vbtn").classList.toggle("ok", !!(v && v.mode != "off" && v.camera_ok && !(d.age_s > 10)));
+    if (!m || !m.ok || (d.age_s != null && d.age_s > 10)) return set("", "상태 모름", "자동/수동: 모름", "ST3 Gateway·PLC40 상태를 못 읽고 있습니다.", "-", "-");
+    var r = m.remote ? "켜짐" : "꺼짐", mm = m.manual_on ? "켜짐" : "꺼짐";
+    // 다른 역 HMI 와 같은 말: 자동 = MAIN 이 잡음(M382), 수동 = 그 밖
+    if (m.remote) set("main", "자동", "자동 (MAIN 제어)", "MAIN이 ST3를 잡고 있습니다. 패널 [시작]은 받지 않고, MAIN 명령으로만 돕니다.", r, mm);
+    else set("man", "수동", "수동 (현장 조작)", "MAIN이 잡고 있지 않습니다. " + (m.manual_on ? "개별 조작 모드(M374)가 켜져 있어 조그·위치 이동을 할 수 있습니다. 패널 [시작]을 쓰려면 이 모드를 끄세요." : "준비 완료가 되면 패널 [시작]으로 ST3만 돌릴 수 있습니다."), r, mm);
+  }); }
+  tick(); setInterval(tick, 1500);
+})();
+</script></body></html>

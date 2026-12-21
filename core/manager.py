@@ -50,6 +50,14 @@ class RobotManager:
         except Exception as e:
             self.vision2 = None
             LOG.warn("VISION", f"작업 자리 카메라 준비 실패: {e}")
+        self.cam_watch = None                    # 작업 카메라가 많이 움직이면 알려 줌 (12/21 Dan, 알림만)
+        if self.vision2 is not None:
+            try:
+                from .cam_watch import CamWatch
+                self.cam_watch = CamWatch(self.vision2)
+                self.cam_watch.start()
+            except Exception as e:
+                LOG.warn("VISION", f"작업 카메라 움직임 확인 시작 실패: {e}")
         self.router = SignalRouter(self)
         self.k2 = K2JobGateway(self)
         try:                                     # 비전 화면을 ST2 웹 HMI·통합 HMI 로 (127.0.0.1:8103, 읽기 전용)
@@ -546,5 +554,7 @@ class RobotManager:
             self.robots[rid].disconnect()
         self.plc.close_all()
         self.vision.stop()
+        if getattr(self, "cam_watch", None):
+            self.cam_watch.stop()
         if getattr(self, "vision2", None):
             self.vision2.stop()

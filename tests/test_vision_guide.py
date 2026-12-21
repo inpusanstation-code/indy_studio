@@ -279,6 +279,88 @@ def main():
     finally:
         g.height_ok, g.FIRST_SETTLE_S = ho, fs
 
+    # 12/21 정답 사진(템플릿)으로 못 찾으면 YOLO 위치로 맞춤 (색 섞인 팩)
+    import core.vision as V
+
+    class Seg:
+        r = {"ok": True, "ex": 10.7, "ey": -4.4, "eth": 1.0, "seg": {}}
+
+        def measure(self, raw, **kw):
+            return dict(self.r)
+    vv = V.Vision.__new__(V.Vision)
+    vv.cfg, vv.seg = dict(g.DEFAULTS, guide_cal=cal, guide_method="both", guide_meas_mm=50, guide_settle_s=0), Seg()
+    img = np.zeros((720, 1280, 3), np.uint8)
+    bad = {"ok": False, "why": "부품을 못 찾음", "ref": "다른 색 1", "ref_key": "a"}
+    r = vv._guide_seg(img, dict(bad), None)
+    check("템플릿 못 찾음 + YOLO 찾음 → YOLO 위치, 회전 0", r["ok"] and r["ex"] == 10.7 and r["eth"] == 0 and r["ref_key"] == "a" and r.get("tpl_why"), r)
+    r = vv._guide_seg(img, {"ok": True, "ex": 1.0, "ey": 1.0, "eth": 2.0, "ref": "x"}, None)
+    check("템플릿이 찾으면 예전 그대로", r["ex"] == 1.0 and r["eth"] == 2.0 and not r.get("tpl_why"), r)
+    r = vv._guide_seg(img, {"ok": False, "why": "카메라가 움직임"}, None)
+    check("비교한 정답 사진이 없으면 YOLO 로 대신하지 않음", not r["ok"], r)
+    vv.seg.r = {"ok": False, "why": "x"}
+    check("둘 다 못 찾으면 못 잼", not vv._guide_seg(img, dict(bad), None)["ok"])
+
+    class MV(SV):                              # 템플릿은 늘 못 찾음, YOLO 는 로봇이 옮긴 만큼 줄어듦
+        def guide_measure(self, settle=0, at_h=None, key=None):
+            t = self.guide_tot
+            vv.seg.r = {"ok": True, "ex": 21.4 - 5.35 * abs(t[0]), "ey": 0.0, "eth": 0.0, "seg": {}}
+            return vv._guide_seg(img, dict(bad), at_h)
+    mv, sr6, logs = MV(), SR(), []
+    mv.cfg = dict(vv.cfg)
+    g.height_ok, g.FIRST_SETTLE_S = (lambda c: True), 0
+    try:
+        res = g.run(mv, sr6, None, logs.append, start=[0, 0, 50, 180, 0, 180], steps=steps)
+    finally:
+        g.height_ok, g.FIRST_SETTLE_S = ho, fs
+    check("YOLO 만으로 4 mm 고치고 35·20 mm 까지 내려감", abs(abs(res["dx"]) - 4.0) < 0.3 and round(sr6.moves[-1][2]) == 20
+          and not res.get("gave_up") and any("YOLO 위치로 맞춤" in x for x in logs), (res, logs[-4:]))
+
+    # 12/21 색 섞인 팩: [잘 들어감]을 눌러도 학습 제외
+    import tempfile
+    import time as _t
+    from core import vision_seg as vs
+    tmp = tempfile.mkdtemp(prefix="insmix_")
+    os.makedirs(os.path.join(tmp, "insert_check"))
+    added = []
+    keep = (g.run, vs.add_ok_samples)
+    vs.add_ok_samples = lambda *a: added.append(a[1]) or 1
+
+    class Cam2:
+        running = True
+
+        def fresh(self, *a):
+            return img
+
+    class Rb:
+        rid = "R2"
+    lay = [{}]
+
+    def fake(v, *a, **k):
+        v.seg_run_start()
+        v._seg_run = [{"h": 20.0, "raw": [1.0, 2.0], "tot": [0.0, 0.0], "pack": "black", "tank": "black"}]
+        v._layer_rows = [(_t.time(), lay[0])]
+        return {"dx": 0.0, "dy": 0.0, "dth": 0.0, "tries": 1}
+    g.run = fake
+    try:
+        for name, col, n in (("섞임", {"engine": "black", "trans": "black", "cool": "blue"}, 0), ("같은 색", {"engine": "black", "trans": "black", "cool": "black"}, 1),
+                             ("냉각팩 색 못 읽음", {"engine": "black", "trans": "black", "cool": "?"}, 1)):
+            vi = V.Vision.__new__(V.Vision)
+            vi.dir, vi.cfg, vi.cam, vi.guide_last = tmp, dict(vv.cfg), Cam2(), {}
+            lay[0] = col
+            added.clear()
+            vi.guide_run(Rb())
+            vi.insert_shot("시험")
+            for _ in range(100):
+                if getattr(vi, "insert_last", None):
+                    break
+                _t.sleep(0.05)
+            rr = vi.insert_mark(vi.insert_last["stamp"], True)
+            check(f"{name} → [잘 들어감] 학습 {n}번", len(added) == n and bool(vi.insert_last["mixed"]) == (n == 0) and ("학습 제외" in rr["msg"]) == (n == 0),
+                  (added, rr))
+        check("넣기 결과 표에도 섞인 팩은 안 셈", vs.SegTrainer(tmp).counts() == {"black/black": {"ok": 2, "ng": 0, "new_ok": 0, "new_ng": 0}}, vs.SegTrainer(tmp).counts())
+    finally:
+        g.run, vs.add_ok_samples = keep
+
     print(f"\n결과: {PASS} 통과 / {FAIL} 실패")
     sys.exit(1 if FAIL else 0)
 

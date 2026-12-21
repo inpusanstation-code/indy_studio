@@ -92,7 +92,7 @@ def auto_items(vd, model, out, crop):
                 d = json.load(f)
         except Exception:
             continue
-        if d.get("label") == "ok" and d.get("time"):
+        if d.get("label") == "ok" and d.get("time") and not d.get("mixed"):      # 색 섞인 팩은 학습 제외 (12/21)
             oks.append(datetime.fromisoformat(d["time"][:19]))
     photos = []
     for f in os.listdir(gp) if os.path.isdir(gp) else []:
@@ -326,6 +326,7 @@ def main():
         with open(logp, "w", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    info.update(model_ver=S.model_version(seg, info)[0] + 1, applied_at=time.strftime("%Y-%m-%dT%H:%M:%S"))      # 학습 표: v2, v3 … 와 새 모델 이후 개수
     info.update(targets=tg, targets_by_pack=bpk, targets_n=tn, model_from=st, model_eval={"median_mm": round(med, 2), "p90_mm": round(p90, 2), "miss": miss,
                 "before": {"median_mm": round(o_med, 2), "p90_mm": round(o_p90, 2), "miss": o_miss}, "auto_labels": n_auto})
     shutil.copy2(bp_, os.path.join(seg, "insert_seg.pt"))

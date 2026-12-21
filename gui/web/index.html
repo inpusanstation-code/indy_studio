@@ -12,6 +12,7 @@
   <div class="pills" id="robotPills"></div>
   <div class="pill" id="plcPill">PLC</div>
   <div class="pill" id="alarmPill" title="공정 로그 탭에서 자세히" style="cursor:pointer">알람 0</div>
+  <div class="pill fault" id="camPill" style="display:none;white-space:nowrap">작업 카메라 움직임</div>
   <div class="pill" id="projPill" title="사용 중인 프로젝트 프로필 (프로젝트 탭)">프로젝트</div>
   <div class="spacer"></div>
   <button class="btn" id="btnRestart" title="Studio 끄고 다시 켜기 (로봇이 움직이거나 JOB 중이면 안 됨). 코드가 바뀌어 다시 켜야 하면 주황 표시">⟳ 다시 켜기</button>
@@ -33,6 +34,7 @@
     <button data-tab="plc">PLC</button>
     <button data-tab="ladder">래더</button>
     <button data-tab="linehmi">통합 HMI</button>
+    <button data-tab="rec">비전 녹화</button>
     <button data-tab="log">로그</button>
   </nav>
 
@@ -736,6 +738,19 @@
         </div>
         <iframe id="lhFrame" title="라인 통합 HMI" style="width:100%;height:80vh;border:1px solid var(--line,#444);border-radius:6px;background:#141b20"></iframe>
         <div class="note" id="lhMsg"></div>
+      </div>
+    </section>
+
+    <!-- 12/21 비전 검사 녹화 (ST2·ST3): 통합 HMI 서버 /rec/ 목록·재생, 파일 D:\HSJ\Project\vision_recordings -->
+    <section class="tab" id="tab-rec">
+      <div class="panel">
+        <div class="row wrap">
+          <b>비전 검사 녹화</b>
+          <span class="note">.36·.43 HMI 의 [● 녹화]·자동 녹화로 찍은 영상 · 파일: D:\HSJ\Project\vision_recordings</span>
+          <button class="btn" id="recReload" title="녹화 목록 새로 고침">새로 고침</button>
+        </div>
+        <iframe id="recFrame" title="비전 검사 녹화" style="width:100%;height:80vh;border:1px solid var(--line,#444);border-radius:6px;background:#141b20"></iframe>
+        <div class="note" id="recMsg"></div>
       </div>
     </section>
 

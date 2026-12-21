@@ -196,6 +196,9 @@ def _roi_full(rect, cfg):
     return [z[0] + rect[0] * z[2], z[1] + rect[1] * z[3], rect[2] * z[2], rect[3] * z[3]]
 
 
+ALIGN_BG_GAP_PX, ALIGN_BG_GAP_DEG = 5.0, 0.5   # 컨베이어 무늬 맞춤이 배경과 이보다 다르면 배경 값
+
+
 def align_images(ref, cur, cfg):
     """카메라가 조금 움직이거나 기울어도 맞춰 줌. 부품 네모 주변(제품이 놓이는 곳)은 빼고 배경(프레임·레일·바닥)의
     특징점으로 지금 사진 → 기준 사진 이동·회전을 구해 지금 사진을 기준 사진 자리로 옮긴다.
@@ -324,6 +327,13 @@ def align_images(ref, cur, cfg):
     bg = solve(mask)
     cv_ = solve(conv) if conv is not None else None
     ch = conveyor_h(conv) if conv is not None else None
+    conv_gap = None
+    if cv_ is not None and bg is not None and cv_[1]["how"] == "texture" and bg[1]["how"] == "points":
+        # 12/21 Dan OK: 컨베이어에 특징점이 모자라 무늬(texture)로 맞추면 엉뚱한 자리에 맞춰짐 (12/21 09:19 검정 탱크: 실제 0° 인데 -1.7°)
+        # → 배경 특징점으로 맞춘 값과 크게 다르면 배경 값을 씀
+        g_ = float(np.hypot(bg[1]["dx"] - cv_[1]["dx"], bg[1]["dy"] - cv_[1]["dy"]))
+        if g_ > ALIGN_BG_GAP_PX or abs(bg[1]["deg"] - cv_[1]["deg"]) > ALIGN_BG_GAP_DEG:
+            conv_gap, cv_ = round(g_, 1), None
     if cv_ is not None:                           # 컨베이어로 맞춘 걸 씀. 배경과 많이 다르면 알려 줌
         M, info = cv_
         info["base"] = "컨베이어"
@@ -358,6 +368,8 @@ def align_images(ref, cur, cfg):
         info["base"] = "배경"
         if conv is not None:
             info["conv_fail"] = True
+            if conv_gap is not None:
+                info["conv_gap"] = conv_gap         # 컨베이어 무늬 값이 배경과 이만큼 달라 버림
     else:
         return fail("기준 사진과 같은 곳을 못 찾음 (배경이 많이 바뀌었거나 무늬가 부족함)")
     deg = info["deg"]
@@ -684,6 +696,23 @@ def motion_pct(a, b) -> float:
     return 100.0 * float((np.abs(a - b * k) > 15).mean())
 
 
+def guide_lines(m) -> list:
+    """놓는 위치 보정에서 잰 값 글자 줄 (보정 사진·녹화 영상이 같이 씀)"""
+    lines = [f"{m['time']}  " + (f"d {m['ex']:+.1f},{m['ey']:+.1f}px {m['eth']:+.2f}deg" if m.get("ok") else "NOT FOUND")
+             + ("  [seg]" if m.get("method") == "seg" else "")]
+    sg = m.get("seg")
+    if sg:
+        lines.append("seg " + (f"d {sg['ex']:+.1f},{sg['ey']:+.1f}px" if sg.get("ok") else "not found"))
+    a = m.get("align")
+    if a:
+        lines.append(f"camera shift {a['dx']:+.0f},{a['dy']:+.0f}px {a['deg']:+.1f}deg (aligned)" if a.get("ok") else "camera align failed (raw)")
+    if m.get("part") and m.get("hole"):
+        lines.append(f"score part {m['part']['score']} hole {m['hole']['score']}" + (f"  ref#{m['ref'][-1] if m.get('ref', '').startswith('다른') else 0}" if m.get("ref") else ""))
+    if "dx_mm" in m:
+        lines.append(f"robot X {m['dx_mm']:+.2f} Y {m['dy_mm']:+.2f} mm  {m['dth_deg']:+.2f} deg")
+    return lines
+
+
 def annotate(img, cfg, res):
     """판정 사진에 네모 표시 (cv2 는 한글을 못 그려서 번호만)"""
     out = img.copy()
@@ -695,6 +724,8 @@ def annotate(img, cfg, res):
         mx, my = mv.get(r["name"], (0, 0))           # 찾은 자리에 그림
         x0, x1, y0, y1 = x0 + mx, x1 + mx, y0 + my, y1 + my
         col = {True: (80, 200, 60), False: (60, 60, 240)}.get(ok.get(r["name"]), (200, 200, 200))
+        if res.get("forced"):                        # 부품은 제자리지만 색 조합 등으로 NG
+            col = (60, 60, 240)
         cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
         cv2.putText(out, str(i + 1), (x0 + 5, y0 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
     return out
@@ -1635,7 +1666,9 @@ class Vision:
         if getattr(self, "insert_last", None) and self.insert_last.get("stamp") == stamp:
             self.insert_last = dict(self.insert_last, label=d["label"])
         msg = "안 들어감으로 표시 (기준값에는 안 씀)" if not ok else "잘 들어감으로 표시"
-        if ok and before != "ok" and d.get("seg_samples") and self.cfg.get("guide_cal"):
+        if d.get("mixed"):
+            msg += " · 색 혼합 NG라 학습 제외 (기준값 그대로)"
+        elif ok and before != "ok" and d.get("seg_samples") and self.cfg.get("guide_cal"):
             n = vision_seg.add_ok_samples(self.dir, stamp, d.get("combo", ""), d["seg_samples"], self.cfg["guide_cal"])
             msg += f" · {d.get('combo') or '?'} 기준값 다시 계산 (이 조합 기록 {n}개)"
         elif ok and not d.get("seg_samples"):
@@ -1667,11 +1700,13 @@ class Vision:
                     json.dump({"tag": tag, "time": datetime.now().isoformat(timespec="seconds"), "label": "",
                                "last_measure": {k: g.get(k) for k in ("ok", "ex", "ey", "eth", "ref", "method", "seg")},
                                "seg_samples": [] if same else (pend.get("samples") or []), "combo": pend.get("combo", ""),
+                               **({"mixed": pend["mixed"]} if pend.get("mixed") else {}),
                                **({"same_run_as": first} if same else {})},
                               fp, ensure_ascii=False, default=str)
                 if not same:
                     self._ins_prev = (tag, now, st)
                     self.insert_last = {"stamp": st, "label": "", "combo": pend.get("combo", ""), "n": len(pend.get("samples") or []),
+                                        "mixed": pend.get("mixed", ""),
                                         "time": datetime.now().strftime("%H:%M:%S"), "tag": tag}
                 names = sorted(x for x in os.listdir(d) if x.endswith(".jpg"))
                 for x in names[:max(0, len(names) - self.INSERT_KEEP)]:
@@ -1701,6 +1736,9 @@ class Vision:
                 pass
             s = self.seg.measure(raw, at_h=hh, pack=pk, tank=tk)
             sg = s.get("seg") or {}
+            if at_h is None and "pack" in sg:          # 재는 높이에서만 세 단이 다 보임
+                self._layer_rows = (getattr(self, "_layer_rows", None) or [])[-20:] + [
+                    (time.time(), vision_seg.layer_colors(raw, sg["pack"]))]
             if "hole" in sg and "pack" in sg:          # 넣기 결과 버튼용: 이 높이에서 잰 값(기준값 빼기 전)과 그때까지 옮긴 양
                 self._seg_run = (getattr(self, "_seg_run", None) or [])[-20:] + [
                     {"h": hh, "raw": [round(float(x), 2) for x in vision_seg.offsets(sg)],
@@ -1720,6 +1758,13 @@ class Vision:
             # 회전: YOLO-seg 아래 변 기울기는 ±1° 쯤 흔들려(12/17 검증) 위치만 고침. 회전은 템플릿이 잰 값이 있으면 그것, 없으면 0
             out.update(ok=True, ex=s["ex"], ey=s["ey"], eth=float(m.get("eth") or 0.0) if m.get("ok") else 0.0, method="seg",
                        tpl={k: m.get(k) for k in ("ok", "ex", "ey", "eth", "why")})
+            out["seg_draw"] = s.get("seg")
+            return out
+        if meth == "both" and s.get("ok") and not m.get("ok") and m.get("ref"):
+            # 12/21 Dan OK: 색이 섞인 팩은 정답 사진과 달라 템플릿이 못 찾음 → 보정 없이 넣지 말고 YOLO 위치로 (회전은 안 고침).
+            # ref 가 없으면(카메라가 많이 움직임·정답 사진 없음) 예전대로 못 잼
+            out = dict(m, ok=True, ex=s["ex"], ey=s["ey"], eth=0.0, method="seg(템플릿 못 찾음)", tpl_why=str(m.get("why") or "못 잼"), seg=keep)
+            out.pop("why", None)
             out["seg_draw"] = s.get("seg")
             return out
         m["seg"] = keep
@@ -1829,18 +1874,7 @@ class Vision:
                     cv2.line(b, tuple(int(round(v)) for v in cr[0]), tuple(int(round(v)) for v in cr[1]), col, 2, cv2.LINE_AA)
                     for q in cr:
                         cv2.circle(b, tuple(int(round(v)) for v in q), 4, col, -1, cv2.LINE_AA)
-            lines = [f"{m['time']}  " + (f"d {m['ex']:+.1f},{m['ey']:+.1f}px {m['eth']:+.2f}deg" if m.get("ok") else "NOT FOUND")
-                     + ("  [seg]" if m.get("method") == "seg" else "")]
-            sg = m.get("seg")
-            if sg:
-                lines.append("seg " + (f"d {sg['ex']:+.1f},{sg['ey']:+.1f}px" if sg.get("ok") else "not found"))
-            a = m.get("align")
-            if a:
-                lines.append(f"camera shift {a['dx']:+.0f},{a['dy']:+.0f}px {a['deg']:+.1f}deg (aligned)" if a.get("ok") else "camera align failed (raw)")
-            if m.get("part") and m.get("hole"):
-                lines.append(f"score part {m['part']['score']} hole {m['hole']['score']}" + (f"  ref#{m['ref'][-1] if m.get('ref', '').startswith('다른') else 0}" if m.get("ref") else ""))
-            if "dx_mm" in m:
-                lines.append(f"robot X {m['dx_mm']:+.2f} Y {m['dy_mm']:+.2f} mm  {m['dth_deg']:+.2f} deg")
+            lines = guide_lines(m)
             for i, t in enumerate(lines):
                 y = 28 + i * 30
                 (tw, th), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.75, 2)
@@ -1863,9 +1897,15 @@ class Vision:
             last = {}
             for x in getattr(self, "_seg_run", None) or []:
                 last[int(round(x["h"]))] = x
-            self.insert_pending = {"samples": [dict(x, after=[round(r["dx"] - x["tot"][0], 3), round(r["dy"] - x["tot"][1], 3)]) for x in last.values()],
+            # 12/21 Dan: 색이 섞인 팩은 모양이 정상 팩과 달라 [잘 들어감]을 눌러도 기준값·학습에 안 씀
+            mixed = vision_seg.mixed_text(self.pack_layers(getattr(self, "_run_t0", 0.0)))
+            if mixed:
+                LOG.info(robot.rid, f"색 섞인 팩({mixed}) → 넣기 결과를 눌러도 YOLO 학습에서 뺌")
+            learn = not r.get("gave_up") and not mixed         # 12/21: 못 맞춘 채 넣은 것까지 배워 검정 팩/흰 탱크 기준값이 3 mm 틀어졌음
+            self.insert_pending = {"samples": [dict(x, after=[round(r["dx"] - x["tot"][0], 3), round(r["dy"] - x["tot"][1], 3)]) for x in last.values()] if learn else [],
                                    "combo": next((f"{x['pack']}/{x['tank']}" for x in last.values()), ""), "rid": robot.rid,
                                    "final": [r["dx"], r["dy"], r["dth"]]} if last else {"samples": [], "combo": "", "rid": robot.rid}
+            self.insert_pending["mixed"] = mixed
         except Exception as e:
             self.insert_pending = None
             LOG.warn("VISION", f"넣기 기록 실패: {e}")
@@ -1902,6 +1942,7 @@ class Vision:
 
     def seg_run_start(self):
         self._seg_run = []
+        self._run_t0 = time.time()
         self.insert_pending = None
 
     def guide_calibrate(self, robot, abort=None) -> dict:
@@ -2100,6 +2141,28 @@ class Vision:
         _write_img(self.ref_path, f)
         self.ref = f
 
+    def _top_colors(self, f) -> dict:
+        """조립 후 검사 사진(맞춘 뒤)에서 {"cool": 맨 위 냉각팩 색, "tank": 탱크 색}. 못 보면 ?"""
+        try:
+            cfg = self.icfg
+            h, w = f.shape[:2]
+            boxes = {r["name"]: _px(_roi_full(r["rect"], cfg), w, h) for r in cfg["rois"]}
+            anchor = cfg.get("anchor") or next(iter(boxes), "")
+            pack = next((box for name, box in boxes.items() if name != anchor), None)
+            if not pack or anchor not in boxes:
+                return {}
+            x0, y0, x1, y1 = [int(v) for v in pack]
+            c = f[(3 * y0 + y1) // 4:(y0 + 3 * y1) // 4, (3 * x0 + x1) // 4:(x0 + 3 * x1) // 4].reshape(-1, 3).mean(0)
+            return {"cool": vision_seg.paint(c, 55, 80), "tank": ref_colors(f, pack, boxes[anchor])[1]}
+        except Exception as e:
+            LOG.warn("VISION", f"팩·탱크 색 못 봄: {e}")
+            return {}
+
+    def pack_layers(self, since=0.0) -> dict:
+        """작업 카메라: since 뒤 넣기 직전에 본 파워팩 3단 색 {"engine","trans","cool"}. 못 봤으면 {}"""
+        rows = [r for t, r in list(getattr(self, "_layer_rows", None) or []) if t >= since and r]
+        return vision_seg.vote_layers(rows) if rows else {}
+
     def _arrival_color(self):
         """선검사 직후 한 장으로 실측. MAIN 기록과 K2 지그 선택에 같은 색을 사용한다."""
         try:
@@ -2117,7 +2180,7 @@ class Vision:
             LOG.warn("VISION", f"탱크 색 못 봄: {e}")
             return None
 
-    def judge(self, source="화면", asm_only=False, record=None) -> dict:
+    def judge(self, source="화면", asm_only=False, record=None, verdict=None) -> dict:
         """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'.
         asm_only: 도착 검사 - ST1 조립 네모만 보고 PASS / 조립불량 NG"""
         with self._jlock:
@@ -2151,6 +2214,17 @@ class Vision:
                     r["msg"] = self.cam.error
             except Exception as e:
                 r = {"result": UNDECIDED, "msg": f"판정 오류: {e}", "parts": []}
+            if f is not None and not asm_only:
+                r["colors"] = self._top_colors(f)       # K2 색 조합 검사용 (맨 위 냉각팩, 탱크)
+            if verdict is not None:                     # K2: 색 조합 다름·투입 안 함 → 화면·사진·기록도 NG 로 (12/21 Dan: PLC 에는 NG 가 갔는데 화면은 PASS)
+                try:
+                    why = verdict(r)
+                except Exception as e:
+                    why = ""
+                    LOG.warn("VISION", f"색 조합 확인 오류: {e}")
+                r["checked"] = True
+                if why:
+                    r.update(result=NG, forced=True, msg=why + (f" · {r['msg']}" if r["result"] == NG else ""))
             r.update(text=RESULT_TEXT[r["result"]], time=datetime.now().strftime("%H:%M:%S"), source=source)
             if f is not None:
                 try:

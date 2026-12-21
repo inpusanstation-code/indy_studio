@@ -65,15 +65,20 @@ def _self_ip():
         return "127.0.0.1"
 
 
-SELF_IP = _self_ip()
-
 DEFAULT_URLS = {"st1": "http://127.0.0.1:8100", "st2": "http://192.168.3.36:8102", "st3": "http://192.168.3.41:8080"}
-ST3_ALTS = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % SELF_IP]   # ST3 Gateway 가 있을 수 있는 PC (앞쪽 우선). 안 읽히면 다음 주소로
-try:  # 12/16 ST3 PC IP 가 DHCP 로 바뀔 수 있음(.181 → .197): MAC 으로 찾은 지금 주소를 앞에 둠
-    from st3_gw_ctl import resolve as _gw_resolve
-    ST3_ALTS = list(dict.fromkeys([_gw_resolve(u) for u in ST3_ALTS] + ST3_ALTS))
-except Exception:  # noqa: BLE001
-    pass
+
+
+def st3_alts():
+    """ST3 Gateway 가 있을 수 있는 PC 주소 (앞쪽 우선). PC IP 가 바뀌므로(DHCP) 쓸 때마다 지금 주소로 구함 (12/21)"""
+    alts = ["http://192.168.3.41:8080", "http://192.168.3.181:8080", "http://%s:8080" % _self_ip()]
+    try:  # 12/16 ST3 PC IP 가 DHCP 로 바뀔 수 있음(.181 → .197): MAC 으로 찾은 지금 주소를 앞에 둠
+        from st3_gw_ctl import resolve as _gw_resolve
+        alts = list(dict.fromkeys([_gw_resolve(u) for u in alts] + alts))
+    except Exception:  # noqa: BLE001
+        pass
+    return alts
+
+
 FAKE_URLS = {"st1": "http://127.0.0.1:18100", "st2": "http://127.0.0.1:18102", "st3": "http://127.0.0.1:18080"}
 
 
@@ -210,8 +215,9 @@ class Line:
 
     def read_one(self, st):
         v = self._read_one(st)
-        if st == "st3" and not v.get("ok"):          # ST3 Gateway 가 다른 PC 로 옮겨졌을 수 있음 → 다른 주소도 읽어 봄
-            for base in self.urls.get("st3_alts") or ST3_ALTS:
+        fake = self.urls["st3"].startswith("http://127.") and not self.urls["st3"].endswith(":8080")   # 가짜 라인은 실제 ST3 로 넘어가지 않게 (12/21)
+        if st == "st3" and not fake and not v.get("ok"):          # ST3 Gateway 가 다른 PC 로 옮겨졌을 수 있음 → 다른 주소도 읽어 봄
+            for base in list(self.urls.get("st3_alts") or st3_alts()):
                 if base == self.urls["st3"]:
                     continue
                 old, self.urls["st3"] = self.urls["st3"], base
