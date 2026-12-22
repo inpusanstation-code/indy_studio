@@ -92,6 +92,13 @@ def main():
     check("이유에 색", "냉각팩 검정" in why[0], why[0])
     check("변속기만 다름 → NG", one(31, L(w, b, w), w, w) == 2 and "변속기 검정" in why[0], why[0])
     check("엔진만 다름 → NG", one(32, L(u, w, w), w, w) == 2)
+    # 12/22 19:50: 작업 카메라 파랑·파랑·검정, 검사 카메라는 냉각팩 자리를 '파랑'으로 잘못 읽음 → 그래도 NG
+    check("검사 카메라가 냉각팩을 탱크 색으로 잘못 읽어도 NG", one(34, L(u, u, b), u, u) == 2 and "냉각팩 검정" in why[0], why[0])
+    # 12/22 19:58: 작업 카메라가 검정 냉각팩을 파랑으로 잘못 읽고, 검사 카메라는 검정 → NG
+    check("작업 카메라가 잘못 읽어도 검사 카메라가 다른 색이면 NG", one(35, L(u, u, u), b, u) == 2 and "검사 카메라 냉각팩 검정" in why[0], why[0])
+    check("파랗게 비친 검정은 검정", vision_seg.paint([31, 18, 3], blue_min=vision_seg.LAYER_BLUE_MIN) == "black"
+          and vision_seg.paint([45, 28, 13], blue_min=vision_seg.LAYER_BLUE_MIN) == "black"
+          and vision_seg.paint([64, 35, 16], blue_min=vision_seg.LAYER_BLUE_MIN) == "blue")
     check("팩은 같고 탱크만 다름 → NG", one(33, L(w, w, w), w, u) == 2 and "탱크 파랑" in why[0], why[0])
 
     print("2. 색 NG 제품의 203: 로봇 안 움직이고 DONE, 재검사도 NG")
@@ -123,7 +130,8 @@ def main():
     print("6. 다른 결과·끔")
     check("조립불량 4 는 그대로", one(70, L(w, b, w), w, w, vis=4) == 4)
     k.color_ng = 0
-    check("끄면 비전 결과 그대로", one(71, L(w, b, w), w, w) == 1)
+    check("끄면 비전 결과 그대로 (PASS로 보냄)", one(71, L(w, b, w), w, w) == 1)
+    check("끄면 섞였다는 기록은 남김", any("PASS로 보냄" in x["msg"] for x in c.history), [x["msg"] for x in c.history][-3:])
     k.color_ng = 1
     check("도착 검사는 색 안 봄", one(72, L(w, b, w), w, w) == 2 and (setattr(J, "result", 1), chk(73, 3))[1] == 1)
 
@@ -143,7 +151,7 @@ def main():
     vis.cam = Cam()
     vis.icfg.update(settle_s=0, still_timeout_s=0)
     ok = {"result": 1, "msg": "정상", "parts": [{"name": "부품1", "ok": True}]}
-    jm, V.judge_multi, vis._top_colors = V.judge_multi, (lambda *a: dict(ok)), (lambda f: {"cool": u, "tank": b})
+    jm, V.judge_multi, vis._top_colors = V.judge_multi, (lambda *a: dict(ok)), (lambda f, r=None: {"cool": u, "tank": b})
     vis.ref = np.zeros((720, 1280, 3), np.uint8)
     m.vision = vis
     c.layers = {"cycle": 80, "colors": L(b, b, u)}
@@ -155,7 +163,7 @@ def main():
         q0 = vis.checks.list()[-1]["requests"][-1]
         check("검사 기록 판정 NG", q0["vision_result"] == 2 and q0["result"] == 2 and "냉각팩 파랑" in q0["vision_msg"], q0)
         c.layers, c.color_bad = {"cycle": 81, "colors": L(b, b, b)}, None
-        vis._top_colors = lambda f: {"cool": b, "tank": b}
+        vis._top_colors = lambda f, r=None: {"cool": b, "tank": b}
         check("같은 색은 PASS 그대로", chk(81) == 1 and vis.last["text"] == "PASS", vis.last)
         c.sup_miss = {"cycle": 82, "color": 1}
         check("투입 안 한 제품도 화면 NG", chk(82) == 2 and vis.last["text"] == "NG", vis.last)

@@ -4,6 +4,8 @@
     127.0.0.1:8103 에서만 받음. 다른 PC 는 통합 HMI 서버(line_hmi, 8100)가 /vision/* 로 중계.
     GET /vision/live.jpg    지금 카메라 화면 (카메라가 켜져 있을 때만. 여기서 카메라를 켜지 않음)
     GET /vision/live2.jpg   작업 자리 카메라(두 번째 USB) 지금 화면 (켜져 있을 때만)
+    GET /vision/frame.jpg   Studio 비전 탭 실시간 화면 (?cam=2 작업 자리). 밝기·초점값은 X-Frame 머리글(JSON). 카메라가 꺼져 있으면 204
+    GET /vision/frame.json  바로 앞에 준 frame.jpg 의 밝기·초점값 (?cam=2 작업 자리)
     GET /vision/boxes.json  ?cam=2 면 작업 자리 카메라. Studio 비전 탭에 그려진 네모 목록 (live.jpg 기준 0~1)
     GET /vision/last.jpg    마지막 판정 사진 (판정 표시 그려진 것)
     GET /vision/overlay.json 녹화 영상에 그릴 것: 두 카메라 네모, 놓는 위치 보정 값·선, 마지막 판정
@@ -13,6 +15,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import threading
@@ -44,6 +47,7 @@ class VisionHttp:
         self.port = port
         self.srv = None
         self.judging = False
+        self.meta = {}
         self._jl = threading.Lock()
 
     def start(self):
@@ -219,8 +223,10 @@ class VisionHttp:
             def log_message(self, *a):
                 pass
 
-            def _send(self, code, ctype, body):
+            def _send(self, code, ctype, body, extra=None):
                 self.send_response(code)
+                for k, x in (extra or {}).items():
+                    self.send_header(k, x)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
@@ -247,6 +253,18 @@ class VisionHttp:
                         if b is None:
                             return self._send(404, "text/plain; charset=utf-8", "없음".encode())
                         return self._send(200, "image/jpeg", b)
+                    if p == "/vision/frame.jpg":      # pywebview 다리로 사진을 넘기면 화면 메모리에 쌓여서 (12/22) 여기로 바로 줌
+                        v = getattr(outer.m, "vision2", None) if "cam=2" in qs else outer.m.vision
+                        if v is None:
+                            return self._send(404, "text/plain", b"")
+                        r = v.frame_jpg()
+                        b = base64.b64decode(r.pop("img", "") or "")
+                        outer.meta["cam=2" in qs] = dict(r, has_img=bool(b))
+                        return self._send(200 if b else 204, "image/jpeg", b, {
+                            "X-Frame": json.dumps(r), "Access-Control-Expose-Headers": "X-Frame"})
+                    if p == "/vision/frame.json":
+                        r = outer.meta.get("cam=2" in qs)
+                        return self._send(200 if r else 404, "application/json; charset=utf-8", json.dumps(r).encode())
                     if p == "/vision/align":
                         from .cam_align import PAGE
                         return self._send(200, "text/html; charset=utf-8", PAGE.encode())

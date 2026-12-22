@@ -1,7 +1,7 @@
 {
   "enabled": true,
   "plc_ip": "192.168.3.30",
-  "path": "\\\\192.168.3.36\\ST2_HMI\\plc30.dat",
+  "path": "\\\\192.168.3.37\\ST2_HMI\\plc30.dat",
   "period_ms": 500,
   "write_bits": {
     "M3000": "switch",

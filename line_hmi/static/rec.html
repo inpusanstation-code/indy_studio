@@ -113,7 +113,7 @@ function copy(t){ var a = document.createElement("textarea"), ok = false; a.valu
 function dlg(html){ $("dlg").innerHTML = html; $("dim").style.display = "block"; $("no").onclick = shut; }
 function shut(){ $("dim").style.display = "none"; }
 // 공유 링크는 IP가 고정인 .36 을 거침(rec.html 이 지금 Studio 주소로 넘김). .36 이 꺼져 있으면 지금 IP로
-var FIX = "http://192.168.3.36:8102/rec.html", fixOk = false;
+var FIX = "http://192.168.3.37:8102/rec.html", fixOk = false;
 function fixChk(){ var x = new XMLHttpRequest(); x.open("GET", FIX + "?t=" + Date.now()); x.timeout = 4000;
   x.onload = function(){ fixOk = x.status == 200 }; x.onerror = x.ontimeout = function(){ fixOk = false }; x.send(); }
 fixChk(); setInterval(fixChk, 60000);

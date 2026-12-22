@@ -204,9 +204,10 @@ function buildVision() {
   $$("#visCamSel [data-vc]").forEach(b => b.onclick = async () => {
     const r = await act("vision_select", b.dataset.vc);
     if (!r.ok) return;
+    VIS.camSel = r.cam;
     $$("#visCamSel [data-vc]").forEach(x => x.classList.toggle("on", x === b));
     $("#visTitleSub").textContent = r.cam === "work" ? "작업 자리 카메라 · 두 번째 USB 카메라 (기준 사진·네모 따로, 검사 판정·PLC 에는 안 씀)" : "ST2 Camera 1 · 부품 빠짐 / 위치 틀어짐 검사";
-    VIS.rois = []; VIS.st = null; $("#visImg").removeAttribute("src"); VIS.lastKey = ""; VIS.recentKey = "";
+    VIS.rois = []; VIS.st = null; visLiveSrc(""); VIS.lastKey = ""; VIS.recentKey = "";
     // 카메라를 바꾸면 그리기 모드(보정 기준·부품/홈·확대)는 모두 끔: 켜진 채 넘어오면 네모를 끌어도 옮겨지지 않고 새로 그려짐
     VIS.vgPick = null; VIS.edit = null; VIS.drag = null;
     if (VIS.alignPick) apick(false);
@@ -511,14 +512,39 @@ async function segTrainState() {                  // 12/17 넣기 보정(YOLO-se
   $("#segTrain").disabled = r.running; $("#segTrainStop").disabled = !r.running;
   if (r.running) setTimeout(segTrainState, 5000);
 }
+// 12/22 Dan: 색 섞인 파워팩을 NG 로 보낼지 PASS 로 보낼지 (K2 설정 color_ng, 누르면 바로 저장·적용). PASS 여도 섞였다는 기록은 남김
+function visColorNg() {
+  const box = $("#visColorNg");
+  if (!box || !S.settings) return;
+  const rb = (S.settings.robots || []).find(x => x.k2 && x.k2.check_enabled);
+  if (!rb) { box.innerHTML = ""; return; }
+  const on = Number(rb.k2.color_ng ?? 1) !== 0;
+  const key = `${rb.rid}|${on}`;
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = `<b>색 섞인 파워팩</b> (${esc(rb.rid)} 조립 후 검사): ` +
+    `<button class="btn small ${on ? "on run" : ""}" data-cng="1">NG로 보냄</button> ` +
+    `<button class="btn small ${on ? "" : "on run"}" data-cng="0">PASS로 보냄</button> ` +
+    `<span style="color:var(--${on ? "ok" : "warn"})">지금: ${on ? "NG로 보냄" : "PASS로 보냄 (섞였다는 기록만 남김)"}</span>`;
+  $$("#visColorNg [data-cng]").forEach(b => b.onclick = async () => {
+    const v = Number(b.dataset.cng);
+    const c = JSON.parse(JSON.stringify(rb)); c.k2 = { ...c.k2, color_ng: v };
+    const r = await saveRobot(rb.rid, c, true);
+    box.dataset.key = "";
+    if (r.ok) toast(`색 섞인 파워팩: ${v ? "NG로 보냄" : "PASS로 보냄"} (바로 적용)`, "ok");
+    visColorNg();
+  });
+}
+
 async function visState() {
   const r = await call("vision_state");
   if (!r.ok) return;
-  VIS.st = r;
+  VIS.st = r; VIS.camSel = r.cam || "main";
   $$("#visCamSel [data-vc]").forEach(x => x.classList.toggle("on", x.dataset.vc === (r.cam || "main")));
   visGuideFill();
   if (r.cam === "work" && r.guide_last && r.guide_last.time !== VIS.vgKey) { VIS.vgKey = r.guide_last.time; visGuideMsg(r.guide_last); }
   visInsert(r);
+  visColorNg();
   const editing = document.activeElement && document.activeElement.closest("#visRois");
   if (!VIS.drag && !VIS.edit && !editing && JSON.stringify(VIS.rois) !== JSON.stringify(r.cfg.rois)) { VIS.rois = r.cfg.rois; visRoiTable(); visDraw(); }
   $("#visPower").textContent = r.running ? "카메라 끄기" : "카메라 켜기";
@@ -894,17 +920,46 @@ function visCounts(c) {
   if (c) VIS.asmN = c.asm_ng || 0;
   const a = (VIS.st && VIS.st.alt_refs) || 0; $("#visCounts").textContent = `저장된 사진: 정상 ${c.normal} · NG ${c.ng} · 조립불량NG ${c.asm_ng || 0} · 판정불가 ${c.undecidable}` + (a ? ` · 추가 기준 ${a}장` : ""); }
 
+// 실시간 화면 (12/22): data URL 을 img.src 에 계속 넣으면 WebView2 가 지난 사진 문자열을 안 버려 몇 시간에 8GB 까지 쌓임
+// → 짧은 blob 주소로 넣고, 다음 장을 넣거나 화면을 비울 때 앞 장을 바로 버림
+// 사진은 pywebview 다리(call)로 받아도 쌓이므로 비전 화면 서버(:8103)에서 바로 받음. 안 되면 예전처럼 call
+// 실시간 사진은 <img> 가 주소로 바로 받음. blob 으로 받으면 WebView2 가 놓지 않아 2GB 한도에 걸려 화면이 검어짐 (12/22)
+async function visGetFrame() {
+  const im = $("#visImg"), cam = VIS.camSel, q = cam === "work" ? "?cam=2" : "?cam=1", B = "http://127.0.0.1:8103/vision/";
+  const url = B + "frame.jpg" + q + "&t=" + Date.now(), ld = new Image();
+  let shown = false, tm;
+  ld.src = url;                                   // 다 받아 풀어 둔 뒤 화면 <img> 에 같은 주소를 줘서 깜빡이지 않게
+  try { await Promise.race([ld.decode(), new Promise((_, no) => { tm = setTimeout(no, 3000); })]); shown = true; } catch (e) { ld.src = ""; }
+  clearTimeout(tm);
+  if (VIS.view !== "live" || cam !== VIS.camSel) return { ok: false };     // 받는 사이 카메라·보기를 바꿈
+  if (shown) { const old = VIS.blobUrl; VIS.blobUrl = ""; im.src = url; if (old) URL.revokeObjectURL(old); }
+  try {
+    const m = await fetch(B + "frame.json" + q, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (m.ok) { const r = await m.json(); r.shown = shown; if (shown || !r.has_img) return r; }
+  } catch (e) { }
+  return call("vision_frame");
+}
+function visLiveSrc(b64) {
+  const im = $("#visImg"), old = VIS.blobUrl;
+  VIS.blobUrl = "";
+  if (b64) {
+    const s = atob(b64), u = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+    im.src = VIS.blobUrl = URL.createObjectURL(new Blob([u], { type: "image/jpeg" }));
+  } else im.removeAttribute("src");
+  if (old) URL.revokeObjectURL(old);
+}
 async function visFrame() {
-  const r = await call("vision_frame");
-  if (VIS.view !== "live" || !r.ok) return;
+  const cam = VIS.camSel, r = await visGetFrame();
+  if (VIS.view !== "live" || cam !== VIS.camSel || !r.ok) return;     // 받는 사이 카메라를 바꿨으면 버림
   const st = VIS.st || {};
-  if (r.img) {
-    $("#visImg").src = "data:image/jpeg;base64," + r.img;
+  if (r.img || r.shown) {
+    if (r.img) visLiveSrc(r.img);
     $("#visMsg").textContent = "";
     const zm = r.view && r.size && r.view[0] < r.size[0] ? ` · 확대 ${r.view.join("x")} (원본 그대로)` : "";
     $("#visInfo").textContent = `${r.size ? r.size.join("x") : ""}${zm} · 초당 ${r.fps}장 · 밝기 ${r.bright} · 하얗게 날아간 곳 ${r.sat_pct}% · 초점값 ${r.focus} (클수록 선명)`;
   } else {
-    $("#visImg").removeAttribute("src");
+    visLiveSrc("");
     $("#visInfo").textContent = "";
     $("#visMsg").textContent = st.have_cv === false ? "opencv 가 없습니다 (pip install opencv-python)" : st.running ? (r.error || "카메라 켜는 중…") : "카메라가 꺼져 있습니다";
     visDraw();
@@ -917,8 +972,8 @@ async function visSetView(v) {
   if (!VIS.refImg) VIS.refImg = (await call("vision_ref")).img || "";
   if (VIS.view !== "ref") return;
   $("#visInfo").textContent = "";
-  if (VIS.refImg) { $("#visImg").src = "data:image/jpeg;base64," + VIS.refImg; $("#visMsg").textContent = ""; }
-  else { $("#visImg").removeAttribute("src"); $("#visMsg").textContent = "기준 사진이 아직 없습니다"; visDraw(); }
+  if (VIS.refImg) { visLiveSrc(VIS.refImg); $("#visMsg").textContent = ""; }
+  else { visLiveSrc(""); $("#visMsg").textContent = "기준 사진이 아직 없습니다"; visDraw(); }
 }
 
 function visAlignMsg() {

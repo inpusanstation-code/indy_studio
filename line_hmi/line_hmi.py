@@ -684,6 +684,42 @@ def _push_studio_ip_loop():
         time.sleep(30)
 
 
+def _st2_follow_loop():
+    """ST2 HMI PC 주소가 바뀌면(.37 을 다른 PC가 차지 → HMI PC 가 DHCP 로, 12/22) MAC 으로 찾아
+    통합 HMI 의 ST2 화면·상태·시나리오 주소를 새 주소로 바꾸고, Studio 주소 전달도 바로 한 번 돌림."""
+    import subprocess
+    sys.path.insert(0, r"D:\HSJ\Project\tools\studio_ip")
+    try:
+        import st2_hmi_addr as ST2
+    except Exception as e:  # noqa: BLE001
+        print("st2_hmi_addr 못 읽음", e)
+        return
+    while True:
+        try:
+            ip = ST2.find()
+        except Exception:  # noqa: BLE001
+            ip = None
+        s = next((x for x in CFG["stations"] if x["key"] == "st2"), None)
+        if ip and s:
+            pat = re.compile(r"//192\.168\.3\.\d+(?=:8102)")
+            old = pat.search(s.get("url", ""))
+            if old and old.group(0) != "//" + ip:
+                for k in ("url", "state"):
+                    if s.get(k):
+                        s[k] = pat.sub("//" + ip, s[k])
+                for urls in (getattr(WEB, "live_line", None) and WEB.live_line.urls, _SCN_URLS,
+                             getattr(getattr(RUN, "line", None), "urls", None)):
+                    if isinstance(urls, dict) and isinstance(urls.get("st2"), str):
+                        urls["st2"] = pat.sub("//" + ip, urls["st2"])
+                LOG.add("st2", "통합 서버", "ST2 HMI PC 주소 바뀜: %s → %s" % (old.group(0)[2:], ip), level="warn")
+                try:
+                    subprocess.Popen([sys.executable, r"D:\HSJ\Project\tools\studio_ip\push_studio_ip.py"],
+                                     creationflags=0x08000000 if os.name == "nt" else 0)
+                except Exception:  # noqa: BLE001
+                    pass
+        time.sleep(30)
+
+
 def main():
     host = CFG.get("host", "127.0.0.1")
     port = int(CFG.get("port", 8100))
@@ -718,6 +754,7 @@ def main():
     STUDIO = StudioTail(LOG, d if os.path.isabs(d) else os.path.normpath(os.path.join(HERE, d)))
     LOG.add("line", "통합 서버", "통합 HMI 서버 시작")
     threading.Thread(target=poller, daemon=True).start()
+    threading.Thread(target=_st2_follow_loop, daemon=True).start()
     global REC, SYNC
     try:                                   # 12/21 ST3 비전 지금 화면 중계 + ST2·ST3 비전 검사 녹화
         import vision_rec

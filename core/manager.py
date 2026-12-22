@@ -96,6 +96,7 @@ class RobotManager:
             r, plc_write=self._plc_write, plc_read=self._plc_read, feedback=self.feedback)
         self.runners[rc.rid].guide = self._vision_guide
         self.runners[rc.rid].insert_shot = self._insert_shot
+        self.runners[rc.rid].release_shot = self._release_shot
         self.runners[rc.rid].di_policy = lambda label, state, rid=rc.rid: self._di_policy(rid, label, state)
 
     def _di_policy(self, rid, label, state):
@@ -157,6 +158,11 @@ class RobotManager:
         v = getattr(self, "vision2", None)
         if v is not None:
             v.insert_shot(f"{rid}_{point}")
+
+    def _release_shot(self, rid, point):
+        v = getattr(self, "vision2", None)
+        if v is not None and hasattr(v, "release_shot"):
+            v.release_shot(f"{rid}_{point}")
 
     def guide_step_poses(self, rid, point):
         """넣으며 다시 잴 낮은 높이 자세들 [(높이 mm, 자세)] - 재는 높이보다 낮은 것만"""

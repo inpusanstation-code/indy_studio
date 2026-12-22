@@ -5,12 +5,12 @@
 | 탭 | 화면 | 값 |
 |---|---|---|
 | ST1 차체 조립 | ST1 현장 패널(GP-Pro EX, stations/st1/hmi) 배경 7장·부품 위치를 웹으로 옮김. 버튼은 확인 창 뒤 PLC10에 씀 | ST1 모니터 192.168.3.11:8077 /state + PLC10 MC 5103 |
-| ST2 파워팩 조립 | http://192.168.3.36:8102/ 그대로 | 원래 HMI |
+| ST2 파워팩 조립 | http://192.168.3.37:8102/ 그대로 | 원래 HMI |
 | ST3 최종 검사 | http://192.168.3.41:8080/panel 그대로 | 원래 HMI |
 | ST1 모니터 | http://192.168.3.11:8077/ 그대로 | 원래 HMI |
 | MAIN 통신 모니터 | 비어 있음 (MAIN PC 127.0.0.1에서만 열림) | - |
 
-실행: `실행.bat` (또는 `python line_hmi.py`). 다른 PC 브라우저에서 `http://<이 PC IP>:8100` (Studio PC는 IP가 바뀌므로 언제나 열리는 주소 http://192.168.3.36:8102/studio.html 를 씀). 이 PC만: `--local`.
+실행: `실행.bat` (또는 `python line_hmi.py`). 다른 PC 브라우저에서 `http://<이 PC IP>:8100` (Studio PC는 IP가 바뀌므로 언제나 열리는 주소 http://192.168.3.37:8102/studio.html 를 씀). 이 PC만: `--local`.
 Indy Studio [통합 HMI] 탭도 같은 서버를 켭니다(`indy_studio/line_hmi`는 이 폴더 복사본). 이미 켜져 있으면 그것을 씁니다.
 
 - 전체 보기: 세 역 화면을 나란히 축소, 눌러도 조작되지 않음(누르면 그 역 탭).

@@ -387,16 +387,19 @@ LAYER_W = 165.0
 LAYER_CONF = CONF_USE        # 이보다 흐릿하게 찾으면 색도 안 읽음
 
 
-def paint(c, dark=100, light=140) -> str:
+def paint(c, dark=100, light=140, blue_min=0) -> str:
     """플라스틱 색 (B,G,R) → white / black / blue / ?. dark·light = 이보다 어두우면 검정 / 밝으면 흰색 (카메라마다 다름).
     파란 탱크 안의 흰 팩은 푸르게 비쳐도 빨강이 남음(B/R 1.6) → 진짜 파랑은 B/R 4 이상"""
     b, g, r = [float(x) for x in c]
     m = (b + g + r) / 3.0
-    if b - r > 25 and b > 2.5 * r and b > 1.25 * g:
+    if b - r > 25 and b > 2.5 * r and b > 1.25 * g and b >= blue_min:
         return "blue"
     if max(b, g, r) - min(b, g, r) > 45:
         return "?"
     return "white" if m > light else "black" if m < dark else "?"
+
+
+LAYER_BLUE_MIN = 55
 
 
 def layer_colors(img, pack) -> dict:
@@ -417,7 +420,8 @@ def layer_colors(img, pack) -> dict:
             ya, yz = int(round(yb + a * k)), int(round(yb + b * k))
             if 0 <= ya < yz <= img.shape[0] and 0 <= x < img.shape[1]:
                 pts.append(img[ya:yz, x])
-        out[name] = paint(np.median(np.concatenate(pts), 0)) if len(pts) == 40 else "?"
+        # 12/22 19:58: 파란 탱크 안의 검정 냉각팩이 파랗게 비쳐 (B 31·G 18·R 3) 파랑으로 읽힘. 진짜 파랑은 B 64 넘음 (12/21~22 사진)
+        out[name] = paint(np.median(np.concatenate(pts), 0), blue_min=LAYER_BLUE_MIN) if len(pts) == 40 else "?"
     return out
 
 

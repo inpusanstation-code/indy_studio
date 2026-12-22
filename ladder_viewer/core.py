@@ -38,7 +38,7 @@ DEFAULT_CFG = {
     "comments": str(BASE / "data" / "ST2_디바이스코멘트.csv"),
     "cpu": "Q03UDV",
     "values": "relay",                      # relay | mc | off
-    "relay_path": r"\\192.168.3.36\ST2_HMI\plc30.dat",
+    "relay_path": r"\\192.168.3.37\ST2_HMI\plc30.dat",
     "mc_host": "192.168.3.30",
     "mc_port": 5012,
     "port": 8780,

@@ -1719,6 +1719,39 @@ class Vision:
                 LOG.warn("VISION", f"넣은 뒤 사진 저장 실패: {e}")
         threading.Thread(target=go, daemon=True, name="insert-shot").start()
 
+    RELEASE_GRAB_S = 0.5
+
+    def release_shot(self, tag=""):
+        """12/22 보정해서 넣고 흡착을 끈 직후 사진 → vision_work/insert_release (놓는 순간 틀어짐 확인용, 학습에는 안 씀)
+        로봇이 올라가기 전에 찍어야 해서 사진 한 장은 여기서 받고(최대 RELEASE_GRAB_S초), 저장은 따로"""
+        try:
+            f = self.cam.fresh(1, self.RELEASE_GRAB_S) if self.cam.running else None
+        except Exception:
+            f = None
+        if f is None:
+            return
+        prev = getattr(self, "_ins_prev", None)
+        of = prev[2] if prev is not None and prev[0] == tag and time.time() - prev[1] < 30.0 else ""
+        def go():
+            try:
+                d = os.path.join(self.dir, "insert_release")
+                os.makedirs(d, exist_ok=True)
+                st = _stamp()
+                _write_img(os.path.join(d, f"{st}.jpg"), f)
+                with open(os.path.join(d, f"{st}.json"), "w", encoding="utf-8") as fp:
+                    json.dump({"tag": tag, "time": datetime.now().isoformat(timespec="seconds"), "insert_check": of},
+                              fp, ensure_ascii=False)
+                names = sorted(x for x in os.listdir(d) if x.endswith(".jpg"))
+                for x in names[:max(0, len(names) - self.INSERT_KEEP)]:
+                    for ext in (".jpg", ".json"):
+                        try:
+                            os.remove(os.path.join(d, x[:-4] + ext))
+                        except OSError:
+                            pass
+            except Exception as e:
+                LOG.warn("VISION", f"놓은 뒤 사진 저장 실패: {e}")
+        threading.Thread(target=go, daemon=True, name="release-shot").start()
+
     def _guide_seg(self, raw, m, at_h) -> dict:
         """12/17 YOLO-seg 넣기 보정. both: 템플릿 값 그대로 쓰고 YOLO-seg 값은 기록만 / seg: YOLO-seg 값으로 (못 찾으면 템플릿 값)"""
         cfg = self.cfg
@@ -2141,19 +2174,28 @@ class Vision:
         _write_img(self.ref_path, f)
         self.ref = f
 
-    def _top_colors(self, f) -> dict:
-        """조립 후 검사 사진(맞춘 뒤)에서 {"cool": 맨 위 냉각팩 색, "tank": 탱크 색}. 못 보면 ?"""
+    def _top_colors(self, f, res=None) -> dict:
+        """조립 후 검사 사진(맞춘 뒤)에서 {"cool": 맨 위 냉각팩 색, "tank": 탱크 색}. 못 보면 ?
+        12/22: 탱크가 정답 사진보다 아래(약 56 px)에 멈춰 냉각팩 자리에 탱크가 들어와 색을 잘못 읽음 →
+        판정에서 찾은 자리(res 의 부품별 ox+dx, oy+dy, 판정 사진 네모와 같음)로 옮겨서 읽음"""
         try:
             cfg = self.icfg
-            h, w = f.shape[:2]
-            boxes = {r["name"]: _px(_roi_full(r["rect"], cfg), w, h) for r in cfg["rois"]}
+            g = crop(f, cfg)
+            h, w = g.shape[:2]
+            mv = {p["name"]: (p.get("ox", 0) + p.get("dx", 0), p.get("oy", 0) + p.get("dy", 0))
+                  for p in (res or {}).get("parts", []) if p}
+            boxes = {}
+            for r in cfg["rois"]:
+                x0, y0, x1, y1 = _px(r["rect"], w, h)
+                mx, my = mv.get(r["name"], (0, 0))
+                boxes[r["name"]] = (max(0, x0 + mx), max(0, y0 + my), min(w, x1 + mx), min(h, y1 + my))
             anchor = cfg.get("anchor") or next(iter(boxes), "")
             pack = next((box for name, box in boxes.items() if name != anchor), None)
             if not pack or anchor not in boxes:
                 return {}
             x0, y0, x1, y1 = [int(v) for v in pack]
-            c = f[(3 * y0 + y1) // 4:(y0 + 3 * y1) // 4, (3 * x0 + x1) // 4:(x0 + 3 * x1) // 4].reshape(-1, 3).mean(0)
-            return {"cool": vision_seg.paint(c, 55, 80), "tank": ref_colors(f, pack, boxes[anchor])[1]}
+            c = g[(3 * y0 + y1) // 4:(y0 + 3 * y1) // 4, (3 * x0 + x1) // 4:(x0 + 3 * x1) // 4].reshape(-1, 3).mean(0)
+            return {"cool": vision_seg.paint(c, 55, 80), "tank": ref_colors(g, pack, boxes[anchor])[1]}
         except Exception as e:
             LOG.warn("VISION", f"팩·탱크 색 못 봄: {e}")
             return {}
@@ -2215,7 +2257,7 @@ class Vision:
             except Exception as e:
                 r = {"result": UNDECIDED, "msg": f"판정 오류: {e}", "parts": []}
             if f is not None and not asm_only:
-                r["colors"] = self._top_colors(f)       # K2 색 조합 검사용 (맨 위 냉각팩, 탱크)
+                r["colors"] = self._top_colors(f, r)    # K2 색 조합 검사용 (맨 위 냉각팩, 탱크) - 판정에서 찾은 자리로
             if verdict is not None:                     # K2: 색 조합 다름·투입 안 함 → 화면·사진·기록도 NG 로 (12/21 Dan: PLC 에는 NG 가 갔는데 화면은 PASS)
                 try:
                     why = verdict(r)

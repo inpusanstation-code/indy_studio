@@ -224,6 +224,9 @@ def validate_program(robot: RobotController, cmds: List[dict], plc_ok: bool = Tr
             "connected": robot.connected}
 
 
+RELEASE_WAIT_S = 0.5      # 12/22 보정해서 넣은 뒤 흡착을 끄고 올라가기까지 (그 밖의 흡착은 tool.vacuum_delay 그대로)
+
+
 class ProgramRunner:
     def __init__(self, robot: RobotController,
                  plc_write: Optional[Callable] = None,
@@ -235,6 +238,8 @@ class ProgramRunner:
         self.feedback = feedback or (lambda rid, state: None)
         self.guide = None                 # 놓는 위치 카메라 보정: fn(robot, abort) → {"dx","dy","dth"} (manager 가 넣음)
         self.insert_shot = None           # 12/17 보정해서 넣은 직후 작업 자리 카메라 사진 (넣기 성공 판정 학습용): fn(rid, point)
+        self.release_shot = None          # 12/22 보정해서 넣은 뒤 흡착을 끈 다음 사진 (놓는 순간 틀어짐 확인용): fn(rid, point), 짧게 기다림
+        self._placed = None               # 바로 앞 명령이 보정해서 넣은 직선이면 그 점 이름 (흡착 끌 때 더 기다림·사진)
         self.di_policy = None             # fn(label, state) → None(보통 대기) 또는 초(센서 무시: 그만큼만 기다리고 통과) (manager 가 넣음)
         self._goff = {}
         self._abort = threading.Event()
@@ -370,6 +375,7 @@ class ProgramRunner:
             self.feedback(r.rid, "error" if err else "done")
 
     def _exec(self, c):
+        placed, self._placed = self._placed, None
         r, t = self.robot, c["type"]
         if t == "movej":
             return self._move(lambda ab: r.movej(c["jpos"], c.get("vel"), c.get("acc"), ab))
@@ -388,6 +394,8 @@ class ProgramRunner:
                         self.insert_shot(r.rid, c.get("guide"))
                     except Exception:
                         pass
+                if res and res[0]:
+                    self._placed = c.get("guide")
                 return res
             return self._move(lambda ab: r.movel(tp, c.get("vel"), c.get("acc"), ab))
         if t == "vision_guide":
@@ -409,6 +417,16 @@ class ProgramRunner:
             return True, ""
         if t == "vacuum":
             io_control.vacuum(r, c["action"])
+            if placed and c["action"] == "off":
+                # 12/22 Dan: 넣은 팩이 흡착이 끊어지는 순간 틀어짐 → 흡착이 다 풀리도록 조금 더 기다린 뒤 올라가고, 그 자리 사진을 남김
+                extra = max(0.0, RELEASE_WAIT_S - float(getattr(r.cfg.tool, "vacuum_delay", 0.3) or 0))
+                if extra:
+                    self._sleep(extra)
+                if self.release_shot:
+                    try:
+                        self.release_shot(r.rid, placed)
+                    except Exception:
+                        pass
             return True, ""
         if t == "wait":
             return self._sleep(c["sec"])

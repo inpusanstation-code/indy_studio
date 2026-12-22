@@ -29,7 +29,7 @@ VERSION = "2026-12-11"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 HMI = "http://192.168.3.8:8100"
 LOCK = threading.Lock()
-STUDIO_JSON = "http://192.168.3.36:8102/studio.json"   # 고정 IP 인 ST2 HMI PC 가 알려 주는 Studio PC 지금 주소
+STUDIO_JSON = "http://192.168.3.37:8102/studio.json"   # 고정 IP 인 ST2 HMI PC 가 알려 주는 Studio PC 지금 주소
 
 
 def follow_studio():

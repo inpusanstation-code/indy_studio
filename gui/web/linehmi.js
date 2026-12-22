@@ -25,7 +25,7 @@ async function lhOpen(reload) {
   if (!r.ok) { $("#lhMsg").textContent = "⚠ " + r.msg; return; }
   $("#lhMsg").textContent = "";
   LH_URL = r.url;
-  showAddr($("#lhUrl"), "다른 PC 브라우저:", "http://192.168.3.36:8102/studio.html?go=hmi", ...(r.lan || []).map(u => u + "/"));   // IP가 고정인 .36 이 지금 Studio 주소로 넘겨 줌
+  showAddr($("#lhUrl"), "다른 PC 브라우저:", "http://192.168.3.37:8102/studio.html?go=hmi", ...(r.lan || []).map(u => u + "/"));   // IP가 고정인 .36 이 지금 Studio 주소로 넘겨 줌
   f.src = r.url + "/?t=" + Date.now();
 }
 document.addEventListener("DOMContentLoaded", () => {
@@ -51,7 +51,7 @@ async function recOpen(reload) {
   $("#recMsg").textContent = "통합 HMI 서버 확인 중…";
   const r = await call("line_hmi_open");
   if (!r.ok) { $("#recMsg").textContent = "⚠ " + r.msg; return; }
-  showAddr($("#recMsg"), "다른 PC 브라우저:", "http://192.168.3.36:8102/rec.html", ...(r.lan || []).map(u => u + "/rec/"));   // IP가 고정인 .36 이 지금 Studio 주소로 넘겨 줌
+  showAddr($("#recMsg"), "다른 PC 브라우저:", "http://192.168.3.37:8102/rec.html", ...(r.lan || []).map(u => u + "/rec/"));   // IP가 고정인 .36 이 지금 Studio 주소로 넘겨 줌
   f.src = r.url + "/rec/?t=" + Date.now();
 }
 document.addEventListener("DOMContentLoaded", () => { const b = $("#recReload"); if (b) b.onclick = () => recOpen(true); });

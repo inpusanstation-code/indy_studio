@@ -603,7 +603,11 @@ class K2JobGateway:
         def verdict(r):
             """카메라 판정 직후 (사진·화면·기록에 남기 전): NG 로 바꿀 이유, 없으면 "" """
             bad = self._color_check(c, k2, r)
-            if bad:
+            if bad and not int(getattr(k2, "color_ng", 1) or 0):   # 12/22 Dan: 섞여도 PASS 로 보내는 설정 - 기록만
+                self._clog(c, "COLOR", f"{bad} → 설정이 'PASS로 보냄'이라 NG 안 냄", err=True)
+                found["color_pass"] = bad
+                bad = ""
+            elif bad:
                 found["color"] = bad
             elif r["result"] == 1 and self._same_cycle(c.color_bad, cyc):
                 bad = c.color_bad["why"] + " (앞 검사)"
@@ -1186,23 +1190,30 @@ class K2JobGateway:
         self._log(c, "COLOR", "투입한 파워팩 색: " + (_color_text(col) if col else "못 봄 (검사 카메라의 냉각팩·탱크 색만 비교)"))
 
     def _color_check(self, c, k2, r) -> str:
-        """조립 후 검사: 엔진·변속기·냉각팩·탱크 색이 다르면 이유, 같으면 "". 못 읽은 색(?)은 비교에서 뺌"""
-        if not int(getattr(k2, "color_ng", 1) or 0) or r.get("result") not in (1, 2) or self._sup_missed(c, c.chk.cycle_id):
+        """조립 후 검사: 엔진·변속기·냉각팩·탱크 색이 다르면 이유, 같으면 "". 못 읽은 색(?)은 비교에서 뺌.
+        color_ng 설정(NG로 보낼지)과 상관없이 섞였는지만 봄 - 설정은 부르는 쪽(verdict)이 봄"""
+        if r.get("result") not in (1, 2) or self._sup_missed(c, c.chk.cycle_id):
             return ""
         cam = r.get("colors") or {}
         seen = dict(c.layers["colors"]) if self._same_cycle(c.layers, c.chk.cycle_id) else {}
+        extra = ""
         if r["result"] == 1:                                # NG 면 팩이 없을 수 있어 검사 카메라의 냉각팩 색은 안 믿음
             top = cam.get("cool", "?")
             if seen.get("cool", "?") == "?":
                 seen["cool"] = top
             elif top != "?" and top != seen["cool"]:
-                seen["cool"] = top                          # 실제로 들어가 있는 것을 본 값이 우선
-        if not any(v != "?" for v in seen.values()):
+                # 12/22 Dan: 두 카메라가 냉각팩 색을 다르게 봄 (19:50 검사 카메라가 틀림, 19:58 작업 카메라가 틀림)
+                # → 어느 한쪽이라도 다른 색을 봤으면 섞인 것으로 봄 (정상 팩은 12/21~22 기록에서 두 카메라 모두 한 색)
+                extra = f" (검사 카메라 냉각팩 {_color_text({'cool': top}).split(' ', 1)[1]})"
+        if not any(v != "?" for v in seen.values()) and not extra:
             return ""
         seen["tank"] = cam.get("tank", "?")
-        if len({v for v in seen.values() if v != "?"}) < 2:
+        vals = {v for v in seen.values() if v != "?"}
+        if extra:
+            vals.add(cam["cool"])
+        if len(vals) < 2:
             return ""
-        return "색 조합 다름: " + _color_text(seen)
+        return "색 조합 다름: " + _color_text(seen) + extra
 
     def _sup_fail(self, c, k2, robot, err) -> bool:
         """팩이 슬라이드 끝에 안 옴 / 시작할 때 이미 팩이 있음 → 이어 갈 동작을 시작했으면 True"""
