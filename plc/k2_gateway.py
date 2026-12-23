@@ -196,6 +196,7 @@ class _Channel:
         self.sup_slide = 0           # 슬라이드에 걸려 있을 수 있는 팩 색 (0 = 없음·모름)
         self.sup_count = 0           # 연속 공급 실패 제품 수
         self.chain_drop = ""         # c.chain 다음 프로그램에서 뺄 HOME
+        self.pull = None             # 색 혼합 재작업 (2026-12-23 Dan): {"stage": pull|look|drop|back|again|home, "held": (들렸나, 설명)} 섞인 팩 빼기 → 버리기 → 다시 조립·투입
 
     def snapshot(self):
         return {"state": self.state, "reason": self.reason,
@@ -718,16 +719,26 @@ class K2JobGateway:
             # 했다치고(가짜 완료)도 하지 않음: 오류로 답해 PLC·MAIN 이 알게
             return self._to_error(c, R_INVALID_SEQ, f"조립불량 NG(4) 판정 사이클 {c.cycle_id} - JOB {code} 로봇 작업 안 함 "
                                                     "(도착 검사에서 조립불량. 래더가 이 제품은 건너뛰어야 함)")
+        c.pull = None
         if code == "203" and self._same_cycle(c.color_bad, c.cycle_id):
+            why = self._pull_ready(c, k2)
+            if not why and not self.skip.get(c.rid, False):
+                return self._pull_start(c, k2, robot, runner)
             # 색 조합 NG: 탱크에 팩이 이미 들어 있어 다시 넣으면 부딪힘 → 로봇 안 움직이고 DONE, 재검사도 NG → 래더가 NG 보류
             c.state, c.reason, c.detail = "DONE", R_NONE, "색 조합 NG - 재작업 안 함 (팩이 이미 들어 있음)"
-            self._log(c, "COLOR", f"JOB 203: {c.color_bad['why']} → 팩이 이미 들어 있어 로봇 안 움직이고 DONE, 재검사에서 다시 NG")
+            self._log(c, "COLOR", f"JOB 203: {c.color_bad['why']} → 팩이 이미 들어 있어 로봇 안 움직이고 DONE, 재검사에서 다시 NG"
+                      + (f" ({why})" if why else ""))
             return
         if self.skip.get(c.rid, False):
             c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, "했다치고 넘어가기 (로봇 실행 안 함)"
             c.skip_job, c.skip_at = True, time.time()
             self._log(c, "SKIP", f"JOB {code} 했다치고 넘어가기 - 로봇 실행 없이 {SKIP_BUSY_S}s 뒤 DONE")
             return
+        self._start_prog(c, k2, robot, runner, code)
+
+    def _start_prog(self, c, k2, robot, runner, code, keep_start=False):
+        """JOB 의 순서 파일을 골라 시작 (색 혼합 재작업은 섞인 팩을 버린 뒤 여기로 이어 옴: keep_start = 제한시간은 처음부터 셈)"""
+        t0 = c.started
         c.jig_job, c.chain, c.drop, c.chain_drop = None, [], "", ""
         c.sup = {"tried": False, "end": False, "prog": ""} if self._sup_on(k2) and code in ("201", "203") else None
         prog = self._renamed((k2.job_programs or {}).get(code, "")) or self._default_program(k2, code)
@@ -749,7 +760,13 @@ class K2JobGateway:
         if not ok:
             c.jig_job, c.chain = None, []
             return self._to_error(c, reason, msg)
-        ok, msg = self._run(c, prog, c.drop)
+        if keep_start:                                      # 색 혼합 재작업: NG_DROP 위에서 HOME 안 거치고 바로 지그로 (약 4초). 안 되면 HOME 거쳐서
+            ok, msg = self._run(c, prog, {"": "head", "tail": "both"}.get(c.drop, c.drop))
+            if not ok:
+                self._log(c, "COLOR", f"NG_DROP 에서 바로 못 감 ({msg}) → HOME 거쳐서", err=True)
+                ok, msg = self._run(c, prog, {"head": "", "both": "tail"}.get(c.drop, c.drop))
+        else:
+            ok, msg = self._run(c, prog, c.drop)
         c.park = None                                       # 포켓 위 대기는 이 JOB 이 이어받음 (또는 HOME 부터 시작)
         if not ok:
             c.jig_job, c.chain = None, []
@@ -757,7 +774,7 @@ class K2JobGateway:
         if c.jig_job:                                       # 로봇이 움직이기 시작한 뒤에만 지그 상태를 바꿈
             j = c.jig_job
             self._jig_set(c.rid, j["color"], JIG_USE if j["kind"] in ("insert", "resupply") else JIG_BUILD)
-        c.state, c.started, c.reason, c.detail = "BUSY", time.time(), R_NONE, prog
+        c.state, c.started, c.reason, c.detail = "BUSY", (t0 if keep_start else time.time()), R_NONE, prog
         tmo = int((k2.job_timeouts_ms or {}).get(code, 0) or 0)
         if tmo <= 0:
             LOG.warn("K2", f"{c.rid} JOB {code} 제한시간 미설정 (Contract TBD) - 실측 후 job_timeouts_ms 에 입력")
@@ -1215,6 +1232,201 @@ class K2JobGateway:
             return ""
         return "색 조합 다름: " + _color_text(seen) + extra
 
+    # ------------------------------------------------------------ 색 혼합 재작업 (2026-12-23 Dan)
+    #   색 조합 NG 뒤 JOB 203: 섞인 팩을 TANK_PULL 에서 흡착해 50 mm 들고 → 작업 카메라로 들렸는지 확인 → NG_DROP 에 버림
+    #   → 평소 203 처럼 그 색 지그로 다시 조립·투입.  k2.color_rework = 1 일 때만 (기본 끔). 래더는 그대로
+    #   들린 것을 확인 못 하면: 그 자리에 도로 내려놓고 HOME, 새 팩 안 넣고 DONE → 재검사 NG → 래더가 NG 보류
+    #   다시 조립한 뒤 남은 시간이 PULL_INSERT_NEED_S 보다 적으면: 새 팩은 지그에 두고(다음 제품이 씀) HOME, DONE → 재검사 NG
+    PULL_VEL = 20.0            # 탱크 안에서 오르내리는 직선 속도 %
+    PULL_NEAR_MM = 30.0        # 여기까지는 보통 속도로 내려감
+    PULL_CHECK_MM = 50.0       # 들어 올려 확인하는 높이 (넣기 보정 재는 높이와 같음: 학습 사진과 같은 모습)
+    PULL_INSERT_NEED_S = 60.0  # 투입에 남아 있어야 하는 시간 (12/21~23 투입 57번: 가운데 53초, 64초 넘은 것 7번). 12/23 Dan: 65 → 60 (64.9초 남아 투입을 안 한 일)
+
+    def _pull_ready(self, c, k2) -> str:
+        """재작업을 할 수 있나: "" = 됨, 아니면 이유 (로봇이 움직이기 전에 봄)"""
+        if not int(getattr(k2, "color_rework", 0) or 0):
+            return "색 혼합 재작업 꺼짐"
+        try:
+            pt = self.m.projects.context(c.rid)["PT"]
+        except Exception as e:
+            return f"교시점 못 읽음: {e}"
+        for n in ("TANK_PULL", "NG_DROP"):
+            if not (pt.get(n) or {}).get("task") or not (pt.get(n) or {}).get("joint"):
+                return f"{n} 교시 안 됨"
+        return self._pull_cam()
+
+    def _pull_cam(self) -> str:
+        v = getattr(self.m, "vision2", None)
+        cam = getattr(v, "cam", None)
+        return "" if cam is not None and cam.running else "작업 카메라 꺼짐 - 들렸는지 확인 못 함"
+
+    def _pull_cmds(self, c, stage):
+        """pull = 빼서 50 mm 들기 / drop = 버리기 (NG_DROP 위에서 끝) / back = 도로 내려놓고 HOME / home = HOME 만"""
+        from program.pyfile import ProgramBuilder
+        PT = self.m.projects.context(c.rid)["PT"]
+        tp = dict(PT["TANK_PULL"])
+        if not tp.get("via"):                               # 탱크 자리로 들어가는 길은 TANK_INSERT 와 같게 (경유점 'tank')
+            tp["via"] = (PT.get("TANK_INSERT") or {}).get("via") or ""
+        tp["vision_guide"] = False
+        slow = {"vel": self.PULL_VEL, "acc": self.PULL_VEL}
+        p = ProgramBuilder()
+        p.speed(vel=60.0, acc=60.0)
+        if stage == "pull":
+            p.home()
+            p.movel(p.approach(tp, 100.0), label="TANK_PULL 진입100")
+            p.movel(p.approach(tp, self.PULL_NEAR_MM), label=f"TANK_PULL 위 {self.PULL_NEAR_MM:g}")
+            p.movel(tp, label="TANK_PULL", **slow)
+            p.vacuum("on")
+            p.wait(0.5)
+            p.movel(p.approach(tp, self.PULL_CHECK_MM), label=f"TANK_PULL 위 {self.PULL_CHECK_MM:g} (카메라 확인)", **slow)
+            return p.commands
+        if stage == "home":
+            p.home()
+            return p.commands
+        p._zone = tp["via"]                                 # 지금 탱크 자리 안에 있음
+        if stage == "drop":
+            p.movel(p.approach(tp, 100.0), label="TANK_PULL 진입100", **slow)
+            p.movej(PT["NG_DROP"], dz=100.0, label="NG_DROP 진입100 (관절)")
+            p.movel(PT["NG_DROP"], label="NG_DROP")
+            p.vacuum("off")
+            p.movel(p.approach(PT["NG_DROP"], 100.0), label="NG_DROP 진입100")
+            return p.commands                               # HOME 안 감: 바로 이어서 지그로 (_start_prog keep_start)
+        else:
+            p.movel(tp, label="TANK_PULL (도로 내려놓기)", **slow)
+            p.vacuum("off")
+            p.wait(0.3)
+            p.movel(p.approach(tp, 100.0), label="TANK_PULL 진입100", **slow)
+        p.home()
+        return p.commands
+
+    def _pull_run(self, c, stage, name) -> bool:
+        try:
+            ok, msg = self.m.run_program(c.rid, name, self._pull_cmds(c, stage))
+        except Exception as e:
+            ok, msg = False, f"순서 만들기 실패: {e}"
+        if not ok:
+            self._to_error(c, _reason_from_start(msg), f"색 혼합 재작업 '{name}' 시작 실패: {msg}")
+            return False
+        c.pull["stage"], c.detail = stage, name
+        return True
+
+    def _pull_mark(self, c, name):
+        """재작업 구간 하나가 끝남: 걸린 시간 기록"""
+        p, now = c.pull, time.time()
+        if p and "times" in p:
+            p["times"].append((name, now - p["t"]))
+            p["t"] = now
+
+    def _pull_report(self, c, last, end):
+        """재작업이 끝나거나 멈출 때 구간별 시간 한 줄: 로그 + logs/rework_time.log (실물 시험 뒤 제한시간 판단용)"""
+        if not c.pull or "times" not in c.pull:
+            return
+        self._pull_mark(c, last)
+        ts, c.pull = c.pull["times"], None
+        msg = (f"재작업 시간 (CYCLE_ID {c.cycle_id}, {end}): " + " · ".join(f"{n} {t:.1f}" for n, t in ts)
+               + f" = {sum(t for _, t in ts):.1f}초")
+        self._log(c, "COLOR", msg)
+        try:
+            from core import config as _cfg
+            d = os.path.join(os.path.dirname(_cfg.SETTINGS_PATH), "logs")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "rework_time.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+        except Exception:
+            pass
+
+    def _pull_start(self, c, k2, robot, runner):
+        ok, reason, msg = self._robot_ready(robot, runner)
+        if not ok:
+            return self._to_error(c, reason, msg)
+        c.jig_job, c.chain, c.drop, c.chain_drop, c.sup = None, [], "", "", None
+        c.pull = {"stage": "", "held": None, "t": time.time(), "times": []}
+        if not self._pull_run(c, "pull", "JOB203 섞인 팩 빼기"):
+            return
+        c.state, c.started, c.reason = "BUSY", time.time(), R_NONE
+        self._log(c, "COLOR", f"JOB 203: {c.color_bad['why']} → 섞인 팩 빼기 (TANK_PULL) → 버리기 (NG_DROP) → 다시 조립·투입")
+
+    def _pull_held(self, c):
+        """작업 카메라: 흡착 컵에 팩이 매달려 있나 = 팩 아래 모서리가 보임 → (True/False, 설명). 사진은 vision_work/pull_check
+        (12/23 확인: 든 사진 80장 모두 0.72 이상, 탱크에 넣은 사진 8장은 0~0.49)"""
+        try:
+            import json as _json
+
+            import cv2
+            from core import vision_seg
+            v = self.m.vision2
+            time.sleep(0.4)                                 # 흔들림 가라앉기
+            f = v.cam.fresh(2, 3.0)
+            if f is None:
+                return False, "작업 카메라 사진 없음"
+            if getattr(v, "seg", None) is None:
+                v.seg = vision_seg.SegModel(v.dir)
+            r = v.seg.find(f)
+            conf = float((r.get("pack") or {}).get("conf", 0) or 0)
+            held = conf >= vision_seg.LAYER_CONF
+            try:
+                d = os.path.join(v.dir, "pull_check")
+                os.makedirs(d, exist_ok=True)
+                fn = os.path.join(d, time.strftime("%Y%m%d_%H%M%S"))
+                cv2.imencode(".jpg", f)[1].tofile(fn + ".jpg")
+                with open(fn + ".json", "w", encoding="utf-8") as fp:
+                    _json.dump({"cycle": c.cycle_id, "conf": round(conf, 3), "held": held}, fp)
+            except Exception:
+                pass
+            return held, r.get("why") or f"YOLO 팩 {conf:.2f}, 기준 {vision_seg.LAYER_CONF:g}"
+        except Exception as e:
+            return False, f"확인 오류: {e}"
+
+    def _pull_next(self, c, k2, robot, runner):
+        """빼기 단계가 오류 없이 끝날 때마다"""
+        p = c.pull
+        if p["stage"] == "pull":                            # 사진 확인은 다른 스레드에서 (PLC 신호 읽기를 막지 않게)
+            self._pull_mark(c, "빼기")
+            p["stage"] = "look"
+
+            def look():
+                p["held"] = self._pull_held(c)
+            threading.Thread(target=look, daemon=True, name="pull-check").start()
+            return
+        if p["stage"] == "look":
+            if p["held"] is None:
+                return
+            held, why = p["held"]
+            self._pull_mark(c, "들림 확인")
+            if held:
+                self._log(c, "COLOR", f"팩 들림 확인 ({why}) → 버리기")
+                self._pull_run(c, "drop", "JOB203 섞인 팩 버리기")
+            else:
+                self._log(c, "COLOR", f"팩이 들린 것을 확인 못 함 ({why}) → 도로 내려놓고 HOME, 새 팩 안 넣음", err=True)
+                self._pull_run(c, "back", "JOB203 도로 내려놓기")
+            return
+        if p["stage"] == "drop":
+            self._pull_mark(c, "버리기")
+            p["stage"] = "again"
+            c.color_bad = c.layers = None                   # 뺐음 → 새로 넣은 팩으로 다시 봄
+            self._log(c, "COLOR", f"섞인 팩 버림 ({time.time() - c.started:.1f}s) → 그 색 지그로 다시 조립·투입")
+            return self._start_prog(c, k2, robot, runner, "203", keep_start=True)
+        # back(못 뺌) / home(시간 모자람)
+        why = "섞인 팩을 못 빼 새 팩 안 넣음" if p["stage"] == "back" else "시간이 모자라 새 팩은 지그에 두고 안 넣음"
+        self._pull_report(c, "도로 내려놓기" if p["stage"] == "back" else "HOME", why)
+        c.pull, c.state = None, "DONE"
+        self._done_set(c, (c.cycle_id, c.job_code))
+        self._log(c, "DONE", f"JOB 203 완료 ({time.time() - c.started:.1f}s) - {why} (재검사 NG → NG 보류)")
+
+    def _pull_late(self, c, k2) -> bool:
+        """다시 조립까지 끝남. 투입할 시간이 모자라면 새 팩을 지그에 두고 HOME → True"""
+        left = self._sup_left(c, k2)
+        if left >= self.PULL_INSERT_NEED_S:
+            return False
+        j, c.jig_job, c.chain, c.sup = c.jig_job, None, [], None
+        if j:
+            self._jig_set(c.rid, j["color"], JIG_FULL)
+        c.sup_miss = {"cycle": c.cycle_id, "color": (j or {}).get("color", 0)}      # 탱크가 비어 있음 → 비전이 PASS 여도 NG
+        self._log(c, "COLOR", f"다시 조립은 끝났지만 제한시간이 {left:.0f}초 남음 (투입에 {self.PULL_INSERT_NEED_S:.0f}초 필요) "
+                              "→ 새 팩은 지그에 두고 HOME", err=True)
+        self._pull_run(c, "home", "JOB203 시간 모자람 → HOME")
+        return True
+
     def _sup_fail(self, c, k2, robot, err) -> bool:
         """팩이 슬라이드 끝에 안 옴 / 시작할 때 이미 팩이 있음 → 이어 갈 동작을 시작했으면 True"""
         s = c.sup
@@ -1349,6 +1561,13 @@ class K2JobGateway:
             return
         st = runner.state
         err = st.get("error", "")
+        if not err and st.get("msg") == "완료" and c.pull:
+            if c.pull["stage"] != "again":
+                return self._pull_next(c, k2, robot, runner)
+            if c.chain:
+                self._pull_mark(c, "조립")
+                if self._pull_late(c, k2):
+                    return
         if not err and st.get("msg") == "완료" and c.chain:
             nxt = c.chain.pop(0)                               # 조립 끝 → 같은 JOB 안에서 투입
             if c.jig_job:
@@ -1371,6 +1590,7 @@ class K2JobGateway:
                     self._log(c, "JIG", f"사전조립 {PACK_COLORS[j['color']][1]} 끝 → HOME 안 가고 포켓 위에서 투입 기다림")
             if str(c.job_code) in ("201", "203"):
                 self._remember_layers(c)
+            self._pull_report(c, "투입", "끝까지 함")
             c.state = "DONE"
             self._done_set(c, (c.cycle_id, c.job_code))
             self._log(c, "DONE", f"JOB {c.job_code} 완료 ({time.time() - c.started:.1f}s)"
@@ -1393,6 +1613,7 @@ class K2JobGateway:
 
     # ------------------------------------------------------------ 상태 전환/출력
     def _to_error(self, c, reason, detail):
+        self._pull_report(c, "멈춘 구간", f"오류: {detail}"[:120])
         self._jig_abort(c)
         c.state, c.reason, c.detail = "ERROR", reason, detail
         self._log(c, "ERROR", f"{reason} {REASON_NAMES.get(reason, '')}: {detail}", err=True)

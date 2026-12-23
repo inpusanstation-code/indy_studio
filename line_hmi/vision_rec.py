@@ -20,6 +20,9 @@
   결과를 적어 JUDGE_HOLD_S 초 끼워 넣는다. 분류(100) 는 탱크가 화면에서 빠지는 ST3_SORT_S 초만 찍는다.
 - 녹화 도중 서버가 다시 켜져도 앞부분이 안 사라지게 _work/*.spool(장면 JPEG 줄줄이)에 쌓고, 끝날 때 MP4 로 만든다.
   다시 켜진 뒤 같은 검사가 진행 중이면 이어서 찍고, 아니면 그때까지를 영상으로 마무리한다.
+- 12/23 멈춰 있을 때는 안 찍음: ST3 보류·비상정지, ST2 정지 요청(M3003)·시간 초과 경고(D212), 또는 단계가 STALL_S 초 그대로면
+  (검사 중·ST2 넣기(21) 빼고). 다시 단계가 바뀌면 새로 찍음. 한 사이클이 끝난 뒤 같은 탱크로 구간에 다시 들어와도
+  안 찍고, 새 탱크(ST2 D200 < 11, ST3 step < 60)를 거쳐야 다시 찍음. 단계 바뀜은 _work/steps_날짜.log 에 남김.
   단계 없이 손으로 검사할 때는 위의 '검사 중' 신호로 녹화.
 - 영상에 같이 그리는 것 (12/21): ST2 = Studio /vision/overlay.json(네모·보정 기준선·보정 값·찾은 자리·판정),
   ST3 = Gateway /api/state 의 판정 결과·QR (Gateway 가 네모 좌표는 안 줌). 옛 Studio 면 boxes.json·state.json 으로 되는 만큼만.
@@ -70,6 +73,7 @@ ST3_VERDICT_S = 60.0
 ST3_SORT_S = 10.0           # 분류 단계는 탱크가 화면에서 빠지는 동안만
 ST3_DELAY_S = 3.0           # 판정 결과를 안 뒤에 그 장면을 저장하려고 ST3 는 3초 늦게 저장
 JUDGE_HOLD_S = 3.0          # 판정 사진 + 결과를 보여 주는 시간
+STALL_S = 90.0              # 단계가 이만큼 안 바뀌면(검사·로봇 넣기 빼고) 멈춘 것으로 보고 녹화 안 함
 RESUME_S = 60.0             # 서버가 이 안에 다시 켜지면 찍던 녹화에 이어 찍음
 
 
@@ -122,6 +126,45 @@ def _draw_boxes(img, boxes, fresh, found, plain=True):
         _poly(img, pts, col, 1 if guide else 2, b.get("dash"))
         if t:
             _label(img, t, pts[0][0], pts[2][1] - 20 if b.get("lbl_bottom") else pts[0][1], 0.42, col)
+
+
+# 12/23 ST3 노란 표식 박스 (흰색 회전 검사 기준). static/st3cal.html·st3.html 과 같은 계산
+# 기준: 팀 저장소 stations/st3/gateway/st3_gateway/rotation_vision/field_rotation.py MARKERS ±25px @640x360
+ST3_MARK, ST3_WIN = ((144, 80), (151.5, 226.5)), 25
+
+
+def _st3_marks(img):
+    """화면에 표식 자리 네모 두 개 + 찾은 노란 표식 점. 둘 다 맞으면 '노란 표식 맞음'"""
+    h, w = img.shape[:2]
+    sx, sy = w / 640.0, h / 360.0
+    small = cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA)[:, :300]
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (18, 100, 95), (42, 255, 255))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m, connectivity=4)
+    found = [cen[i] for i in range(1, n) if 65 <= st[i][4] <= 650 and 8 <= st[i][2] <= 30 and 7 <= st[i][3] <= 29]
+    ok = seen = 0
+    dx = None
+    for k, (mx, my) in enumerate(ST3_MARK):
+        b = min(found, key=lambda c: (c[0] - mx) ** 2 + (c[1] - my) ** 2, default=None)
+        if b is not None and ((b[0] - mx) ** 2 + (b[1] - my) ** 2) ** 0.5 > 90:
+            b = None
+        good = b is not None and abs(b[0] - mx) <= ST3_WIN and abs(b[1] - my) <= ST3_WIN
+        p0, p1 = (int((mx - ST3_WIN) * sx), int((my - ST3_WIN) * sy)), (int((mx + ST3_WIN) * sx), int((my + ST3_WIN) * sy))
+        cv2.rectangle(img, p0, p1, GREEN, 2)
+        _label(img, ("아래" if k else "위") + " 표식 자리", p0[0], p0[1] - 20, 0.42, GREEN)
+        if b is not None:
+            seen += 1
+            ok += good
+            if k == 0:
+                dx = b[0] - mx
+            c, col = (int(b[0] * sx), int(b[1] * sy)), GREEN if good else RED
+            cv2.circle(img, c, 6, col, -1, cv2.LINE_AA)
+            cv2.line(img, c, (int(mx * sx), int(my * sy)), col, 2, cv2.LINE_AA)
+    if ok == 2:
+        _label(img, "노란 표식 맞음", 10, h - 50, 0.6, (255, 255, 255), 2, GREEN)
+    elif seen:
+        _label(img, "노란 표식 어긋남" + (" (가로 %+.0fpx)" % dx if dx is not None else ""), 10, h - 50, 0.6, (255, 255, 255), 2, RED)
+    return img
 
 
 def _banner(img, v, x, y, big):
@@ -513,6 +556,7 @@ class _Sess:
 
 class Recorder:
     def __init__(self, key, root, frame_fn, hold_obj, log=None, delay=0.0, insert_fn=None):
+        self.why = ""
         self.delay, self.insert_fn, self.sess = delay, insert_fn or (lambda ts: None), None
         self.key, self.root, self.frame_fn, self.hold_obj = key, root, frame_fn, hold_obj
         self.log = log or (lambda *a: None)
@@ -555,7 +599,7 @@ class Recorder:
             self.on, self.reason, self.t0, self.stop_at = True, reason, time.time(), 0.0
             self.hold_obj.hold += 1
         threading.Thread(target=self._run, args=(sess,), name="rec-" + self.key, daemon=True).start()
-        self.log("info", "%s 비전 녹화 %s (%s)" % (NAMES[self.key], "이어서 시작" if resume else "시작", "자동" if reason == "auto" else "수동"))
+        self.log("info", "%s 비전 녹화 %s (%s)" % (NAMES[self.key], "이어서 시작" if resume else "시작", ("자동 · " + self.why) if reason == "auto" and self.why else "자동" if reason == "auto" else "수동"))
         return True
 
     def stop(self):
@@ -666,6 +710,10 @@ class VisionRec:
         self.busy3 = False
         self.st3_v, self.shot, self.shot_t = _Buf(), None, 0.0   # ST3 판정 글자 기록, 마지막 촬영과 본 시각
         self.t_up, self.t100, self.busy_t, self.photo = time.time(), 0.0, 0.0, None     # photo = (끼울 시각, 그림)
+        self.sc = {"st2": (None, time.time()), "st3": (None, time.time())}   # (단계, 바뀐 시각)
+        self.armed = {"st2": True, "st3": True}         # 새 탱크를 거쳤나 (구간 자동 녹화를 켜도 되나)
+        self.stalled = {"st2": False, "st3": False}
+        self.why = {"st2": "", "st3": ""}
         self.win = {"st2": False, "st3": False}         # 자동 녹화 구간
         self.win_off_t = {"st2": 0.0, "st3": 0.0}
         self.warm = {"st2": False, "st3": False}        # 화면을 메모리에 미리 받아 두는 중
@@ -749,6 +797,10 @@ class VisionRec:
         return self._st3_mark(img, ts, e[0])
 
     def _st3_mark(self, img, ts, seen):
+        try:
+            _st3_marks(img)
+        except Exception:  # noqa: BLE001  표식을 못 그려도 화면은 저장
+            pass
         _banner(img, self.st3_v.at(ts) and self.st3_v.at(ts)[1], 10, 8, 1.5)
         gap = ts - seen                 # 촬영·판정 중엔 Gateway 가 화면을 안 보내 마지막 장면이 이어짐
         v = self.st3_v.at(ts)
@@ -775,6 +827,10 @@ class VisionRec:
             with urllib.request.urlopen("%s/api/vision/last.jpg?n=%s" % ((self.st3.base_fn() or "").rstrip("/"), _int(last.get("shot"))), timeout=2.0) as r:
                 img = cv2.imdecode(np.frombuffer(r.read(), np.uint8), cv2.IMREAD_COLOR)
             img = cv2.resize(img, (960, int(img.shape[0] * 960 / img.shape[1])), interpolation=cv2.INTER_AREA)
+            try:
+                _st3_marks(img)
+            except Exception:  # noqa: BLE001
+                pass
             _banner(img, v, 10, 8, 1.5)
             self.photo = (at, img)
         except Exception as e:  # noqa: BLE001  사진이 없으면 결과 글자만
@@ -885,6 +941,37 @@ class VisionRec:
         return {"st3": (w3, s3 in ST3_BUF or bool(moved)),
                 "st2": (s2 in ST2_WIN, 5 <= s2 < 30)}
 
+    def _stall(self, k, step, on):
+        """멈춰 있나 (단계·정지 신호). 단계 바뀜을 기록하고 새 탱크·다시 움직임이면 armed"""
+        now, (old, t) = time.time(), self.sc[k]
+        if k == "st3":
+            m = (self.st3_state_fn() or {}).get("main") or {}
+            d = self.st3_state_fn() or {}
+            stop, extra = bool(m.get("hold") or d.get("estop")), "hold=%d estop=%d busy=%d" % (bool(m.get("hold")), bool(d.get("estop")), self.busy3)
+            new_tank, keep = step < 60, False
+        else:
+            v = self.st2_state_fn() or {}
+            stop = bool(v.get("M3003") or _int(v.get("D212")))
+            extra = "M3003=%d D212=%d D1060=%d studio=%s" % (bool(v.get("M3003")), _int(v.get("D212")), _int(v.get("D1060")),
+                    ",".join("%s:%s" % (i, (c or {}).get("state")) for i, c in (self.studio.get("check") or {}).items()) + (" 판정중" if self.studio.get("judging") else ""))
+            new_tank, keep = step < 11, step == 21
+        if step != old:
+            if self.stalled[k] and old is not None:
+                self.armed[k] = True                    # 멈췄다가 다시 움직임 → 이어서 찍음
+            self.sc[k] = (step, now)
+            t = now
+            try:
+                d = os.path.join(self.root, WORK)
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, "steps_%s.log" % time.strftime("%Y%m%d")), "a", encoding="utf-8") as f:
+                    f.write("%s %s 단계 %s → %s · 검사신호=%d %s\n" % (time.strftime("%H:%M:%S"), k, old, step, on, extra))
+            except OSError:
+                pass
+        if new_tank:
+            self.armed[k] = True
+        self.stalled[k] = stop or (not on and not keep and now - t > STALL_S)
+        return self.stalled[k]
+
     def _watch(self):
         while True:
             try:
@@ -904,17 +991,24 @@ class VisionRec:
                 on = False
             self.insp[k] = on           # 검사 중 (.43 지금 화면이 저절로 뜨는 신호)
             now, r, live = time.time(), self.rec[k], self.st3 if k == "st3" else self.st2
-            win, warm = on or steps[k][0], on or steps[k][1]
+            step = _int(((self.st3_state_fn() or {}).get("main") or {}).get("step")) if k == "st3" else _int((self.st2_state_fn() or {}).get("D200"))
+            stalled = self._stall(k, step, on)
+            sw = steps[k][0] and not stalled and (self.armed[k] or self.win[k])
+            win, warm = on or sw, on or steps[k][1]
             auto = bool(self.cfg.get(k, {}).get("auto"))
+            if win and not self.win[k]:
+                self.why[k] = ("검사 신호" if on else "단계 %d" % step)
             if self.win[k] and not win:
                 self.win_off_t[k] = now
                 self.skip_auto[k] = r.limit_hit = False
+                self.armed[k] = False                   # 같은 탱크로 구간에 다시 들어와도 안 찍음 (새 탱크·다시 움직임에서 풀림)
             self.win[k] = win
             self.warm[k] = warm and auto
             if on or self.warm[k]:
                 live.want(3.0)
             if win:
                 if auto and not r.on and not self.skip_auto[k] and not r.limit_hit:
+                    r.why = self.why[k]
                     r.start("auto", r.leftover() if now - self.t_up < 20 else None)
             elif r.on and r.reason == "auto" and now - self.win_off_t[k] > AUTO_TAIL_S:
                 r.stop()

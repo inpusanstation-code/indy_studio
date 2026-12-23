@@ -135,6 +135,117 @@ def main():
     k.color_ng = 1
     check("도착 검사는 색 안 봄", one(72, L(w, b, w), w, w) == 2 and (setattr(J, "result", 1), chk(73, 3))[1] == 1)
 
+    print("8. 색 혼합 재작업 켬 (2026-12-23), 실제 교시점·경유점·안전 한계로")
+    import json as _j
+    import os as _o
+    from core import executor as X
+    from core.project import IoTable, PointTable
+    root = _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__)))
+    prj = _j.load(open(_o.path.join(root, "projects", "K2_ST2", "project.json"), encoding="utf-8"))
+    real = next(r for r in _j.load(open(_o.path.join(root, "settings.json"), encoding="utf-8"))["robots"] if r["rid"] == rid)
+    rc = m.settings.robot(rid)
+    old_via = (rc.home_via_enabled, rc.home_via, rc.vias)
+    import r2_kin
+    m.disconnect(rid)
+    r2_kin.use()                                        # 가상 로봇 팔 치수를 실제 R2 로
+    rc.tcp = list(real["tcp"])                          # 공구 길이가 없으면 자세·도달거리 계산이 실제와 다름
+    for a_, v_ in real["safety"].items():
+        setattr(rc.safety, a_, v_)
+    ok_, msg_ = m.connect(rid)
+    check("실제 공구·안전 한계로 다시 연결", ok_, msg_)
+    rc.home_via_enabled, rc.home_via, rc.vias = real["home_via_enabled"], real["home_via"], real["vias"]
+    PTx = PointTable({x["name"]: {"name": x["name"], "joint": x["joint"], "task": x["task"], "approach": x.get("approach"),
+                                  "approach_dir": x.get("approach_dir") or "base_z", "via": x.get("via") or "", "vision_guide": bool(x.get("vision_guide"))}
+                      for x in prj["points"]["R2"]})
+    ctx0, gw = m.projects.context, m.k2
+    held, cam, org_held, org_cam = [(True, "시험")], [""], gw._pull_held, gw._pull_cam
+    gw._pull_held, gw._pull_cam = (lambda c: held[0]), (lambda: cam[0])
+    m.projects.context = lambda r=None: {"PT": PTx, "IO": IoTable()}
+    old_k = (k.jig_mode, k.slide_end_mode, dict(k.job_timeouts_ms))
+    P, D, B, I, H = "JOB203 섞인 팩 빼기", "JOB203 섞인 팩 버리기", "JOB203 도로 내려놓기", "넣기", "JOB203 시간 모자람 → HOME"
+    try:
+        # 모든 단계의 이동 자세: 사전검증 통과 + 교시 자세와 같은 팔 모양 (J2 뒤집힘 없음)
+        rob = m.robots[rid]
+        full = gw._pull_cmds(c, "pull") + gw._pull_cmds(c, "drop")
+        rs = X.unwrap_joints(rob, X.resolve_ik(rob, full))
+        rep = X.validate_program(rob, rs)
+        check("빼기+버리기 사전검증", rep["ok"], str(rep)[:600])
+        check("뒤집힌 자세 없음", all(abs(x["jpos"][1]) < 90 and abs(x["jpos"][3]) < 60 for x in rs if x["type"] == "movej"), [x["jpos"] for x in rs if x["type"] == "movej"])
+        check("도로 내려놓기 사전검증", X.validate_program(rob, X.unwrap_joints(rob, X.resolve_ik(rob, gw._pull_cmds(c, "pull") + gw._pull_cmds(c, "back"))))["ok"])
+        typ = [(x["type"], x.get("action") or x.get("set") or x.get("label")) for x in gw._pull_cmds(c, "pull")]
+        check("경유점 tank 로 들어감", ("via", "tank") in typ, typ)
+        bk = gw._pull_cmds(c, "back")
+        n_off = next(i for i, x in enumerate(bk) if x["type"] == "vacuum")
+        check("도로 내려놓기: TANK_PULL 까지 내려간 뒤 흡착 끔", bk[n_off - 1]["type"] == "movel" and bk[n_off - 1]["tpos"][2] == PTx["TANK_PULL"]["task"][2], bk)
+        check("NG_DROP 은 버릴 때만", not any("NG_DROP" in str(x) for x in bk))
+
+        for nm in ("JOB200_PACK_WHITE", "JOB201_TANK_INSERT_WHITE"):
+            mk("SEQ_" + nm, [{"type": "home"}, {"type": "movej", "jpos": q, "vel": 60}, {"type": "home"}])
+        k.jig_mode, k.slide_end_mode = "on", "stop"
+        k.job_timeouts_ms = {**old_k[2], "203": 115000}
+        J.result = 1
+
+        def mixed(cyc):
+            c.jig_job = None
+            gw._jig_set(rid, 1, "full")
+            r = one(cyc, L(w, b, w), w, w)
+            runs.clear()
+            W.col = L(w, w, w)
+            return r
+        k.color_rework = 0
+        check("끔: NG", mixed(89) == 2)
+        check("끔: 로봇 안 움직임", job(m, k, rid, 203, 89) == "DONE" and not runs, runs)
+
+        k.color_rework = 1
+        check("켬: NG", mixed(90) == 2, why[0])
+        check("203 DONE", job(m, k, rid, 203, 90, 120) == "DONE", last(m, rid))
+        check("빼기 → 버리기 → 조립 → 투입", len(runs) in (2, 3, 4) and runs[:2] == [P, D] and B not in runs, runs)
+        hs = [x["msg"] for x in c.history]
+        check("조립 뒤 투입", any("먼저 조립" in x for x in hs) and any("이어서 투입" in x for x in hs), hs[-12:])
+        check("버린 뒤 HOME 안 거치고 바로 조립", gw._pull_cmds(c, "drop")[-1]["type"] == "movel" and not any("HOME 거쳐서" in x for x in hs)
+              and "HOME 건너뜀" in runs[2], runs)
+        t_ = next((x for x in hs if "재작업 시간" in x), "")
+        check("구간별 시간 기록", all(n in t_ for n in ("빼기", "들림 확인", "버리기", "조립", "투입", "끝까지 함")), t_)
+        J.colors = {"cool": w, "tank": w}
+        check("재검사 PASS", chk(90) == 1, why[0])
+
+        check("NG", mixed(91) == 2)
+        held[0] = (False, "안 보임")
+        check("못 뺌 → DONE", job(m, k, rid, 203, 91, 120) == "DONE", last(m, rid))
+        check("도로 내려놓고 새 팩 안 넣음", runs == [P, B], runs)
+        check("도로 내려놓기 시간 기록", any("재작업 시간" in x["msg"] and "도로 내려놓기" in x["msg"] for x in c.history))
+        J.colors = {"cool": w, "tank": w}
+        check("재검사 NG", chk(91) == 2)
+        held[0] = (True, "시험")
+
+        check("NG", mixed(92) == 2)
+        gw.PULL_INSERT_NEED_S = 9999
+        check("시간 모자람 → DONE", job(m, k, rid, 203, 92, 120) == "DONE", last(m, rid))
+        check("투입 안 하고 HOME", runs[-1] == H and runs[:2] == [P, D], runs)
+        check("새 팩은 지그에 남음", gw._jig_of(rid, 1) == "full", gw._jig_of(rid, 1))
+        J.colors = {"cool": w, "tank": w}
+        check("재검사: 카메라 PASS 여도 NG", chk(92) == 2)
+        del gw.PULL_INSERT_NEED_S
+
+        check("NG", mixed(93) == 2)
+        k.job_timeouts_ms = {**k.job_timeouts_ms, "203": 1500}
+        check("제한시간 넘김 → 멈추고 오류", job(m, k, rid, 203, 93, 60) == "ERROR", last(m, rid))
+        check("멈춘 구간 시간 기록", any("재작업 시간" in x["msg"] and "멈춘 구간" in x["msg"] for x in c.history), [x["msg"] for x in c.history][-6:])
+        k.job_timeouts_ms = {**k.job_timeouts_ms, "203": 115000}
+        wait(lambda: rd(k.job_ready) == 1)
+        check("NG", mixed(95) == 2)
+        cam[0] = "작업 카메라 꺼짐"
+        check("카메라 꺼짐 → 로봇 안 움직임", job(m, k, rid, 203, 95) == "DONE" and not runs, runs)
+        cam[0] = ""
+        nd = PTx.pop("NG_DROP")
+        check("NG", mixed(94) == 2)
+        check("NG_DROP 없음 → 로봇 안 움직임", job(m, k, rid, 203, 94) == "DONE" and not runs, runs)
+        PTx["NG_DROP"] = nd
+    finally:
+        m.projects.context, gw._pull_held, gw._pull_cam = ctx0, org_held, org_cam
+        k.color_rework, (k.jig_mode, k.slide_end_mode, k.job_timeouts_ms) = 0, old_k
+        rc.home_via_enabled, rc.home_via, rc.vias = old_via
+
     print("7. 실제 판정기: 화면(last)·사진 이름·검사 기록이 모두 NG (12/21 13:16 검정 탱크 + 파란 냉각팩)")
     import os
     import numpy as np

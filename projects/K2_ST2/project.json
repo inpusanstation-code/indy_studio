@@ -158,6 +158,7 @@
           "slide_end_mode": "stop",
           "asm_ng_block": 1,
           "color_ng": 1,
+          "color_rework": 0,
           "dup_job_mode": "done",
           "slide_ignore_wait_s": 1.5,
           "job_pause": "",
@@ -364,8 +365,9 @@
           "slide_end_mode": "supply",
           "asm_ng_block": 1,
           "color_ng": 1,
+          "color_rework": 1,
           "dup_job_mode": "done",
-          "slide_ignore_wait_s": 1.5,
+          "slide_ignore_wait_s": "1.5",
           "job_pause": "M3003",
           "job_programs": {
             "200": "IndyProg_SEQ_JOB200_PACK_WHITE.py",
@@ -374,10 +376,10 @@
             "203": "IndyProg_SEQ_JOB203_REWORK_WHITE.py"
           },
           "job_timeouts_ms": {
+            "200": 90000,
             "201": 115000,
             "202": 90000,
-            "203": 115000,
-            "200": 90000
+            "203": 115000
           },
           "home_tol_deg": 2,
           "echo_clear_on_idle": true,
@@ -553,6 +555,7 @@
           "slide_end_mode": "stop",
           "asm_ng_block": 1,
           "color_ng": 1,
+          "color_rework": 0,
           "dup_job_mode": "done",
           "slide_ignore_wait_s": 1.5,
           "job_pause": "",
@@ -5398,7 +5401,7 @@
       ]
     }
   },
-  "modified": "2026-12-22T20:20:44",
+  "modified": "2026-12-23T12:23:02",
   "approach_mm": 100.0,
   "tcp": {
     "R2": [

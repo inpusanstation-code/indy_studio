@@ -284,8 +284,10 @@ async function saveConnCard(rid, quiet) {
   return saveRobot(rid, c, quiet);
 }
 async function saveRobot(rid, c, quiet) {
+  const rw = () => ((cfg(rid) || {}).k2 || {}).color_rework, old = rw();
   const r = await call("save_robot", rid, c);
   if (r.settings) S.settings = r.settings;
+  if (rw() !== old) renderPts();                 // 교시점 표의 '색 혼합 재작업 켜짐/꺼짐'
   if (!quiet || !r.ok) toast(r.msg || (r.ok ? "저장됨" : "실패"), r.ok ? "ok" : "err");
   return r;
 }
@@ -1003,11 +1005,13 @@ const K2_IN_JOB = [["job_req", "JOB 요청", "신호 0/1", "PLC 가 1로 올리�
     "SLIDE_END(DI3). 다시 하기는 JOB 201·203 에서 재작업 순서(JOB203_REWORK_색)를 한 번 더 돌림. 기록: logs\\slide_end.log"],
   ["color_ng", "색 조합 다르면 NG", [[1, "켬 (엔진·변속기·냉각팩·탱크 색이 다르면 NG)"], [0, "끔"]],
     "조립 후 검사(CHECK 1, 카메라 판정)에서만 봄. 세 부품 색은 넣기 직전 작업 카메라, 탱크 색은 검사 카메라. 못 읽은 색은 비교에서 뺌. 색 NG 제품의 JOB 203 은 팩이 이미 들어 있어 로봇을 움직이지 않음"],
+  ["color_rework", "색 섞인 팩 빼고 다시 조립", [[0, "끔 (JOB 203 이 와도 로봇 안 움직임 → 재검사 NG → 보류)"], [1, "켬 (TANK_PULL 에서 빼서 NG_DROP 에 버리고 다시 조립·투입)"]],
+    "색 조합 NG 제품의 JOB 203 에서만. TANK_PULL·NG_DROP 교시와 작업 카메라가 있어야 함. 들린 것을 카메라로 확인 못 하면 도로 내려놓고 새 팩은 안 넣음. 투입할 시간이 모자라면 새 팩은 지그에 두고 끝냄"],
   ["asm_ng_block", "조립불량 제품 로봇 막기", [[1, "켬 (도착 검사 4 → 그 사이클 JOB 201·202·203 안 함)"], [0, "끔"]],
     "도착 검사(CHECK 3)에서 조립불량 NG(4)를 보낸 제품(같은 CYCLE_ID)에 JOB 이 오면 로봇을 움직이지 않고 오류로 답함. JOB 200 사전조립은 그대로"],
   ["slide_ignore_wait_s", "센서 무시 때 기다릴 초", "값", "센서 무시일 때 슬라이드에 놓은 뒤 이만큼 기다리고 집으러 감 (기본 1.5)"]];
 // ② JOB 신호 표에 섞여 있던 운전 방식 선택 칸 (주소가 아님) → 화면에서 따로 묶음. 저장 키는 그대로
-const K2_JOB_OPT_KEYS = ["jig_mode", "pack_color", "slide_end_mode", "color_ng", "asm_ng_block", "slide_ignore_wait_s"];
+const K2_JOB_OPT_KEYS = ["jig_mode", "pack_color", "slide_end_mode", "color_ng", "color_rework", "asm_ng_block", "slide_ignore_wait_s"];
 const K2_OUT_JOB = [["job_ready", "준비됨", "신호 0/1", "1 = 요청 받을 수 있음"],
   ["job_busy", "실행 중", "신호 0/1", "1 = 로봇 동작 중"],
   ["job_done", "완료", "신호 0/1", "1 = JOB 끝남. PLC 가 REQ 를 내리면 0"],
@@ -1689,8 +1693,15 @@ function ptUseBadge(name) {
   if (J.length && L.length) return b(`관절+직선 혼합 (${J.length}/${L.length})`, "var(--warn)");
   if (J.length) return b(`관절 ${J.length}`, "var(--acc)");
   if (L.length) return b(`직선 ${L.length}`, "var(--ok)");
+  if (REWORK_PTS[name]) {
+    // 색 혼합 재작업(JOB 203)은 움직임 순서가 아니라 Studio 가 직접 순서를 만들어 씀 (k2_gateway _pull_cmds) → 여기서 따로 표시
+    const on = Number(((cfg() || {}).k2 || {}).color_rework || 0) === 1;
+    const t = `색 혼합 재작업(JOB 203): ${REWORK_PTS[name]}\n지금 ${on ? "켜짐" : "꺼짐"} · PLC 탭 → ② K2 JOB 설정 → 운전 방식 → 색 섞인 팩 빼고 다시 조립`;
+    return `<span title="${esc(t)}" style="display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;font-weight:bold;white-space:nowrap;${on ? "background:var(--ok);color:#000" : "border:1px solid var(--warn);color:var(--warn)"}">색 혼합 재작업 ${on ? "켜짐" : "꺼짐"}</span>`;
+  }
   return `<span class="dim small">안 씀</span>`;
 }
+const REWORK_PTS = { TANK_PULL: "섞인 팩을 흡착해 빼는 자리 (경유점이 '없음'이면 TANK_INSERT 의 경유점으로 드나듦)", NG_DROP: "뺀 팩을 버리는 자리" };
 function renderPts() {
   if (!pjHas()) return;
   $("#ptRid").textContent = `${S.rid} ${cfg().name} (위 로봇 선택 바로 바꿈)`;

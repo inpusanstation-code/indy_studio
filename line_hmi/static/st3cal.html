@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>ST3 카메라 맞추기</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#111;color:#eee;font-family:'Malgun Gothic',sans-serif}
+header{padding:10px 14px;font-size:20px;font-weight:700;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#big{font-size:22px;padding:4px 14px;border-radius:6px}
+.ok{background:#1b7f3a}.ng{background:#b3261e}.wait{background:#555}
+main{display:flex;gap:12px;padding:0 10px 10px;align-items:flex-start}
+canvas{flex:0 1 auto;width:min(calc(100vw - 300px),calc((100vh - 64px)*16/9),1280px);aspect-ratio:16/9;background:#000;border:1px solid #333}
+#side{flex:1 1 260px;min-width:250px;max-width:420px;font-size:15px;line-height:1.5}
+@media (max-width:700px){main{flex-wrap:wrap}canvas{width:100%}}
+table{border-collapse:collapse;width:100%}td{padding:3px 6px;border-bottom:1px solid #333}
+label{display:block;margin:6px 0}small{color:#aaa}
+</style></head><body>
+<header>ST3 위 카메라 맞추기 (흰색 회전 검사 기준) <span id="big" class="wait">화면 기다림</span> <small id="t"></small></header>
+<main><canvas id="c" width="640" height="360"></canvas>
+<div id="side">
+<table id="tb"></table>
+<label><input type="checkbox" id="ghost"> 정상일 때 화면 겹쳐 보기 (12/21 14:51)</label>
+<label>겹침 진하기 <input type="range" id="ga" min="0" max="80" value="35"></label>
+<p><small>초록 네모 = 검사 코드가 노란 표식을 찾는 자리(기준점 ±25픽셀, 640×360 기준).<br>
+노란 표식(위 "2", 아래 "↓")의 빨간 점이 두 초록 네모 안에 들어오고 위쪽이 '맞음'이면 됩니다.<br>
+서보판이 <b>검사 위치</b>에 있을 때만 표식이 보입니다.<br>카메라만 움직이고 스티커는 떼지 마세요. 검사·판정 중에는 Gateway가 화면을 안 보내서 잠깐 멈춥니다.<br>
+이 화면은 보기만 합니다. PLC·Gateway 설정은 바꾸지 않습니다.</small></p>
+</div></main>
+<script>
+// 기준값: 팀 저장소 origin/docs/st3-plc-design stations/st3/gateway/st3_gateway/rotation_vision/field_rotation.py
+const MARK=[[144,80],[151.5,226.5]], WIN=25;
+const cv=document.getElementById('c'), ctx=cv.getContext('2d',{willReadFrequently:true});
+const ref=new Image(); ref.src='st3cal_ref.jpg';
+const img=new Image(); let busy=false;
+function hsvOk(r,g,b){const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;
+  if(mx<95||mx===0)return false; if(d*255/mx<100)return false;
+  let h; if(mx===r)h=60*((g-b)/d); else if(mx===g)h=60*((b-r)/d+2); else h=60*((r-g)/d+4);
+  if(h<0)h+=360; h/=2; return h>=18&&h<=42;}
+function blobs(data){ // 왼쪽 0~300 칸만 봄
+  const W=640,H=360,X1=300,m=new Uint8Array(W*H),out=[];
+  for(let y=0;y<H;y++)for(let x=0;x<X1;x++){const i=(y*W+x)*4;if(hsvOk(data[i],data[i+1],data[i+2]))m[y*W+x]=1;}
+  const st=[];
+  for(let y=0;y<H;y++)for(let x=0;x<X1;x++){if(m[y*W+x]!==1)continue;
+    let n=0,sx=0,sy=0,x0=x,x1=x,y0=y,y1=y;st.push(y*W+x);m[y*W+x]=2;
+    while(st.length){const p=st.pop(),px=p%W,py=(p-px)/W;n++;sx+=px;sy+=py;
+      if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+      for(const q of [p-1,p+1,p-W,p+W]){if(q<0||q>=W*H)continue;const qx=q%W;if(qx>=X1||Math.abs(qx-px)>1)continue;if(m[q]===1){m[q]=2;st.push(q);}}}
+    const w=x1-x0+1,h=y1-y0+1;
+    if(n>=65&&n<=650&&w>=8&&w<=30&&h>=7&&h<=29)out.push({x:sx/n,y:sy/n,w,h,n});}
+  return out;}
+function draw(){
+  ctx.drawImage(img,0,0,640,360);
+  const found=blobs(ctx.getImageData(0,0,640,360).data);
+  if(document.getElementById('ghost').checked&&ref.complete){ctx.globalAlpha=document.getElementById('ga').value/100;ctx.drawImage(ref,0,0,640,360);ctx.globalAlpha=1;}
+  const rows=[];let allOk=true;const pick=[];
+  MARK.forEach(([mx,my],k)=>{
+    let best=null,bd=1e9;for(const b of found){const d=Math.hypot(b.x-mx,b.y-my);if(d<bd){bd=d;best=b;}}
+    if(best&&bd>90)best=null; pick.push(best);
+    const ok=best&&Math.abs(best.x-mx)<=WIN&&Math.abs(best.y-my)<=WIN; if(!ok)allOk=false;
+    ctx.lineWidth=2;ctx.strokeStyle=ok?'#2f2':'#0f0';ctx.strokeRect(mx-WIN,my-WIN,WIN*2,WIN*2);
+    ctx.fillStyle='#0f0';ctx.font='bold 13px Malgun Gothic';ctx.fillText((k?'아래':'위')+' 표식 자리',mx-WIN,my-WIN-4);
+    if(best){ctx.fillStyle=ok?'#2f2':'#f33';ctx.beginPath();ctx.arc(best.x,best.y,5,0,7);ctx.fill();
+      ctx.strokeStyle=ctx.fillStyle;ctx.beginPath();ctx.moveTo(best.x,best.y);ctx.lineTo(mx,my);ctx.stroke();}
+    const dx=best?(best.x-mx):null,dy=best?(best.y-my):null;
+    rows.push(`<tr><td>${k?'아래 "↓"':'위 "2"'}</td><td>${best?`가로 ${dx>0?'+':''}${dx.toFixed(0)}, 세로 ${dy>0?'+':''}${dy.toFixed(0)}`:'못 찾음'}</td><td>${ok?'✅ 맞음':'❌'}</td></tr>`);
+  });
+  if(pick[0]&&pick[1]){const d0=Math.hypot(MARK[1][0]-MARK[0][0],MARK[1][1]-MARK[0][1]),d=Math.hypot(pick[1].x-pick[0].x,pick[1].y-pick[0].y);
+    const r=Math.abs(d/d0-1),ddx=Math.abs((pick[1].x-pick[0].x)-(MARK[1][0]-MARK[0][0]));
+    const ok2=r<=0.12&&ddx<=17;if(!ok2)allOk=false;
+    rows.push(`<tr><td>두 표식 간격·기울기</td><td>간격 ${(r*100).toFixed(0)}% 차이, 기울기 ${ddx.toFixed(0)}px</td><td>${ok2?'✅':'❌'}</td></tr>`);}
+  const hint=pick[0]?`표식이 네모보다 ${pick[0].x<MARK[0][0]?'왼쪽':'오른쪽'}으로 ${Math.abs(pick[0].x-MARK[0][0]).toFixed(0)}px 나가 있습니다. 화면에서 표식이 ${pick[0].x<MARK[0][0]?'오른쪽':'왼쪽'}으로 오도록 카메라를 조금씩 돌려 보세요`:'표식이 안 보입니다. 서보판이 검사 위치에 있어야 표식이 화면에 들어옵니다 (ST3 수동: 서보판 검사 위치로).';
+  rows.push(`<tr><td colspan=3><small>${allOk?'표식 위치는 맞습니다. 흰색 판정(차체 밝기)은 따로 봅니다.':hint}</small></td></tr>`);
+  document.getElementById('tb').innerHTML=rows.join('');
+  const bg=document.getElementById('big');bg.className=allOk?'ok':'ng';bg.textContent=allOk?'맞음':'어긋남';
+  document.getElementById('t').textContent='화면 '+new Date().toLocaleTimeString('ko-KR');
+}
+function tick(){if(busy)return;busy=true;img.onload=()=>{try{draw()}finally{busy=false}};img.onerror=()=>{busy=false;const b=document.getElementById('big');b.className='wait';b.textContent='화면 없음'};
+  img.src=(new URLSearchParams(location.search).get('src')||'/st3v/live.jpg')+'?t='+Date.now();}
+setInterval(tick,700);tick();
+</script></body></html>

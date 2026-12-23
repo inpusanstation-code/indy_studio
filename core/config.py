@@ -208,6 +208,8 @@ class K2JobConfig:
     asm_ng_block: int = 1
     # 조립 후 검사(CHECK_ID 1)에서 파워팩 세 부품·탱크 색이 서로 다르면 NG(2) (2026-12-21 Dan). 1 = 켬(기본), 0 = 끔. 카메라 판정(vision)일 때만
     color_ng: int = 1
+    # 색 조합 NG 뒤 JOB 203 에서 섞인 팩을 빼서(TANK_PULL) 버리고(NG_DROP) 그 색 지그로 다시 조립·투입 (2026-12-23 Dan). 0 = 끔(기본: 로봇 안 움직이고 DONE)
+    color_rework: int = 0
     # 이미 완료(DONE)한 JOB 과 같은 요청(CYCLE_ID·JOB_CODE 같고, 그 사이에 CHECK 요청 없음)이 다시 오면 (2026-12-16 MAIN 지시 'JOB 1회 처리'):
     #   done  = 로봇은 다시 안 움직이고 앞 완료를 DONE 으로 다시 알림 (MAIN 이 DONE 을 놓쳐 다시 요청한 경우)
     #   error = 로봇 안 움직이고 오류 3011 DUPLICATE_REQUEST

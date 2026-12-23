@@ -103,6 +103,8 @@ if (location.search.indexOf("open=1") >= 0) tag.onclick();
 #vtag{position:absolute;left:8px;top:8px;font-size:14px;padding:3px 8px;border-radius:5px;background:rgba(0,0,0,.7);color:#61e4b3}
 #vrd{position:absolute;right:8px;top:8px;font-size:14px;padding:3px 8px;border-radius:5px;background:rgba(192,57,43,.9);color:#fff;display:none}
 #vmsg{position:absolute;left:0;right:0;top:45%;text-align:center;font-size:16px;color:#9ab}
+#vov{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#vmk{position:absolute;right:8px;bottom:8px;font-size:13px;padding:3px 8px;border-radius:5px;background:rgba(0,0,0,.7);color:#fff}
 #vside{position:absolute;left:562px;top:10px;right:10px;bottom:10px}
 #vside h3{margin:2px 0 6px;font-size:19px}#vst{font-size:15px;color:#9fd0ff;min-height:40px}
 .vb{font-size:17px;font-weight:700;padding:0 10px;height:50px;border:0;border-radius:6px;color:#fff;cursor:pointer;position:absolute}
@@ -110,16 +112,18 @@ if (location.search.indexOf("open=1") >= 0) tag.onclick();
 #vauto{left:240px;top:84px;width:178px;background:#3d5362;font-size:15px}#vauto.on{background:#2d6da3}
 #vlist{left:0;top:146px;width:230px;background:#3d5362}
 #vcl{left:240px;top:146px;width:178px;background:#3d5362}
-#vnote{position:absolute;left:0;top:210px;right:0;font-size:12.5px;color:#8fa3ae;line-height:1.5}
+#vcal{left:0;top:208px;width:418px;background:#2f7d4f}
+#vnote{position:absolute;left:0;top:266px;right:0;font-size:12.5px;color:#8fa3ae;line-height:1.5}
 #rl{z-index:9;position:fixed;left:0;top:0;right:0;bottom:0;background:#14202a;display:none}
 #rl iframe{width:100%;height:100%;border:0}#rlx{position:fixed;right:10px;top:8px;z-index:10;font-size:16px;padding:8px 16px;border:0;border-radius:8px;background:#c0392b;color:#fff;display:none}
 </style>
 <button id="vbtn" class="hb" title="카메라 지금 화면"><span>카메라</span><i></i>›</button>
-<div id="vw"><div id="vbox"><div id="vmsg">연결 중…</div><span id="vtag">지금 화면</span><span id="vrd">● REC</span></div>
+<div id="vw"><div id="vbox"><div id="vmsg">연결 중…</div><span id="vtag">지금 화면</span><span id="vrd">● REC</span><canvas id="vov" width="640" height="360"></canvas><span id="vmk">표식 확인 중</span></div>
 <div id="vside"><h3>ST3 비전 · 지금 화면</h3><div id="vst">-</div>
 <button class="vb" id="vrec">● 녹화 시작</button><button class="vb" id="vauto">자동 녹화</button>
 <button class="vb" id="vlist">녹화 목록 보기</button><button class="vb" id="vcl">닫기 ✕</button>
-<div id="vnote">검사하는 동안 이 창이 저절로 뜨고, 끝나면 몇 초 뒤 닫힙니다.<br>자동 녹화가 켜져 있으면 검사할 때마다 저절로 녹화됩니다.<br>촬영·판정하는 몇 초 동안은 카메라가 판정에 쓰여 화면이 잠깐 멈춥니다.</div></div></div>
+<button class="vb" id="vcal">카메라 맞추기 (노란 표식 기준 보기)</button>
+<div id="vnote">검사 중엔 이 창이 저절로 뜹니다. 촬영·판정하는 몇 초 동안은 화면이 잠깐 멈춥니다.</div></div></div>
 <div id="rl"></div><button id="rlx">녹화 목록 닫기 ✕</button>
 <script>
 ["vbtn", "vw"].forEach(function(i){ $("stage").appendChild($(i)) });
@@ -163,7 +167,8 @@ if (location.search.indexOf("open=1") >= 0) tag.onclick();
     if (!confirm("자동 녹화를 " + (on ? "켤까요?\n검사할 때마다 저절로 녹화합니다." : "끌까요?\n[● 녹화 시작]을 누를 때만 녹화합니다."))) return;
     post("/rec/st3/auto", {on: on}); };
   $("vlist").onclick = function(){ $("rl").innerHTML = "<iframe src='/rec/?st=st3'></iframe>"; $("rl").style.display = "block"; $("rlx").style.display = "block"; };
-  $("rlx").onclick = function(){ $("rl").innerHTML = ""; $("rl").style.display = "none"; $("rlx").style.display = "none"; };
+  $("vcal").onclick = function(){ showV(false); $("rl").innerHTML = "<iframe src='/st3cal.html'></iframe>"; $("rl").style.display = "block"; $("rlx").style.display = "block"; $("rlx").textContent = "카메라 맞추기 닫기 ✕"; };
+  $("rlx").onclick = function(){ $("rlx").textContent = "녹화 목록 닫기 ✕"; $("rl").innerHTML = ""; $("rl").style.display = "none"; $("rlx").style.display = "none"; };
   tick(); setInterval(tick, 1000);
   if (location.search.indexOf("vision=1") >= 0) showV(true, false);
 })();
@@ -198,5 +203,35 @@ if (location.search.indexOf("open=1") >= 0) tag.onclick();
     else set("man", "수동", "수동 (현장 조작)", "MAIN이 잡고 있지 않습니다. " + (m.manual_on ? "개별 조작 모드(M374)가 켜져 있어 조그·위치 이동을 할 수 있습니다. 패널 [시작]을 쓰려면 이 모드를 끄세요." : "준비 완료가 되면 패널 [시작]으로 ST3만 돌릴 수 있습니다."), r, mm);
   }); }
   tick(); setInterval(tick, 1500);
+})();
+
+// 12/23 노란 표식 박스 겹쳐 보기 (흰색 회전 검사 기준, field_rotation.py MARKERS ±25px @640x360). 보기만 함.
+(function(){
+  var MK=[[144,80],[151.5,226.5]],WIN=25,ov=$("vov"),oc=ov.getContext("2d"),wk=document.createElement("canvas");wk.width=640;wk.height=360;
+  var wc=wk.getContext("2d",{willReadFrequently:true});
+  function hsv(r,g,b){var mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn,h;if(mx<95||d*255/mx<100)return false;
+    if(mx===r)h=60*((g-b)/d);else if(mx===g)h=60*((b-r)/d+2);else h=60*((r-g)/d+4);if(h<0)h+=360;h/=2;return h>=18&&h<=42;}
+  function blobs(a){var W=640,H=360,X1=300,m=new Uint8Array(W*H),out=[],st=[],x,y;
+    for(y=0;y<H;y++)for(x=0;x<X1;x++){var i=(y*W+x)*4;if(hsv(a[i],a[i+1],a[i+2]))m[y*W+x]=1;}
+    for(y=0;y<H;y++)for(x=0;x<X1;x++){if(m[y*W+x]!==1)continue;var n=0,sx=0,sy=0,x0=x,x1=x,y0=y,y1=y;st.push(y*W+x);m[y*W+x]=2;
+      while(st.length){var p=st.pop(),px=p%W,py=(p-px)/W;n++;sx+=px;sy+=py;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+        var nb=[p-1,p+1,p-W,p+W];for(var k=0;k<4;k++){var q=nb[k];if(q<0||q>=W*H)continue;var qx=q%W;if(qx>=X1||Math.abs(qx-px)>1)continue;if(m[q]===1){m[q]=2;st.push(q);}}}
+      var w=x1-x0+1,h=y1-y0+1;if(n>=65&&n<=650&&w>=8&&w<=30&&h>=7&&h<=29)out.push({x:sx/n,y:sy/n});}
+    return out;}
+  function run(){
+    var im=$("vbox").querySelector("img");oc.clearRect(0,0,640,360);
+    if($("vw").style.display!=="block"||!im||!im.naturalWidth)return;
+    var f=[];try{wc.drawImage(im,0,0,640,360);f=blobs(wc.getImageData(0,0,640,360).data);}catch(e){}
+    var ok=0,seen=0,dx=null;
+    MK.forEach(function(c,k){var b=null,bd=1e9;f.forEach(function(q){var d=Math.hypot(q.x-c[0],q.y-c[1]);if(d<bd){bd=d;b=q;}});if(b&&bd>90)b=null;
+      var g=b&&Math.abs(b.x-c[0])<=WIN&&Math.abs(b.y-c[1])<=WIN;if(b)seen++;if(g)ok++;if(k===0&&b)dx=b.x-c[0];
+      oc.lineWidth=3;oc.strokeStyle="#22ee44";oc.strokeRect(c[0]-WIN,c[1]-WIN,WIN*2,WIN*2);
+      if(b){oc.fillStyle=g?"#22ee44":"#ff3b30";oc.strokeStyle=oc.fillStyle;oc.beginPath();oc.arc(b.x,b.y,6,0,7);oc.fill();oc.lineWidth=2;oc.beginPath();oc.moveTo(b.x,b.y);oc.lineTo(c[0],c[1]);oc.stroke();}});
+    var t=$("vmk");
+    if(ok===2){t.textContent="노란 표식 맞음";t.style.background="rgba(27,127,58,.9)";}
+    else if(seen){t.textContent="노란 표식 어긋남"+(dx!==null?" (가로 "+(dx>0?"+":"")+dx.toFixed(0)+"px)":"");t.style.background="rgba(179,38,30,.9)";}
+    else{t.textContent="표식 안 보임 (서보판 검사 위치에서 보임)";t.style.background="rgba(0,0,0,.7)";}
+  }
+  setInterval(run,700);
 })();
 </script></body></html>

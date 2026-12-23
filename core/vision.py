@@ -18,6 +18,7 @@ import base64
 import json
 import math
 import os
+import sys
 import threading
 import time
 from datetime import datetime
@@ -726,7 +727,12 @@ def annotate(img, cfg, res):
         col = {True: (80, 200, 60), False: (60, 60, 240)}.get(ok.get(r["name"]), (200, 200, 200))
         if res.get("forced"):                        # 부품은 제자리지만 색 조합 등으로 NG
             col = (60, 60, 240)
-        cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
+        quad = next((p["quad"] for p in res.get("parts", []) if p["name"] == r["name"] and p.get("quad")), None)
+        if quad:                                     # 도착 검사: 실제로 비교한 자리·각도 그대로
+            cv2.polylines(out, [np.array(quad, np.int32)], True, col, 3)
+            x0, y0 = quad[0]
+        else:
+            cv2.rectangle(out, (x0, y0), (x1, y1), col, 3)
         cv2.putText(out, str(i + 1), (x0 + 5, y0 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.9, col, 2)
     return out
 
@@ -1181,7 +1187,8 @@ class Vision:
         self._jlock = threading.Lock()
         self.cam = Camera(opener, names)
         self.cam.on_open = self._remember
-        from . import vision_yolo
+        from . import vision_yolo, vision_arrival
+        self.arrival = vision_arrival.ArrivalRefs(os.path.join(self.dir, "ref_arrival"))   # 도착 검사 전용 기준 (2026-12-23)
         self.yolo = vision_yolo
         self.data = vision_yolo.Dataset(os.path.join(self.dir, "dataset"))
         self.last_capture_ds = None
@@ -1202,6 +1209,11 @@ class Vision:
                 self._load_alts()
         except Exception as e:
             LOG.error("VISION", f"비전 설정 읽기 실패: {e}")
+        try:
+            if self.ref is not None:
+                self.arrival.load(_read_img, self.ref.shape)
+        except Exception as e:
+            LOG.error("VISION", f"도착 검사 기준 사진 읽기 실패 → 예전 방식으로 판정: {e}")
         if HAVE_CV and self.cfg["autostart"]:
             self.cam.start(self.cfg)
 
@@ -2222,6 +2234,17 @@ class Vision:
             LOG.warn("VISION", f"탱크 색 못 봄: {e}")
             return None
 
+    def _judge_arrival(self, ref, f, cfg):
+        """도착 검사 전용 기준(ref_arrival)으로 판정. 기준이 없거나 못 쓰면 None → 예전 방식"""
+        if not self.arrival.ok or f is None:
+            return None
+        from . import vision_arrival
+        try:
+            return vision_arrival.judge(sys.modules[__name__], self.arrival, ref, self._asm_negs(), f, cfg)
+        except Exception as e:
+            LOG.warn("VISION", f"도착 전용 판정 오류 → 예전 방식으로 판정: {e}")
+            return None
+
     def judge(self, source="화면", asm_only=False, record=None, verdict=None) -> dict:
         """사진을 새로 찍어 판정하고 사진을 남김. 오류가 나도 예외 대신 '판정 불가'.
         asm_only: 도착 검사 - ST1 조립 네모만 보고 PASS / 조립불량 NG"""
@@ -2242,6 +2265,9 @@ class Vision:
                 if still is False and f is not None:
                     r = {"result": UNDECIDED, "parts": [], "moving": True,
                          "msg": f"제품이 {cfg['still_timeout_s']:g}초 안에 멈추지 않았습니다 (마지막 변화 {pct:.1f}%)"}
+                elif asm_only and (ra := self._judge_arrival(ref, f, cfg)) is not None:
+                    r = ra
+                    f = apply_align(f, r.get("align"))
                 else:
                     r = judge_multi(ref, alts, f, cfg)
                     if any(x.get("asm") for x in cfg["rois"]):
